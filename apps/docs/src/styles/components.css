@@ -367,8 +367,8 @@ mobile-starlight-toc .toggle,
 }
 
 .site-title img {
-  /* The nn mark sits at the wordmark's cap height, not the full bar height. */
-  height: 1.125rem;
+  /* The wordmark at text size, not the full bar height. */
+  height: 1.5rem;
   width: auto;
   max-width: 100%;
   object-fit: contain;

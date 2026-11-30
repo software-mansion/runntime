@@ -68,8 +68,9 @@ export default defineConfig({
     starlight({
       title: 'ruNNtime',
       logo: {
-        dark: './src/assets/nn-mark-dark.svg',
-        light: './src/assets/nn-mark-light.svg',
+        dark: './src/assets/wordmark-dark.svg',
+        light: './src/assets/wordmark-light.svg',
+        replacesTitle: true,
       },
       components: {
         ThemeSelect: './src/components/ThemeSelect.astro',
