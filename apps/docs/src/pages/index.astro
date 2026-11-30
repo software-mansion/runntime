@@ -228,14 +228,15 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
           <div class="part-code">
             <figure class="perf">
               <p class="perf-note">
-                Tensor in to tensor out, <span class="nowrap">all-MiniLM-L6-v2</span>
+                How much faster ruNNtime is on <span class="nowrap">all-MiniLM-L6-v2</span>, tensor in
+                to tensor out
               </p>
               <table class="speedup">
                 <thead>
                   <tr>
                     <th scope="col"><span class="sr-only">Input</span></th>
-                    <th scope="col">vs ONNX Runtime Web</th>
-                    <th scope="col">vs LiteRT.js</th>
+                    <th scope="col">Faster than ONNX Runtime Web</th>
+                    <th scope="col">Faster than LiteRT.js</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -244,7 +245,7 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
                       <tr>
                         <th scope="row">{input}</th>
                         {[onnx, litert].map((ratio, i) => (
-                          <td data-engine={i === 0 ? 'vs ONNX Runtime Web' : 'vs LiteRT.js'}>
+                          <td data-engine={i === 0 ? 'Faster than ONNX Runtime Web' : 'Faster than LiteRT.js'}>
                             {ratio ? (
                               <>
                                 <span class="speedup-value">{ratio}</span>
