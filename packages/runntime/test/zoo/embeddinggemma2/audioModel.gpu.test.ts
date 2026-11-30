@@ -8,7 +8,8 @@ import {
   memoryStateDict,
 } from '../../../src/core/weights/safetensors.ts';
 import { EmbeddingGemma2AudioModel } from '../../../src/zoo/embeddinggemma2/audioModel.ts';
-import { expectClose, gpu, randomF32, upload } from '../../gpu.ts';
+import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../gpu.ts';
+import { checkpoint } from '../../core/weights/checkpoint.ts';
 import { AUDIO, audioFile } from './towerCheckpoints.ts';
 
 const { root, ex } = await gpu();
@@ -119,22 +120,73 @@ describe('EmbeddingGemma2AudioModel on the GPU', () => {
   }
 
   // 7 frames: an odd count, so both convs round their output up.
-  it('runs the two subsample convs as conv, LayerNorm over channels and ReLU', async () => {
-    const frames = 7;
-    const mel = randomF32(frames * mels, 20);
-    const first = convLayerRef(mel, conv0, norm0, [1, frames, mels], c0);
-    const second = convLayerRef(first.out, conv1, norm1, [c0, first.hOut, first.wOut], c1);
-    // The model reads [token, frequency, channel].
+  const frames = 7;
+  const mel = randomF32(frames * mels, 20);
+
+  /** [token, frequency, channel] rows of the two subsample layers on `mel`,
+   *  in f64. */
+  function subsampleRef(weights: {
+    conv0: Float32Array;
+    norm0: Float32Array;
+    conv1: Float32Array;
+    norm1: Float32Array;
+  }) {
+    const first = convLayerRef(mel, weights.conv0, weights.norm0, [1, frames, mels], c0);
+    const second = convLayerRef(
+      first.out,
+      weights.conv1,
+      weights.norm1,
+      [c0, first.hOut, first.wOut],
+      c1,
+    );
     const want = new Float64Array(second.out.length);
     const pixels = second.hOut * second.wOut;
     for (let c = 0; c < c1; c++) {
       for (let p = 0; p < pixels; p++) want[p * c1 + c] = second.out[c * pixels + p]!;
     }
+    return want;
+  }
+
+  it('runs the two subsample convs as conv, LayerNorm over channels and ReLU', async () => {
+    const want = subsampleRef({ conv0, norm0, conv1, norm1 });
     const sub = model.audio_tower.subsample_conv_projection;
     const x = toHwc4(upload(root, mel, tensor3d(1, frames, mels)), 'f32');
     const y = toHwc(sub.layer1.forward(sub.layer0.forward(x)));
     expect(y.shape.dims).toEqual([2, mels / 4, c1]);
     expectClose(await toArray(y, ex), want, { atol: 1e-5, rtol: 1e-4 });
+  });
+
+  // The F16 file: f16 conv and norm weights, a model that half() retyped.
+  it('runs the subsample of a halved model in f32, on the f16 weights of its file', async (ctx) => {
+    requireFeature(ctx, root, 'shader-f16');
+    const halved = new EmbeddingGemma2AudioModel(AUDIO).half(root);
+    const file = await fromSafetensors(bufferSource(audioFile()));
+    const stored = await checkpoint('F16', {
+      [`${SUB}.layer0.conv.weight`]: { values: [...conv0], shape: [c0, 1, 3, 3] },
+      [`${SUB}.layer0.norm.weight`]: { values: [...norm0], shape: [c0] },
+      [`${SUB}.layer1.conv.weight`]: { values: [...conv1], shape: [c1, c0, 3, 3] },
+      [`${SUB}.layer1.norm.weight`]: { values: [...norm1], shape: [c1] },
+    });
+    for (const [name, tensor] of stored.tensors) file.tensors.set(name, tensor);
+    await halved.loadStateDict(file, { root });
+    try {
+      const sub = halved.audio_tower.subsample_conv_projection;
+      // An f16 weight is an f32 value, so it loads as it is.
+      expect([...(await toArray(sub.layer1.norm.weight.value, ex))]).toEqual([...roundF16(norm1)]);
+      const want = subsampleRef({
+        conv0: roundF16(conv0),
+        norm0: roundF16(norm0),
+        conv1: roundF16(conv1),
+        norm1: roundF16(norm1),
+      });
+      const x = toHwc4(upload(root, mel, tensor3d(1, frames, mels)), 'f32');
+      const y = toHwc(sub.layer1.forward(sub.layer0.forward(x)));
+      expect(y.shape.dtype).toBe('f32');
+      // The same tolerance as the f32 model: an f16 sum is past it.
+      expectClose(await toArray(y, ex), want, { atol: 1e-5, rtol: 1e-4 });
+    } finally {
+      halved.dispose();
+    }
   });
 
   it('loads the depthwise conv from torch [hidden, 1, taps] as taps of every channel', async () => {

@@ -1,8 +1,9 @@
 /** EmbeddingGemma 2 audio tower: a conformer over a clip's log-mel frames,
  *  one token per 40 ms, projected to the text model's width.
  *
- *  Two stride-2 convs shrink time and frequency 4×, in the checkpoint's
- *  dtype: f32 for the F32 file, which needs no shader-f16. Each layer is a
+ *  Two stride-2 convs shrink time and frequency 4×. They run in f32 for
+ *  both files, since a conv in f16 adds up its sum in f16: the F16 file's
+ *  f16 conv weights load into f32 parameters. Each layer is a
  *  half-weighted feed-forward, local attention over this token and the 11
  *  before it, a gated causal depthwise conv, a second feed-forward and a
  *  norm. Most linears clamp their input and output to bounds from the
@@ -11,8 +12,10 @@
  *  Module fields are named like the checkpoint: the tower under
  *  `audio_tower`, its projection to the text model under `embed_audio`. */
 
+import type { TgpuRoot } from 'typegpu';
 import {
   add,
+  astype,
   clamp,
   gluConv1d,
   localAttention,
@@ -288,16 +291,30 @@ export class EmbeddingGemma2AudioModel extends nn.Module<[Value], Value> {
     this.embed_audio = new EmbedAudio(cfg);
   }
 
-  /** One clip's log-mel frames [1, frames, mels] to its tokens [tokens, text
-   *  hidden], ready to stand in for the placeholder rows of the text model's
-   *  input. Tokens are frames / 4, rounded up. */
+  /** Stores every float parameter and buffer as f16, like Module.half(),
+   *  except the two subsample convs and their norms, which stay f32. */
+  override half(root?: TgpuRoot): this {
+    super.half(root);
+    const { layer0, layer1 } = this.audio_tower.subsample_conv_projection;
+    layer0.float();
+    layer1.float();
+    return this;
+  }
+
+  /** One clip's f32 log-mel frames [1, frames, mels] to its tokens [tokens,
+   *  text hidden], ready to stand in for the placeholder rows of the text
+   *  model's input. Tokens are frames / 4, rounded up. */
   override forward(mel: Value): Value {
     const { subsample_conv_projection: sub, layers, output_proj } = this.audio_tower;
-    const dtype = sub.layer0.conv.weight.shape.dtype === 'f16' ? 'f16' : 'f32';
-    const y = sub.layer1.forward(sub.layer0.forward(toHwc4(mel, dtype)));
+    const y = sub.layer1.forward(sub.layer0.forward(toHwc4(mel, 'f32')));
     // Each token's frequencies and channels become one row.
     const [channels, tokens, frequencies] = y.shape.dims as [number, number, number];
-    let x = sub.input_proj_linear.forward(reshape(toHwc(y), [tokens, frequencies * channels]));
+    const rows = reshape(toHwc(y), [tokens, frequencies * channels]);
+    // The layers run in the dtype half() left them. The pre-projection norm's
+    // weight names it: a quantized Linear weight is quantW either way.
+    const activation =
+      this.embed_audio.embedding_pre_projection_norm.shape.dtype === 'f16' ? 'f16' : 'f32';
+    let x = sub.input_proj_linear.forward(astype(rows, activation));
     for (const layer of layers.items) x = layer.forward(x);
     return this.embed_audio.forward(output_proj.forward(x));
   }

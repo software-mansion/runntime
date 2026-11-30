@@ -152,12 +152,9 @@ export async function encodeAudio(
   // Throws for a clip too short for one frame.
   audioTokens(samples.length);
   const frames = frameCount(samples.length);
-  // The pre-projection norm's weight, not a Linear's: a quantized Linear
-  // weight is quantW either way.
-  const act = model.embed_audio.embedding_pre_projection_norm.shape.dtype === 'f16' ? 'f16' : 'f32';
   const mel = tensor(logMel(samples, frames, mels), {
     elems: frames * mels,
-    dtype: act,
+    dtype: 'f32',
     dims: [1, frames, mels],
   });
   try {
