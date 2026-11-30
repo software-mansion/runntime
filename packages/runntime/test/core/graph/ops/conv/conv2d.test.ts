@@ -204,7 +204,7 @@ describe('conv2d', () => {
     expect(c.shape).toEqual(hwc4Input(16, 6, 6, 'f32').shape);
   });
 
-  it('rejects winograd on an f32 weight with an INVALID_ARGUMENT', () => {
+  it('rejects winograd on an f32 weight', () => {
     expect(() =>
       conv2d(hwc4Input(8, 6, 6, 'f32'), packedWeight(16, 72, 'f32'), undefined, {
         ...plain,
@@ -214,7 +214,7 @@ describe('conv2d', () => {
       }),
     ).toThrow(
       expect.objectContaining({
-        code: 'INVALID_ARGUMENT',
+        name: 'Error',
         message: 'conv2d: winograd has no f32 kernel yet, run the model in f16 with half()',
       }),
     );

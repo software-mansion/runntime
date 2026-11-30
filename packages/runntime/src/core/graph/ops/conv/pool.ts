@@ -1,7 +1,6 @@
 /** Weightless spatial ops on HWC4-stored image tensors: max pooling and
  *  nearest-neighbor upsampling. Row-major inputs must enter via toHwc4 like
- *  the convs they surround. Their kernels read f16: an f32 image throws
- *  INVALID_ARGUMENT. */
+ *  the convs they surround. Their kernels read f16: an f32 image throws. */
 
 import { hwc4Meta, pending, Value } from '../../value.ts';
 import { wantHwc4F16 } from '../shared.ts';

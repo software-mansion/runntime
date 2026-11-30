@@ -469,7 +469,7 @@ function quantConvFits(cIn: number, taps: number, n: number): boolean {
  *  A depthwise conv, `groups` equal to both channel counts, loads torch's
  *  [channels, 1, kernelSize] weight and runs causal only: stride 1, no
  *  dilation, padLeft kernelSize − 1, `bias: false`, no activation, channels a
- *  multiple of 4. The constructor throws INVALID_ARGUMENT for anything else.
+ *  multiple of 4. The constructor throws for anything else.
  *
  *  A quantized checkpoint weight is torch's [out, in / groups · kernel], one
  *  scale per group of values along each row. It loads as quantW words with its
@@ -491,9 +491,8 @@ export class Conv1d extends Module {
   readonly padRight?: number;
   readonly activation?: SlotAct;
   readonly groups: number;
-  /** Throws INVALID_ARGUMENT for `groups` that are neither 1 nor both channel
-   *  counts, and for a depthwise conv that is not the causal one the class
-   *  comment describes. */
+  /** Throws for `groups` that are neither 1 nor both channel counts, and for
+   *  a depthwise conv that is not the causal one the class comment describes. */
   constructor(
     readonly inChannels: number,
     readonly outChannels: number,
@@ -518,8 +517,7 @@ export class Conv1d extends Module {
     this.activation = opts.activation;
     this.groups = opts.groups ?? 1;
     if (this.groups !== 1 && (this.groups !== inChannels || inChannels !== outChannels)) {
-      throw new RunntimeError(
-        'INVALID_ARGUMENT',
+      throw new Error(
         `Conv1d: groups=${this.groups} is neither 1 nor depthwise (cIn=${inChannels}, cOut=${outChannels})`,
       );
     }
@@ -531,14 +529,12 @@ export class Conv1d extends Module {
         this.padLeft === kernelSize - 1 &&
         (this.padRight ?? 0) === 0;
       if (!causal || opts.bias !== false || this.activation) {
-        throw new RunntimeError(
-          'INVALID_ARGUMENT',
+        throw new Error(
           `Conv1d: a depthwise conv runs causal only: stride 1, no dilation, padLeft kernelSize − 1 = ${kernelSize - 1}, no padRight or activation, and bias: false`,
         );
       }
       if (inChannels % 4 !== 0) {
-        throw new RunntimeError(
-          'INVALID_ARGUMENT',
+        throw new Error(
           `Conv1d: a depthwise conv needs channels a multiple of 4, got ${inChannels}`,
         );
       }
@@ -942,8 +938,7 @@ export class Conv2d extends Module {
       activation?: ConvAct;
       /** Runs a 3×3, stride 1, padding 1 conv as Winograd F(4×4, 3×3): a
        *  quarter of the multiplies, rounded differently in f16. The weight
-       *  packs into 4× its size. f16 only: loading an f32 weight throws
-       *  INVALID_ARGUMENT. */
+       *  packs into 4× its size. f16 only: loading an f32 weight throws. */
       winograd?: boolean;
     },
   ) {
@@ -969,8 +964,7 @@ export class Conv2d extends Module {
         }
         if (winograd) {
           if (!(data instanceof Uint16Array)) {
-            throw new RunntimeError(
-              'INVALID_ARGUMENT',
+            throw new Error(
               'Conv2d: winograd has no f32 kernel yet, run the model in f16 with half()',
             );
           }

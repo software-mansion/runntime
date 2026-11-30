@@ -234,9 +234,9 @@ describe('conv1d, depthwise', () => {
       opts: { groups: 6 },
       error: /needs C_in a multiple of 4, not 6/,
     },
-  ])('rejects $name with an INVALID_ARGUMENT', ({ x: xIn, w, opts, error }) => {
+  ])('rejects $name', ({ x: xIn, w, opts, error }) => {
     expect(() => conv1d(xIn ?? input([T, C]), w ?? input([K, C]), { ...causal, ...opts })).toThrow(
-      expect.objectContaining({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(error) }),
+      expect.objectContaining({ name: 'Error', message: expect.stringMatching(error) }),
     );
   });
 

@@ -1,4 +1,3 @@
-import { RunntimeError } from '../../../error.ts';
 import { hwc4Meta, pending, Value } from '../../value.ts';
 import { ACT_CODE, type ActName, wantHwc4 } from '../shared.ts';
 
@@ -10,8 +9,8 @@ export type ConvAct = Extract<ActName, 'silu' | 'gelu' | 'relu'>;
  *  the input and the bias must share. Groups are 1 or fully depthwise.
  *  `activation` fuses silu, gelu or relu into the kernel. `winograd` runs a
  *  3×3, stride 1, padding 1 conv as Winograd F(4×4, 3×3), with the weight
- *  packed by packConvWinogradF16; it is f16 only, and throws INVALID_ARGUMENT
- *  for an f32 weight. */
+ *  packed by packConvWinogradF16; it is f16 only, and throws for an
+ *  f32 weight. */
 export function conv2d(
   x: Value,
   weight: Value,
@@ -70,10 +69,7 @@ export function conv2d(
     );
   }
   if (opts.winograd && dtype === 'f32') {
-    throw new RunntimeError(
-      'INVALID_ARGUMENT',
-      'conv2d: winograd has no f32 kernel yet, run the model in f16 with half()',
-    );
+    throw new Error('conv2d: winograd has no f32 kernel yet, run the model in f16 with half()');
   }
   const hOut = Math.floor((h + 2 * padding - kH) / stride) + 1;
   const wOut = Math.floor((w + 2 * padding - kW) / stride) + 1;

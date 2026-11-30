@@ -1356,10 +1356,10 @@ describe('Conv1d', () => {
     { name: 'groups that do not cover the channels', cIn: 8, cOut: 8, groups: 2 },
     { name: 'depthwise groups with more outputs than inputs', cIn: 8, cOut: 16, groups: 8 },
     { name: 'groups equal to the outputs alone', cIn: 4, cOut: 8, groups: 8 },
-  ])('rejects $name with an INVALID_ARGUMENT', ({ cIn, cOut, groups }) => {
+  ])('rejects $name', ({ cIn, cOut, groups }) => {
     expect(() => new Conv1d(cIn, cOut, 3, { groups })).toThrow(
       expect.objectContaining({
-        code: 'INVALID_ARGUMENT',
+        name: 'Error',
         message: `Conv1d: groups=${groups} is neither 1 nor depthwise (cIn=${cIn}, cOut=${cOut})`,
       }),
     );
@@ -1378,27 +1378,24 @@ describe('Conv1d', () => {
     { name: "padding 'same'", opts: { groups: 8, bias: false, padding: 'same' as const } },
     { name: 'a symmetric padding', opts: { groups: 8, bias: false, padding: 2 } },
     { name: 'an activation', opts: { ...causal, activation: 'gelu' as const } },
-  ])('rejects a depthwise conv with $name with an INVALID_ARGUMENT', ({ opts }) => {
+  ])('rejects a depthwise conv with $name', ({ opts }) => {
     expect(() => new Conv1d(8, 8, 3, opts)).toThrow(
       expect.objectContaining({
-        code: 'INVALID_ARGUMENT',
+        name: 'Error',
         message:
           'Conv1d: a depthwise conv runs causal only: stride 1, no dilation, padLeft kernelSize − 1 = 2, no padRight or activation, and bias: false',
       }),
     );
   });
 
-  it.each([6, 9])(
-    'rejects a depthwise conv over %i channels, not a multiple of 4, with an INVALID_ARGUMENT',
-    (channels) => {
-      expect(() => depthwise(channels, 3)).toThrow(
-        expect.objectContaining({
-          code: 'INVALID_ARGUMENT',
-          message: `Conv1d: a depthwise conv needs channels a multiple of 4, got ${channels}`,
-        }),
-      );
-    },
-  );
+  it.each([6, 9])('rejects a depthwise conv over %i channels, not a multiple of 4', (channels) => {
+    expect(() => depthwise(channels, 3)).toThrow(
+      expect.objectContaining({
+        name: 'Error',
+        message: `Conv1d: a depthwise conv needs channels a multiple of 4, got ${channels}`,
+      }),
+    );
+  });
 
   it('stores a depthwise weight tap-major as [kernelSize, channels]', () => {
     expect(shapes(depthwise(8, 3))).toEqual({ weight: meta([3, 8]) });
@@ -1664,7 +1661,7 @@ describe('Conv2d', () => {
     const conv = new Conv2d(1, 1, { kernelSize: 3, padding: 1, winograd: true });
     expect(() => conv.weight.preprocess!(new Float32Array(9))).toThrow(
       expect.objectContaining({
-        code: 'INVALID_ARGUMENT',
+        name: 'Error',
         message: 'Conv2d: winograd has no f32 kernel yet, run the model in f16 with half()',
       }),
     );

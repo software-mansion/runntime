@@ -51,10 +51,10 @@ describe('toHwc', () => {
     expect(() => toHwc(input([8, 3, 3]))).toThrow(/must be hwc4-stored/);
   });
 
-  it('rejects channels that are not a multiple of 4 with an INVALID_ARGUMENT', () => {
+  it('rejects channels that are not a multiple of 4', () => {
     expect(() => toHwc(hwc4Input(5, 3, 3))).toThrow(
       expect.objectContaining({
-        code: 'INVALID_ARGUMENT',
+        name: 'Error',
         message: 'toHwc: channels must be a multiple of 4, got 5; toChw() takes any count',
       }),
     );
@@ -86,10 +86,10 @@ describe('channelAffine', () => {
     expect(() => channelAffine(x, scale, shift)).toThrow(error);
   });
 
-  it('rejects an f32 image with an INVALID_ARGUMENT', () => {
+  it('rejects an f32 image', () => {
     expect(() => channelAffine(hwc4Input(5, 3, 3, 'f32'), input([5]))).toThrow(
       expect.objectContaining({
-        code: 'INVALID_ARGUMENT',
+        name: 'Error',
         message:
           'channelAffine: no f32 kernel yet for an hwc4 input, run the model in f16 with half()',
       }),

@@ -1,6 +1,5 @@
 /** Reductions and normalizations over the last dim. */
 
-import { RunntimeError } from '../../error.ts';
 import { hwc4Meta, pending, Value, type ValueMeta } from '../value.ts';
 import { FLOAT_DTYPES, hwc4Dtype, isHwc4, WINDOW_INF, want2d, wantHwc4 } from './shared.ts';
 
@@ -44,18 +43,14 @@ export function softmax(
  *
  *  An hwc4 image [C, H, W] normalizes each pixel over its channels and stays
  *  hwc4, like torch's LayerNorm on the image permuted to [H, W, C]. Throws
- *  INVALID_ARGUMENT unless its C is a multiple of 4: a padding lane would
- *  take the bias. */
+ *  unless its C is a multiple of 4: a padding lane would take the bias. */
 export function layerNorm(x: Value, weight: Value, eps = 1e-5, bias?: Value): Value {
   let n: number;
   let out: ValueMeta;
   if (isHwc4(x)) {
     const [c, h, w] = wantHwc4('layerNorm', x);
     if (c % 4 !== 0) {
-      throw new RunntimeError(
-        'INVALID_ARGUMENT',
-        `layerNorm: an hwc4 image needs channels a multiple of 4, got ${c}`,
-      );
+      throw new Error(`layerNorm: an hwc4 image needs channels a multiple of 4, got ${c}`);
     }
     n = c;
     out = hwc4Meta(c, h, w, hwc4Dtype(x));

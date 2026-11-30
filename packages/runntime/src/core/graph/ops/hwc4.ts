@@ -2,7 +2,6 @@
  *  after upload, run the conv-shaped graph inside it, and leave before anything
  *  row-major. The conversions fold the dtype change into the same dispatch. */
 
-import { RunntimeError } from '../../error.ts';
 import { hwc4Meta, pending, Value } from '../value.ts';
 import { hwc4Dtype, wantHwc4, wantHwc4F16 } from './shared.ts';
 
@@ -25,7 +24,7 @@ export function toHwc4(x: Value, dtype: 'f32' | 'f16' = 'f16'): Value {
 
 /** Per-channel affine in hwc4 storage: out = x·scale (+ shift), with f32 [C]
  *  tables. Running it in-layout replaces a reshape and column-broadcast round
- *  trip. Throws INVALID_ARGUMENT for an f32 image. */
+ *  trip. Throws for an f32 image. */
 export function channelAffine(x: Value, scale: Value, shift?: Value): Value {
   const [c, h, w] = wantHwc4F16('channelAffine', x);
   for (const [name, t] of [
@@ -49,15 +48,12 @@ export function toChw(x: Value, dtype: 'f32' | 'f16'): Value {
 }
 
 /** An hwc4 image as row-major [H, W, C], in its own dtype: torch's
- *  permute(1, 2, 0) of the [C, H, W] image. Throws INVALID_ARGUMENT unless C
- *  is a multiple of 4, since the padding lanes are not dropped. */
+ *  permute(1, 2, 0) of the [C, H, W] image. Throws unless C is a
+ *  multiple of 4, since the padding lanes are not dropped. */
 export function toHwc(x: Value): Value {
   const [c, h, w] = wantHwc4('toHwc', x);
   if (c % 4 !== 0) {
-    throw new RunntimeError(
-      'INVALID_ARGUMENT',
-      `toHwc: channels must be a multiple of 4, got ${c}; toChw() takes any count`,
-    );
+    throw new Error(`toHwc: channels must be a multiple of 4, got ${c}; toChw() takes any count`);
   }
   return pending({ elems: h * w * c, dtype: hwc4Dtype(x), dims: [h, w, c] }, 'reshape', [x]);
 }

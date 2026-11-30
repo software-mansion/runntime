@@ -1,4 +1,3 @@
-import { RunntimeError } from '../../../error.ts';
 import { pending, Value } from '../../value.ts';
 import {
   MATMUL_QUANT_TILED_BK,
@@ -28,7 +27,7 @@ import { ACT_CODE, FLOAT_DTYPES, want2d, wantQuantW, type SlotAct } from '../sha
  *  `groups` is 1, or C_in for a depthwise conv, whose w is tap-major
  *  [kernelSize, C_in]. A depthwise conv runs causal only: stride 1, no
  *  dilation, padLeft kernelSize − 1, no bias, activation or quantW weight,
- *  and C_in a multiple of 4. Anything else throws INVALID_ARGUMENT. */
+ *  and C_in a multiple of 4. Anything else throws. */
 export function conv1d(
   x: Value,
   w: Value,
@@ -155,8 +154,7 @@ export function conv1d(
 function depthwiseConv1d(x: Value, w: Value, opts: Parameters<typeof conv1d>[2]): Value {
   const [t, c, dtype] = want2d('conv1d', x, FLOAT_DTYPES);
   const { kernelSize, groups } = opts;
-  const refuse = (what: string) =>
-    new RunntimeError('INVALID_ARGUMENT', `conv1d: ${what}, got groups ${groups}`);
+  const refuse = (what: string) => new Error(`conv1d: ${what}, got groups ${groups}`);
   if (groups !== c) throw refuse(`groups must be 1 or C_in = ${c}`);
   if (w.shape.dtype === 'quantW' || opts.scales) {
     throw refuse('a depthwise conv takes a float weight, not a quantW one');

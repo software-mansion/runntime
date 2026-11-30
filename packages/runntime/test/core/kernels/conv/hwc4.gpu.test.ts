@@ -670,13 +670,13 @@ describe('hwc4 kernels', () => {
       );
     });
 
-    it('refuses winograd for an f32 weight with an INVALID_ARGUMENT', () => {
+    it('refuses winograd for an f32 weight', () => {
       const x = hwc4(new Float32Array(4 * 9), 4, 3, 3, 'f32');
       expect(() =>
         conv2d(x, weightOf(4, 36, 'hwc4', 'f32'), undefined, { ...geometry, winograd: true }),
       ).toThrow(
         expect.objectContaining({
-          code: 'INVALID_ARGUMENT',
+          name: 'Error',
           message: 'conv2d: winograd has no f32 kernel yet, run the model in f16 with half()',
         }),
       );
@@ -869,11 +869,11 @@ describe('hwc4 kernels', () => {
         op: (x: Value) =>
           channelAffine(x, upload(root, new Float32Array(8), { elems: 8, dtype: 'f32' })),
       },
-    ])('$name refuses an f32 image with an INVALID_ARGUMENT', ({ op }) => {
+    ])('$name refuses an f32 image', ({ op }) => {
       const x = upload(root, new Float32Array(16 * 8), hwc4Meta(8, 4, 4, 'f32'));
       expect(() => op(x)).toThrow(
         expect.objectContaining({
-          code: 'INVALID_ARGUMENT',
+          name: 'Error',
           message: expect.stringMatching(/no f32 kernel yet for an hwc4 input/),
         }),
       );
@@ -926,11 +926,11 @@ describe('hwc4 kernels', () => {
       expectClose(await toArray(y, ex), want, EXACT);
     });
 
-    it('toHwc refuses channels that are not a multiple of 4 with an INVALID_ARGUMENT', () => {
+    it('toHwc refuses channels that are not a multiple of 4', () => {
       const x = upload(root, new Float32Array(8 * 4), hwc4Meta(6, 2, 2, 'f32'));
       expect(() => toHwc(x)).toThrow(
         expect.objectContaining({
-          code: 'INVALID_ARGUMENT',
+          name: 'Error',
           message: 'toHwc: channels must be a multiple of 4, got 6; toChw() takes any count',
         }),
       );

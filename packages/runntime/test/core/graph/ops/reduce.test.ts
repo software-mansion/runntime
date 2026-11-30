@@ -101,7 +101,7 @@ describe('layerNorm', () => {
   it('rejects an hwc4 image whose channels are not a multiple of 4', () => {
     expect(() => layerNorm(hwc4Input(6, 3, 5, 'f32'), input([6]))).toThrow(
       expect.objectContaining({
-        code: 'INVALID_ARGUMENT',
+        name: 'Error',
         message: 'layerNorm: an hwc4 image needs channels a multiple of 4, got 6',
       }),
     );
