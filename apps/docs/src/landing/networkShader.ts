@@ -9,17 +9,17 @@ import { hash21, hash21Cpu, sq, valueNoise } from './noise';
 /** World distance between two feature maps along the network axis. */
 const LAYER_GAP = 1.5;
 /** Half width and half height of each stage, in world units, front to back:
- *  the input image, two conv layers (edges; conv then pool), the classifier
- *  head (a box) and the logits vector it writes. */
+ *  the input image, two conv layers (edges; conv then pool) and the logits
+ *  vector the classifier head writes from the whole pooled map. */
 const HALF_SIZES = [
   [1, 1],
   [0.86, 0.86],
   [0.72, 0.72],
-  [0.36, 0.36],
   [0.14, 0.62],
 ] as const;
-/** Half depth of the classifier head's box, in world units. */
-const HEAD_DEPTH = 0.32;
+/** Depth of each stage, in world units. The logits sit two gaps past the
+ *  pooled map, so the classifier head's connections have room to fan in. */
+const STAGE_Z = [0, LAYER_GAP, 2 * LAYER_GAP, 4 * LAYER_GAP] as const;
 /** Half size of the receptive-field window on maps 0 and 1, as a fraction of
  *  one channel. On a map split into channels the window repeats in every one:
  *  a conv reads the same place in every input channel. */
@@ -36,8 +36,6 @@ const POOLED_START = EDGE_START + EDGE_TILES ** 2 * EDGE_CELLS ** 2;
 const FEATURE_COUNT = POOLED_START + POOLED_TILES ** 2 * POOLED_CELLS ** 2;
 /** A channel's content spans 1 / CHANNEL_SCALE of its cell, so channels have a gap between them. */
 const CHANNEL_SCALE = 1.1;
-/** Faint filaments per gap that carry the background activity. */
-const FILAMENTS = 9;
 /** Pixel widths around a gap the slab test keeps, so no line or pulse halo is cut. */
 const GAP_MARGIN_PIXELS = 6;
 /** Nodes in the output vector, and the one that wins, counted from the top. */
@@ -72,12 +70,12 @@ const SLOW_FRAME_SECONDS = 1 / 45;
 /** Focal length of the camera, in halves of the screen's short side. */
 const FOCAL = 2.6;
 
-const outputHalf = HALF_SIZES[4][1];
+const outputHalf = HALF_SIZES[3][1];
 /** Nodes the output vector opens into, one per zoo task, and their grid spacing in world units. */
 const CONSTELLATION_NODES = 9;
 const CONSTELLATION_PITCH = 0.42;
 /** Depth of the output vector, in world units. */
-const OUTPUT_Z = 4 * LAYER_GAP;
+const OUTPUT_Z = STAGE_Z[3];
 /** The winning output node's center, as a fraction of the output map's half height. */
 const WINNER_Y =
   (-outputHalf + (OUTPUT_NODES - OUTPUT_WINNER - 0.5) * ((2 * outputHalf) / OUTPUT_NODES)) /
@@ -433,36 +431,11 @@ const hitsGap = tgpu.fn(
   return exit >= std.max(enter, 0);
 });
 
-const Filament = d.struct({
-  /** Its ends, map-relative on this map and the next, each axis in [-0.9, 0.9]. */
-  startPoint: d.vec2f,
-  endPoint: d.vec2f,
-  /** Offset of its travelling pulse, 0 to 1. */
-  phase: d.f32,
-});
-
-/** Every gap's filaments, computed once instead of hashed per pixel. Gap
- *  `layer` holds entries `layer · FILAMENTS` onward. */
-const filaments = tgpu.const(
-  d.arrayOf(Filament, 4 * FILAMENTS),
-  Array.from({ length: 4 * FILAMENTS }, (_, k) => {
-    const [x, y] = [k % FILAMENTS, Math.floor(k / FILAMENTS)];
-    const at = (offset: number) => hash21Cpu(x + offset, y + offset) * 1.8 - 0.9;
-    return Filament({
-      startPoint: d.vec2f(at(0), at(1.7)),
-      endPoint: d.vec2f(at(3.1), at(4.9)),
-      phase: hash21Cpu(x + 8.3, y + 8.3),
-    });
-  }),
-);
-
 const ConstellationEntry = d.struct({
   /** How far the node strays from its grid cell, 0 to 1 per axis. */
   jitter: d.vec3f,
-  /** Where its filament starts on the last feature map, map-relative. */
+  /** Where its line starts on the pooled map, map-relative. */
   anchor: d.vec2f,
-  /** Offset of the pulse along its filament, 0 to 1. */
-  phase: d.f32,
 });
 
 /** The constellation's per-node values, computed once. */
@@ -472,7 +445,6 @@ const constellation = tgpu.const(
     ConstellationEntry({
       jitter: d.vec3f(hash21Cpu(i, 1.3), hash21Cpu(i, 2.9), hash21Cpu(i, 4.1)),
       anchor: d.vec2f(hash21Cpu(i, 7.7) * 2 - 1, hash21Cpu(i, 9.1) * 2 - 1),
-      phase: hash21Cpu(i, 5.3),
     }),
   ),
 );
@@ -521,53 +493,18 @@ const frustumGlow = tgpu.fn(
   return glow;
 });
 
-/** The classifier head seen along a ray: the twelve edges of a box `boxHalf`
- *  around `center`, all in world space. */
-const headGlow = tgpu.fn(
-  [d.vec3f, d.vec3f, d.vec3f, d.vec3f, d.f32, d.f32],
-  d.f32,
-)((rayOrigin, rayDirection, center, boxHalf, pixelAngle, base) => {
-  'use gpu';
-  let glow = d.f32(0);
-  // Four edges along each axis: the axis runs from -1 to 1, the other two
-  // take every combination of their two signs.
-  for (const corner of std.range(4)) {
-    const sign = d.vec2f(d.f32(corner % 2), d.f32(std.intdiv(corner, 2))) * 2 - 1;
-    const alongX = d.vec3f(1, sign) * boxHalf;
-    const alongY = d.vec3f(sign.x, 1, sign.y) * boxHalf;
-    const alongZ = d.vec3f(sign, 1) * boxHalf;
-    const startX = alongX * d.vec3f(-1, 1, 1);
-    const startY = alongY * d.vec3f(1, -1, 1);
-    const startZ = alongZ * d.vec3f(1, 1, -1);
-    glow += segmentLine(
-      segmentApproach(rayOrigin, rayDirection, center + startX, center + alongX, pixelAngle),
-    );
-    glow += segmentLine(
-      segmentApproach(rayOrigin, rayDirection, center + startY, center + alongY, pixelAngle),
-    );
-    glow += segmentLine(
-      segmentApproach(rayOrigin, rayDirection, center + startZ, center + alongZ, pixelAngle),
-    );
-  }
-  return glow * base;
-});
-
 /** Light in the gap after the map `layer`: what one unit of the next map reads
- *  from this one, and the background filaments. `progress` is where the forward
- *  pass is along this gap, 0 to 1.
+ *  from this one. `progress` is where the forward pass is along this gap, 0 to 1.
  *
  *  - Gap 0: the window on the image feeds the same unit of all four edge
  *    channels, so it opens into four cones.
  *  - Gap 1: a pooled unit reads the window at the same place in every edge
  *    channel, and every pooled channel has a unit there: each of the four
- *    windows sends a line to that unit in all nine pooled channels.
- *  - Gaps 2 and 3: the classifier head, a box, reads the whole pooled map and
- *    writes the whole logits vector.
- */
+ *    windows sends a line to that unit in all nine pooled channels. */
 const gapGlow = tgpu.fn(
-  [d.vec3f, d.vec3f, d.f32, d.vec2f, d.vec2f, d.vec2f, d.f32, d.f32, d.f32],
+  [d.vec3f, d.vec3f, d.f32, d.vec2f, d.vec2f, d.vec2f, d.f32, d.f32],
   d.f32,
-)((rayOrigin, rayDirection, layer, half, nextHalf, focus, progress, pixelAngle, time) => {
+)((rayOrigin, rayDirection, layer, half, nextHalf, focus, progress, pixelAngle) => {
   'use gpu';
   // Skip the gap when the ray misses it, by more than any line's halo.
   const gapCenter = d.vec3f(0, 0, (layer + 0.5) * LAYER_GAP);
@@ -592,7 +529,7 @@ const gapGlow = tgpu.fn(
         progress,
       );
     }
-  } else if (layer < 1.5) {
+  } else {
     for (const target of std.range(POOLED_TILES * POOLED_TILES)) {
       const tip = mapPoint(tilePoint(focus, d.f32(target), POOLED_TILES), nextHalf, 2);
       for (const c of std.range(EDGE_TILES * EDGE_TILES)) {
@@ -600,44 +537,6 @@ const gapGlow = tgpu.fn(
         glow += segmentGlow(rayOrigin, rayDirection, source, tip, pixelAngle, 0.2, progress);
       }
     }
-  } else if (layer < 2.5) {
-    // The head reads every unit of every pooled channel: the whole map feeds the box.
-    const front = d.vec3f(0, 0, 3 * LAYER_GAP - HEAD_DEPTH);
-    glow += frustumGlow(
-      rayOrigin,
-      rayDirection,
-      mapPoint(d.vec2f(0), half, 2),
-      half,
-      front,
-      nextHalf,
-      pixelAngle,
-      0.35,
-      progress,
-    );
-  } else {
-    // And writes every logit: the box opens onto the whole vector.
-    const back = d.vec3f(0, 0, 3 * LAYER_GAP + HEAD_DEPTH);
-    glow += frustumGlow(
-      rayOrigin,
-      rayDirection,
-      back,
-      half,
-      mapPoint(d.vec2f(0), nextHalf, 4),
-      nextHalf,
-      pixelAngle,
-      0.35,
-      progress,
-    );
-  }
-  for (const i of std.range(FILAMENTS)) {
-    const filament = filaments.$[d.u32(layer) * FILAMENTS + d.u32(i)]!;
-    const travel = std.fract(time * 0.21 + filament.phase);
-    const a = mapPoint(filament.startPoint, half, layer);
-    const b = mapPoint(filament.endPoint, nextHalf, layer + 1);
-    // One closest approach shades the faint line and both of its pulses.
-    const approach = segmentApproach(rayOrigin, rayDirection, a, b, pixelAngle);
-    glow += (segmentLine(approach) * 0.14 + segmentPulse(approach, travel)) * 0.22;
-    glow += segmentPulse(approach, progress) * 0.4;
   }
   return glow;
 });
@@ -657,7 +556,7 @@ const constellationNode = tgpu.fn(
 });
 
 /** The output vector opened into nine glowing nodes, one per zoo task, each
- *  with a filament back into the last feature map. */
+ *  with a line back into the pooled map. */
 const constellationGlow = tgpu.fn(
   [d.vec3f, d.vec3f, d.f32, d.f32, d.f32],
   d.f32,
@@ -677,11 +576,10 @@ const constellationGlow = tgpu.fn(
     glow += (core + halo) * beat * std.step(0, along);
     const entry = constellation.$[i]!;
     const anchor = d.vec3f(
-      entry.anchor * d.vec2f(HALF_SIZES[3][0], HALF_SIZES[3][1]) * 0.8,
-      3 * LAYER_GAP + HEAD_DEPTH,
+      entry.anchor * d.vec2f(HALF_SIZES[2][0], HALF_SIZES[2][1]) * 0.8,
+      STAGE_Z[2],
     );
-    const travel = 1 - std.fract(pulseTime * 0.35 + entry.phase);
-    glow += segmentGlow(rayOrigin, rayDirection, anchor, node, pixelAngle, 0.18, travel) * 0.35;
+    glow += segmentLine(segmentApproach(rayOrigin, rayDirection, anchor, node, pixelAngle)) * 0.06;
   }
   return glow * spread;
 });
@@ -744,18 +642,27 @@ const heroFragment = tgpu.fragmentFn({
   const half0 = d.vec2f(HALF_SIZES[0][0], HALF_SIZES[0][1]);
   const half1 = d.vec2f(HALF_SIZES[1][0], HALF_SIZES[1][1]);
   const half2 = d.vec2f(HALF_SIZES[2][0], HALF_SIZES[2][1]);
-  const half3 = d.vec2f(HALF_SIZES[3][0], HALF_SIZES[3][1]);
-  const half4 = d.vec2f(HALF_SIZES[4][0], HALF_SIZES[4][1]);
+  const halfOutput = d.vec2f(HALF_SIZES[3][0], HALF_SIZES[3][1]);
   const winner = d.vec2f(0, WINNER_Y);
 
   // Back to front: each map covers the light behind it.
   let color = d.f32(0);
-  const hit4 = hitMap(rayOrigin, rayDirection, 4 * LAYER_GAP, half4);
+  const hitOutput = hitMap(rayOrigin, rayDirection, OUTPUT_Z, halfOutput);
   // The output vector's panel fades as it opens into the constellation.
-  if (hit4.z > 0) {
+  if (hitOutput.z > 0) {
     const pulse = std.smoothstep(3.7, 4.1, wave);
-    const content = outputMap(hit4.xy, pulse);
-    const shade = shadeMap(hit4.xy, half4, content, winner, 0, 1, 0, hit4.w * pixelAngle, 0);
+    const content = outputMap(hitOutput.xy, pulse);
+    const shade = shadeMap(
+      hitOutput.xy,
+      halfOutput,
+      content,
+      winner,
+      0,
+      1,
+      0,
+      hitOutput.w * pixelAngle,
+      0,
+    );
     color = std.mix(color, shade, params.mapOpacity * (1 - params.spread));
   }
   if (params.spread > 0.001) {
@@ -767,36 +674,18 @@ const heroFragment = tgpu.fragmentFn({
       params.pulseTime,
     );
   }
-  color += gapGlow(
+  // The classifier head reads every unit of every pooled channel and writes
+  // every logit: the whole map connects to the whole vector.
+  color += frustumGlow(
     rayOrigin,
     rayDirection,
-    3,
-    half3,
-    half4,
-    focus,
-    wave - 3,
-    pixelAngle,
-    params.pulseTime,
-  );
-  // The classifier head, brighter as the pass goes through it.
-  color += headGlow(
-    rayOrigin,
-    rayDirection,
-    d.vec3f(0, 0, 3 * LAYER_GAP),
-    d.vec3f(half3, HEAD_DEPTH),
-    pixelAngle,
-    0.55 + flashAt(wave, 3),
-  );
-  color += gapGlow(
-    rayOrigin,
-    rayDirection,
-    2,
+    mapPoint(d.vec2f(0), half2, 2),
     half2,
-    half3,
-    focus,
-    wave - 2,
+    d.vec3f(0, 0, OUTPUT_Z),
+    halfOutput,
     pixelAngle,
-    params.pulseTime,
+    0.35,
+    (wave - 2) / 2,
   );
   const hit2 = hitMap(rayOrigin, rayDirection, 2 * LAYER_GAP, half2);
   if (hit2.z > 0) {
@@ -814,17 +703,7 @@ const heroFragment = tgpu.fragmentFn({
     );
     color = std.mix(color, shade, params.mapOpacity);
   }
-  color += gapGlow(
-    rayOrigin,
-    rayDirection,
-    1,
-    half1,
-    half2,
-    focus,
-    wave - 1,
-    pixelAngle,
-    params.pulseTime,
-  );
+  color += gapGlow(rayOrigin, rayDirection, 1, half1, half2, focus, wave - 1, pixelAngle);
   const hit1 = hitMap(rayOrigin, rayDirection, LAYER_GAP, half1);
   if (hit1.z > 0) {
     const content = edgeMap(hit1.xy / half1);
@@ -841,17 +720,7 @@ const heroFragment = tgpu.fragmentFn({
     );
     color = std.mix(color, shade, params.mapOpacity);
   }
-  color += gapGlow(
-    rayOrigin,
-    rayDirection,
-    0,
-    half0,
-    half1,
-    focus,
-    wave,
-    pixelAngle,
-    params.pulseTime,
-  );
+  color += gapGlow(rayOrigin, rayDirection, 0, half0, half1, focus, wave, pixelAngle);
   const hit0 = hitMap(rayOrigin, rayDirection, 0, half0);
   if (hit0.z > 0) {
     const content = inputImage(hit0.xy / half0, drift);
@@ -1139,7 +1008,7 @@ export function heroStackExtent() {
             [1, 1],
             [-1, 1],
           ]) {
-            const point = [corner[0]! * halfX, corner[1]! * halfY, layer * LAYER_GAP];
+            const point = [corner[0]! * halfX, corner[1]! * halfY, STAGE_Z[layer]!];
             const [x, y] = projectPoint(point, eye, shot!.lookAt);
             extent.left = Math.min(extent.left, x);
             extent.right = Math.max(extent.right, x);
@@ -1343,7 +1212,8 @@ export function startHero(
 
     // A wipe as the camera passes through a map, strongest at its plane.
     let flash = 0;
-    for (let layer = 0; layer < 4; layer++) {
+    // The three maps, not the logits vector.
+    for (let layer = 0; layer < 3; layer++) {
       const [halfX, halfY] = HALF_SIZES[layer]!;
       if (Math.abs(eye.x) > halfX || Math.abs(eye.y) > halfY) continue;
       flash = Math.max(flash, Math.exp(-(((eye.z - layer * LAYER_GAP) / CROSSING_RANGE) ** 2)));
