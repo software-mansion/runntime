@@ -27,9 +27,6 @@ const WINDOW_HALF = [0.22, 0.3] as const;
 /** Maps 1 and 2 are split into this many channels per side, side by side. */
 const EDGE_TILES = 2;
 const POOLED_TILES = 3;
-/** A conv unit writes the same place in every output channel. The lines into
- *  map 2 go to it in one channel; the rest light up with the pass. */
-const POOLED_TARGET = 4;
 /** Units per side of one channel on maps 1 and 2. */
 const EDGE_CELLS = 56;
 const POOLED_CELLS = 13;
@@ -562,9 +559,8 @@ const headGlow = tgpu.fn(
  *  - Gap 0: the window on the image feeds the same unit of all four edge
  *    channels, so it opens into four cones.
  *  - Gap 1: a pooled unit reads the window at the same place in every edge
- *    channel, and every pooled channel has a unit there. One line per window
- *    goes to that unit in one channel; the markers in the other channels light
- *    up with the pass.
+ *    channel, and every pooled channel has a unit there: each of the four
+ *    windows sends a line to that unit in all nine pooled channels.
  *  - Gaps 2 and 3: the classifier head, a box, reads the whole pooled map and
  *    writes the whole logits vector.
  */
@@ -597,10 +593,12 @@ const gapGlow = tgpu.fn(
       );
     }
   } else if (layer < 1.5) {
-    const tip = mapPoint(tilePoint(focus, POOLED_TARGET, POOLED_TILES), nextHalf, 2);
-    for (const c of std.range(EDGE_TILES * EDGE_TILES)) {
-      const source = mapPoint(tilePoint(focus, d.f32(c), EDGE_TILES), half, 1);
-      glow += segmentGlow(rayOrigin, rayDirection, source, tip, pixelAngle, 0.5, progress);
+    for (const target of std.range(POOLED_TILES * POOLED_TILES)) {
+      const tip = mapPoint(tilePoint(focus, d.f32(target), POOLED_TILES), nextHalf, 2);
+      for (const c of std.range(EDGE_TILES * EDGE_TILES)) {
+        const source = mapPoint(tilePoint(focus, d.f32(c), EDGE_TILES), half, 1);
+        glow += segmentGlow(rayOrigin, rayDirection, source, tip, pixelAngle, 0.2, progress);
+      }
     }
   } else if (layer < 2.5) {
     // The head reads every unit of every pooled channel: the whole map feeds the box.
