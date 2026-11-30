@@ -481,7 +481,10 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
           throw error;
         }
         page.dataset.gpu = 'on';
+        // A lost device can't start shaders again, so the toggle stops there.
+        let lost = false;
         reducedMotion.addEventListener('change', () => {
+          if (lost) return;
           stopAll();
           startShaders(root).catch(() => {
             stopAll();
@@ -489,6 +492,7 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
           });
         });
         void root.device.lost.then(() => {
+          lost = true;
           stopAll();
           page.dataset.gpu = 'off';
         });

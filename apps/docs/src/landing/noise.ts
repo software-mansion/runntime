@@ -2,6 +2,23 @@
 
 import tgpu, { d, std } from 'typegpu';
 
+/** x², without pow: WGSL's pow is exp2(y·log2(x)), undefined for negative x. */
+export const sq = (x: number) => {
+  'use gpu';
+  return x * x;
+};
+
+/** hash21 on the CPU, in f32 steps, for tables computed once instead of per
+ *  pixel. Matches the GPU to within float rounding. */
+export function hash21Cpu(x: number, y: number): number {
+  const f = Math.fround;
+  const fract = (v: number) => f(v - Math.floor(v));
+  const qx = fract(f(x * f(123.34)));
+  const qy = fract(f(y * f(456.21)));
+  const dot = f(f(qx * f(qx + f(45.32))) + f(qy * f(qy + f(45.32))));
+  return fract(f(f(qx + dot) * f(qy + dot)));
+}
+
 /** A pseudo-random value in [0, 1) per point. */
 export const hash21 = tgpu.fn(
   [d.vec2f],

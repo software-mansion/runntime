@@ -4,7 +4,7 @@
 
 import tgpu, { common, d, std, type TgpuRoot } from 'typegpu';
 import { runCanvasLoop } from './canvasLoop';
-import { hash21, valueNoise } from './noise';
+import { hash21, hash21Cpu, sq, valueNoise } from './noise';
 
 /** World distance between two feature maps along the network axis. */
 const LAYER_GAP = 1.5;
@@ -21,6 +21,8 @@ const HALF_SIZES = [
 const WINDOW_HALF = [0.22, 0.17, 0.15, 0.12] as const;
 /** Faint filaments per gap that carry the background activity. */
 const FILAMENTS = 9;
+/** Pixel widths around a gap the slab test keeps, so no line or pulse halo is cut. */
+const GAP_MARGIN_PIXELS = 6;
 /** Nodes in the output vector, and the one that wins, counted from the top. */
 const OUTPUT_NODES = 7;
 const OUTPUT_WINNER = 2;
@@ -28,6 +30,11 @@ const OUTPUT_WINNER = 2;
 const PASS_SECONDS = 5.2;
 /** A frozen moment for reduced motion: the pass mid-way through the network. */
 const STILL_TIME = 2.1;
+/** How many distinct wipe and streak patterns cycle. Time-derived hash seeds
+ *  wrap at these counts so they stay small: a seed that grows with time loses
+ *  its fraction in f32 after a minute or so, and the flicker freezes. */
+const WIPE_FRAMES = 64;
+const STREAK_FRAMES = 64;
 /** Gray levels the ordered dither quantizes to, black included. */
 const DITHER_LEVELS = 6;
 /** Canvas pixels per CSS pixel. The dither cells show at 2 CSS px. */
@@ -92,7 +99,7 @@ const inputImage = tgpu.fn(
     0.1 / std.max(std.dot(q - c1, q - c1), 1e-3) +
     0.05 / std.max(std.dot(q - c2, q - c2), 1e-3);
   const blob = std.smoothstep(0.95, 1.05, field);
-  const rim = std.exp(-std.pow((field - 1) * 9, 2));
+  const rim = std.exp(-sq((field - 1) * 9));
 
   // Two ring sources beat against each other inside the blob.
   const waveA = std.sin(std.length(q - d.vec2f(-0.8, -0.6)) * 34);
@@ -103,7 +110,7 @@ const inputImage = tgpu.fn(
   const ringCenter = d.vec2f(0.5, 0.48) - drift * 0.1;
   const ring = 1 - std.smoothstep(0.012, 0.026, std.abs(std.length(q - ringCenter) - 0.22));
   const lineY = q.y + 0.55 + 0.12 * std.sin(q.x * 4.2 + drift.x * 2);
-  const lines = std.exp(-std.pow(lineY * 38, 2)) + std.exp(-std.pow((lineY - 0.12) * 38, 2)) * 0.6;
+  const lines = std.exp(-sq(lineY * 38)) + std.exp(-sq((lineY - 0.12) * 38)) * 0.6;
   const ground = 0.06 + 0.05 * valueNoise(q * 5 + drift);
 
   let value = std.mix(ground + lines * 0.55, fill, blob) + rim * 0.35;
@@ -249,12 +256,13 @@ const shadeMap = tgpu.fn(
   return 0.03 + lit + border * 0.3 + outline * 0.7 + marker * markerStrength;
 });
 
-/** Glow of a 3D segment seen along a ray (`base` sets its brightness), with a
- *  pulse of light at `pulseAt` along it, 0 to 1. */
-const segmentGlow = tgpu.fn(
-  [d.vec3f, d.vec3f, d.vec3f, d.vec3f, d.f32, d.f32, d.f32],
-  d.f32,
-)((rayOrigin, rayDirection, a, b, pixelAngle, base, pulseAt) => {
+/** Where a ray passes closest to a 3D segment: the point's place along the
+ *  segment, 0 to 1 (x), the distance between them (y) and one pixel's width
+ *  at that depth (z). */
+const segmentApproach = tgpu.fn(
+  [d.vec3f, d.vec3f, d.vec3f, d.vec3f, d.f32],
+  d.vec3f,
+)((rayOrigin, rayDirection, a, b, pixelAngle) => {
   'use gpu';
   const segment = b - a;
   const startToOrigin = rayOrigin - a;
@@ -270,12 +278,108 @@ const segmentGlow = tgpu.fn(
   const alongRay = std.max(std.dot(onSegment - rayOrigin, rayDirection), 0);
   const dist = std.length(rayOrigin + rayDirection * alongRay - onSegment);
   // A segment behind the camera has no width; keep it from dividing by zero.
-  const width = std.max(alongRay * pixelAngle, 1e-5);
-  const line = std.exp(-std.pow(dist / width, 2));
-  const pulse =
-    std.exp(-std.pow((u - pulseAt) * 14, 2)) * std.exp(-std.pow(dist / (width * 1.6), 2));
-  return line * base + pulse * 0.8;
+  return d.vec3f(u, dist, std.max(alongRay * pixelAngle, 1e-5));
 });
+
+/** The thin line of a segment, from its closest approach to the ray. */
+const segmentLine = tgpu.fn(
+  [d.vec3f],
+  d.f32,
+)((approach) => {
+  'use gpu';
+  return std.exp(-sq(approach.y / approach.z));
+});
+
+/** A pulse of light at `pulseAt` along a segment, 0 to 1, from its closest
+ *  approach to the ray. */
+const segmentPulse = tgpu.fn(
+  [d.vec3f, d.f32],
+  d.f32,
+)((approach, pulseAt) => {
+  'use gpu';
+  return (
+    std.exp(-sq((approach.x - pulseAt) * 14)) * std.exp(-sq(approach.y / (approach.z * 1.6))) * 0.8
+  );
+});
+
+/** Glow of a 3D segment seen along a ray (`base` sets its brightness), with a
+ *  pulse of light at `pulseAt` along it, 0 to 1. */
+const segmentGlow = tgpu.fn(
+  [d.vec3f, d.vec3f, d.vec3f, d.vec3f, d.f32, d.f32, d.f32],
+  d.f32,
+)((rayOrigin, rayDirection, a, b, pixelAngle, base, pulseAt) => {
+  'use gpu';
+  const approach = segmentApproach(rayOrigin, rayDirection, a, b, pixelAngle);
+  return segmentLine(approach) * base + segmentPulse(approach, pulseAt);
+});
+
+/** Whether a ray passes within `grow` world units of the gap between map
+ *  `layer` and the next, as a box of the larger map's half size. */
+const hitsGap = tgpu.fn(
+  [d.vec3f, d.vec3f, d.f32, d.vec2f, d.f32],
+  d.bool,
+)((rayOrigin, rayDirection, layer, half, grow) => {
+  'use gpu';
+  const boxMin = d.vec3f(half * -1 - grow, layer * LAYER_GAP - grow);
+  const boxMax = d.vec3f(half + grow, (layer + 1) * LAYER_GAP + grow);
+  // A zero direction component would divide by zero; nudge it.
+  const safe = std.select(
+    rayDirection,
+    std.sign(rayDirection) * 1e-6 + rayDirection,
+    std.lt(std.abs(rayDirection), d.vec3f(1e-6)),
+  );
+  const toMin = (boxMin - rayOrigin) / safe;
+  const toMax = (boxMax - rayOrigin) / safe;
+  const near = std.min(toMin, toMax);
+  const far = std.max(toMin, toMax);
+  const enter = std.max(std.max(near.x, near.y), near.z);
+  const exit = std.min(std.min(far.x, far.y), far.z);
+  return exit >= std.max(enter, 0);
+});
+
+const Filament = d.struct({
+  /** Its ends, map-relative on this map and the next, each axis in [-0.9, 0.9]. */
+  startPoint: d.vec2f,
+  endPoint: d.vec2f,
+  /** Offset of its travelling pulse, 0 to 1. */
+  phase: d.f32,
+});
+
+/** Every gap's filaments, computed once instead of hashed per pixel. Gap
+ *  `layer` holds entries `layer · FILAMENTS` onward. */
+const filaments = tgpu.const(
+  d.arrayOf(Filament, 4 * FILAMENTS),
+  Array.from({ length: 4 * FILAMENTS }, (_, k) => {
+    const [x, y] = [k % FILAMENTS, Math.floor(k / FILAMENTS)];
+    const at = (offset: number) => hash21Cpu(x + offset, y + offset) * 1.8 - 0.9;
+    return Filament({
+      startPoint: d.vec2f(at(0), at(1.7)),
+      endPoint: d.vec2f(at(3.1), at(4.9)),
+      phase: hash21Cpu(x + 8.3, y + 8.3),
+    });
+  }),
+);
+
+const ConstellationEntry = d.struct({
+  /** How far the node strays from its grid cell, 0 to 1 per axis. */
+  jitter: d.vec3f,
+  /** Where its filament starts on the last feature map, map-relative. */
+  anchor: d.vec2f,
+  /** Offset of the pulse along its filament, 0 to 1. */
+  phase: d.f32,
+});
+
+/** The constellation's per-node values, computed once. */
+const constellation = tgpu.const(
+  d.arrayOf(ConstellationEntry, CONSTELLATION_NODES),
+  Array.from({ length: CONSTELLATION_NODES }, (_, i) =>
+    ConstellationEntry({
+      jitter: d.vec3f(hash21Cpu(i, 1.3), hash21Cpu(i, 2.9), hash21Cpu(i, 4.1)),
+      anchor: d.vec2f(hash21Cpu(i, 7.7) * 2 - 1, hash21Cpu(i, 9.1) * 2 - 1),
+      phase: hash21Cpu(i, 5.3),
+    }),
+  ),
+);
 
 /** The point at map-relative `q` on the map `layer`, in world space. */
 const mapPoint = tgpu.fn(
@@ -306,6 +410,12 @@ const gapGlow = tgpu.fn(
   time,
 ) => {
   'use gpu';
+  // Skip the gap when the ray misses it, by more than any line's halo.
+  const gapCenter = d.vec3f(0, 0, (layer + 0.5) * LAYER_GAP);
+  const reach = std.length(gapCenter - rayOrigin) + std.length(d.vec3f(half, LAYER_GAP * 0.5));
+  if (!hitsGap(rayOrigin, rayDirection, layer, half, GAP_MARGIN_PIXELS * pixelAngle * reach)) {
+    return 0;
+  }
   const tip = mapPoint(nextFocus, nextHalf, layer + 1);
   let glow = segmentGlow(
     rayOrigin,
@@ -344,14 +454,14 @@ const gapGlow = tgpu.fn(
     progress,
   );
   for (const i of std.range(FILAMENTS)) {
-    const seed = d.vec2f(d.f32(i), layer);
-    const from = d.vec2f(hash21(seed), hash21(seed + 1.7)) * 1.8 - 0.9;
-    const to = d.vec2f(hash21(seed + 3.1), hash21(seed + 4.9)) * 1.8 - 0.9;
-    const travel = std.fract(time * 0.21 + hash21(seed + 8.3));
-    const a = mapPoint(from, half, layer);
-    const b = mapPoint(to, nextHalf, layer + 1);
-    glow += segmentGlow(rayOrigin, rayDirection, a, b, pixelAngle, 0.14, travel) * 0.22;
-    glow += segmentGlow(rayOrigin, rayDirection, a, b, pixelAngle, 0, progress) * 0.4;
+    const filament = filaments.$[d.u32(layer) * FILAMENTS + d.u32(i)]!;
+    const travel = std.fract(time * 0.21 + filament.phase);
+    const a = mapPoint(filament.startPoint, half, layer);
+    const b = mapPoint(filament.endPoint, nextHalf, layer + 1);
+    // One closest approach shades the faint line and both of its pulses.
+    const approach = segmentApproach(rayOrigin, rayDirection, a, b, pixelAngle);
+    glow += (segmentLine(approach) * 0.14 + segmentPulse(approach, travel)) * 0.22;
+    glow += segmentPulse(approach, progress) * 0.4;
   }
   return glow;
 });
@@ -365,7 +475,7 @@ const constellationNode = tgpu.fn(
   'use gpu';
   const column = d.vec3f(0, outputHalf * (1 - ((i + 0.5) / CONSTELLATION_NODES) * 2), 0);
   const cell = d.vec2f(i % 3, std.floor(i / 3)) - 1;
-  const jitter = d.vec3f(hash21(d.vec2f(i, 1.3)), hash21(d.vec2f(i, 2.9)), hash21(d.vec2f(i, 4.1)));
+  const jitter = constellation.$[d.u32(i)]!.jitter;
   const grid = d.vec3f(cell * CONSTELLATION_PITCH, 0) + (jitter - 0.5) * d.vec3f(0.2, 0.2, 0.8);
   return std.mix(column, grid, spread) + d.vec3f(0, 0, OUTPUT_Z);
 });
@@ -386,16 +496,15 @@ const constellationGlow = tgpu.fn(
     const dist = std.length(toNode - rayDirection * along);
     const width = std.max(along, 1e-3) * pixelAngle;
     const beat = 0.6 + 0.4 * std.sin(pulseTime * 2.1 + index * 1.7);
-    const core = std.exp(-std.pow(dist / (width * (3 + 4 * spread)), 2));
+    const core = std.exp(-sq(dist / (width * (3 + 4 * spread))));
     const halo = std.exp(-dist / (0.06 + 0.05 * spread)) * 0.35;
     glow += (core + halo) * beat * std.step(0, along);
+    const entry = constellation.$[i]!;
     const anchor = d.vec3f(
-      (d.vec2f(hash21(d.vec2f(index, 7.7)), hash21(d.vec2f(index, 9.1))) * 2 - 1) *
-        d.vec2f(HALF_SIZES[3][0], HALF_SIZES[3][1]) *
-        0.8,
+      entry.anchor * d.vec2f(HALF_SIZES[3][0], HALF_SIZES[3][1]) * 0.8,
       3 * LAYER_GAP,
     );
-    const travel = 1 - std.fract(pulseTime * 0.35 + hash21(d.vec2f(index, 5.3)));
+    const travel = 1 - std.fract(pulseTime * 0.35 + entry.phase);
     glow += segmentGlow(rayOrigin, rayDirection, anchor, node, pixelAngle, 0.18, travel) * 0.35;
   }
   return glow * spread;
@@ -420,7 +529,7 @@ const flashAt = tgpu.fn(
   d.f32,
 )((wave, layer) => {
   'use gpu';
-  return std.exp(-std.pow((wave - layer) * 2.2, 2));
+  return std.exp(-sq((wave - layer) * 2.2));
 });
 
 const heroFragment = tgpu.fragmentFn({
@@ -588,7 +697,9 @@ const heroFragment = tgpu.fragmentFn({
   }
 
   // Crossing a map: a dithered white wipe, coarse cells flickering on and off.
-  const wipeCell = hash21(std.floor(pos.xy / 3) + std.floor(params.time * 24) * 17.1);
+  const wipeCell = hash21(
+    std.floor(pos.xy / 3) + (std.floor(params.time * 24) % WIPE_FRAMES) * 17.1,
+  );
   color += params.flash * (0.25 + 0.75 * wipeCell) * 0.45;
 
   // Scroll speed: thin dashed streaks radiating from the picture's center.
@@ -597,7 +708,7 @@ const heroFragment = tgpu.fragmentFn({
   const spoke = std.floor((std.atan2(fromCenter.y, fromCenter.x) / (2 * Math.PI) + 0.5) * 90);
   const lit = std.step(
     1 - 0.16 * params.streak,
-    hash21(d.vec2f(spoke, std.floor(params.time * 10))),
+    hash21(d.vec2f(spoke, std.floor(params.time * 10) % STREAK_FRAMES)),
   );
   const dash = std.step(0.55, std.fract(radius * 7 - params.time * 9));
   color += lit * dash * std.smoothstep(0.2, 0.9, radius) * 0.45 * params.streak;
@@ -949,6 +1060,7 @@ export function startHero(
   // The spring's position and speed, in story units.
   let story = 0;
   let storySpeed = 0;
+  let firstFrame = true;
   let passPhase = STILL_TIME / PASS_SECONDS;
   let pulseTime = STILL_TIME;
 
@@ -981,7 +1093,9 @@ export function startHero(
     // Reduced motion keeps the hero still, whatever the scroll position.
     if (!still) {
       const target = storyAt(scrollY, storyLayout.anchors);
-      if (dt === 0) {
+      // The first frame starts where the page is; later frames, resizes
+      // included, follow through the spring so the camera never jumps.
+      if (firstFrame) {
         story = target;
         storySpeed = 0;
       }
@@ -1045,6 +1159,7 @@ export function startHero(
 
     paramsBuffer.write(values);
     pipeline.withColorAttachment({ view: context }).draw(3);
+    firstFrame = false;
   };
 
   const onPointer = (event: PointerEvent) => {
@@ -1062,7 +1177,7 @@ export function startHero(
   layoutObserver.observe(document.body);
   const stopLoop = runCanvasLoop({
     canvas,
-    scale: RENDER_SCALE,
+    scale: () => RENDER_SCALE,
     still,
     startTime: still ? STILL_TIME : 0,
     draw,
@@ -1074,6 +1189,7 @@ export function startHero(
 
   return () => {
     stopLoop();
+    paramsBuffer.destroy();
     layoutObserver.disconnect();
     window.removeEventListener('pointermove', onPointer);
     document.documentElement.removeEventListener('pointerleave', onLeave);

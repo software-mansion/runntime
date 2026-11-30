@@ -4,8 +4,8 @@
  *  pipeline and one frame loop. */
 
 import tgpu, { common, d, std, type TgpuRoot } from 'typegpu';
-import { runCanvasLoop } from './canvasLoop';
-import { hash21, valueNoise } from './noise';
+import { onPixelRatioChange, runCanvasLoop } from './canvasLoop';
+import { hash21, sq, valueNoise } from './noise';
 
 /** Most canvas pixels per CSS pixel. The targets are small, so they render at
  *  the device's pixel ratio, up to this, and the grain stays one pixel fine. */
@@ -60,8 +60,7 @@ const marbleFragment = tgpu.fragmentFn({
   const marble = fbm(point + warp2 * WARP);
 
   const light = std.smoothstep(0.27, 0.45, marble);
-  const veins =
-    std.exp(-std.pow((marble - 0.52) * 70, 2)) + std.exp(-std.pow((marble - 0.6) * 90, 2)) * 0.7;
+  const veins = std.exp(-sq((marble - 0.52) * 70)) + std.exp(-sq((marble - 0.6) * 90)) * 0.7;
   let value = std.mix(params.dark, params.light, light) - veins * light * 0.5;
   value += (hash21(pos.xy + std.fract(params.time) * 57) - 0.5) * 0.05;
   return d.vec4f(d.vec3f(std.clamp(value, 0, 1)), 1);
@@ -97,7 +96,8 @@ export function startMarble(
     targets: { format: navigator.gpu.getPreferredCanvasFormat() },
   });
 
-  const pixelRatio = Math.min(devicePixelRatio, MAX_PIXEL_RATIO);
+  // Read on every resize, so a move to a monitor of another density stays sharp.
+  const pixelRatio = () => Math.min(devicePixelRatio, MAX_PIXEL_RATIO);
   const drawers = targets.map(({ canvas, cells, dark, light, flowSpeed }) => {
     const context = root.configureContext({ canvas, alphaMode: 'opaque' });
     const paramsBuffer = root.createBuffer(Params).$usage('uniform');
@@ -114,6 +114,7 @@ export function startMarble(
     let onScreen = true;
     return {
       canvas,
+      paramsBuffer,
       setOnScreen: (visible: boolean) => {
         onScreen = visible;
       },
@@ -133,10 +134,17 @@ export function startMarble(
   let lastTime = START_TIME;
   const resizeOther = (canvas: HTMLCanvasElement) => {
     const rect = canvas.getBoundingClientRect();
-    canvas.width = Math.max(1, Math.round(rect.width * pixelRatio));
-    canvas.height = Math.max(1, Math.round(rect.height * pixelRatio));
+    canvas.width = Math.max(1, Math.round(rect.width * pixelRatio()));
+    canvas.height = Math.max(1, Math.round(rect.height * pixelRatio()));
+  };
+  const resizeOthers = () => {
+    for (const other of others) {
+      resizeOther(other.canvas);
+      other.draw(lastTime);
+    }
   };
   for (const other of others) resizeOther(other.canvas);
+  const stopRatioWatch = onPixelRatioChange(resizeOthers);
 
   const resizeObserver = new ResizeObserver((entries) => {
     for (const entry of entries) {
@@ -171,7 +179,9 @@ export function startMarble(
 
   return () => {
     stopLoop();
+    stopRatioWatch();
     resizeObserver.disconnect();
     screenObserver.disconnect();
+    for (const drawer of drawers) drawer.paramsBuffer.destroy();
   };
 }

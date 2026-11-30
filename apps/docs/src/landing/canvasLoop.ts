@@ -3,8 +3,8 @@
 
 export interface CanvasLoop {
   canvas: HTMLCanvasElement;
-  /** Canvas pixels per CSS pixel. */
-  scale: number;
+  /** Canvas pixels per CSS pixel, read on every resize. */
+  scale: () => number;
   /** Draws one frame and stops, for reduced motion. */
   still: boolean;
   /** Seconds on the clock the first frame shows. */
@@ -25,8 +25,8 @@ export function runCanvasLoop({ canvas, scale, still, startTime, draw }: CanvasL
 
   const resize = () => {
     const rect = canvas.getBoundingClientRect();
-    canvas.width = Math.max(1, Math.round(rect.width * scale));
-    canvas.height = Math.max(1, Math.round(rect.height * scale));
+    canvas.width = Math.max(1, Math.round(rect.width * scale()));
+    canvas.height = Math.max(1, Math.round(rect.height * scale()));
     draw(time, 0);
   };
 
@@ -56,6 +56,7 @@ export function runCanvasLoop({ canvas, scale, still, startTime, draw }: CanvasL
     onScreen = entry?.isIntersecting ?? true;
     resume();
   });
+  const stopRatioWatch = onPixelRatioChange(resize);
   resize();
   resizeObserver.observe(canvas);
   screenObserver.observe(canvas);
@@ -67,6 +68,24 @@ export function runCanvasLoop({ canvas, scale, still, startTime, draw }: CanvasL
     cancelAnimationFrame(frame);
     resizeObserver.disconnect();
     screenObserver.disconnect();
+    stopRatioWatch();
     document.removeEventListener('visibilitychange', onVisibility);
   };
+}
+
+/** Calls `callback` whenever devicePixelRatio changes, as when the window
+ *  moves to a monitor with another pixel density. Returns a function that
+ *  stops watching. */
+export function onPixelRatioChange(callback: () => void): () => void {
+  let query: MediaQueryList | undefined;
+  const watch = () => {
+    query = matchMedia(`(resolution: ${devicePixelRatio}dppx)`);
+    query.addEventListener('change', changed, { once: true });
+  };
+  const changed = () => {
+    callback();
+    watch();
+  };
+  watch();
+  return () => query?.removeEventListener('change', changed);
 }
