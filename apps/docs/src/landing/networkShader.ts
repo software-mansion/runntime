@@ -45,8 +45,17 @@ const WIPE_FRAMES = 64;
 const STREAK_FRAMES = 64;
 /** Gray levels the ordered dither quantizes to, black included. */
 const DITHER_LEVELS = 6;
-/** Canvas pixels per CSS pixel. The dither cells show at 2 CSS px. */
-const RENDER_SCALE = 0.5;
+/** Canvas pixels per CSS pixel: the dither cells show at 2 CSS px, or at 1
+ *  on a canvas of at most `FINE_AREA` CSS px, like a phone's, where 2 px cells
+ *  look coarse. A whole number of CSS px per cell keeps the cells even. */
+const COARSE_SCALE = 0.5;
+const FINE_SCALE = 1;
+const FINE_AREA = 480_000;
+
+/** Canvas pixels per CSS pixel for a canvas `width`×`height` CSS px. */
+function renderScale(width: number, height: number): number {
+  return width * height <= FINE_AREA ? FINE_SCALE : COARSE_SCALE;
+}
 /** Focal length of the camera, in halves of the screen's short side. */
 const FOCAL = 2.6;
 
@@ -1150,8 +1159,8 @@ export function startHero(
       to.at > from.at ? ease(Math.min(Math.max((story - from.at) / (to.at - from.at), 0), 1)) : 1;
     const mix = (a: number, b: number) => a + (b - a) * blend;
 
-    const width = canvas.width / RENDER_SCALE;
-    const height = canvas.height / RENDER_SCALE;
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
     const frameA = frameFor(from.frame, width, height);
     const frameB = frameFor(to.frame, width, height);
     shift.x = mix(frameA.shiftX, frameB.shiftX);
@@ -1211,7 +1220,7 @@ export function startHero(
   layoutObserver.observe(document.body);
   const stopLoop = runCanvasLoop({
     canvas,
-    scale: () => RENDER_SCALE,
+    scale: () => renderScale(canvas.clientWidth, canvas.clientHeight),
     still,
     startTime: still ? STILL_TIME : 0,
     draw,
