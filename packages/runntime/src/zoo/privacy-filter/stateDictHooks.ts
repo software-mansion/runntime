@@ -7,8 +7,8 @@
  *    expert axis folded into rows: [E, K, 2H] → two [E·K, H];
  *  - score.bias is all zero and the head has no bias, so it is dropped.
  *  An F16 checkpoint gives f16 derived tensors.
- *  Files from tools/export_pf_safetensors.py carry other names, which
- *  renameExportedTensors maps onto the checkpoint's. */
+ *  Exported files with `model: privacy-filter` metadata carry other names,
+ *  which renameExportedTensors maps onto the checkpoint's. */
 
 import {
   reshapeWeight,
@@ -80,37 +80,38 @@ export function transformHfPrivacyFilterStateDict(sd: LazyStateDict): void {
 
 /** An exported file's tensor names inside `block.N.`, mapped to the
  *  checkpoint's inside `model.layers.N.`. */
-const EXPORTED_LAYER_NAMES: Record<string, string> = {
-  'attn.norm.scale': 'input_layernorm.weight',
-  'attn.out.weight': 'self_attn.o_proj.weight',
-  'attn.out.bias': 'self_attn.o_proj.bias',
-  'attn.sinks': 'self_attn.sinks',
-  'mlp.norm.scale': 'post_attention_layernorm.weight',
-  'mlp.gate.weight': 'mlp.router.weight',
-  'mlp.gate.bias': 'mlp.router.bias',
-  'mlp.gluWeight': 'mlp.experts.gluWeight',
-  'mlp.gluBias': 'mlp.experts.gluBias',
-  'mlp.gluScales': 'mlp.experts.gluScales',
-  'mlp.linWeight': 'mlp.experts.linWeight',
-  'mlp.linBias': 'mlp.experts.linBias',
-  'mlp.linScales': 'mlp.experts.linScales',
-  'mlp.outWeight': 'mlp.experts.down_proj',
-  'mlp.outBias': 'mlp.experts.down_proj_bias',
-  'mlp.outScales': 'mlp.experts.down_proj_scales',
-};
+const EXPORTED_LAYER_NAMES = new Map([
+  ['attn.norm.scale', 'input_layernorm.weight'],
+  ['attn.out.weight', 'self_attn.o_proj.weight'],
+  ['attn.out.bias', 'self_attn.o_proj.bias'],
+  ['attn.sinks', 'self_attn.sinks'],
+  ['mlp.norm.scale', 'post_attention_layernorm.weight'],
+  ['mlp.gate.weight', 'mlp.router.weight'],
+  ['mlp.gate.bias', 'mlp.router.bias'],
+  ['mlp.gluWeight', 'mlp.experts.gluWeight'],
+  ['mlp.gluBias', 'mlp.experts.gluBias'],
+  ['mlp.gluScales', 'mlp.experts.gluScales'],
+  ['mlp.linWeight', 'mlp.experts.linWeight'],
+  ['mlp.linBias', 'mlp.experts.linBias'],
+  ['mlp.linScales', 'mlp.experts.linScales'],
+  ['mlp.outWeight', 'mlp.experts.down_proj'],
+  ['mlp.outBias', 'mlp.experts.down_proj_bias'],
+  ['mlp.outScales', 'mlp.experts.down_proj_scales'],
+]);
 
 /** An exported file's tensor names outside the blocks, mapped to the
  *  checkpoint's. */
-const EXPORTED_NAMES: Record<string, string> = {
-  'embedding.weight': 'model.embed_tokens.weight',
-  'norm.scale': 'model.norm.weight',
-  'unembedding.weight': 'score.weight',
-};
+const EXPORTED_NAMES = new Map([
+  ['embedding.weight', 'model.embed_tokens.weight'],
+  ['norm.scale', 'model.norm.weight'],
+  ['unembedding.weight', 'score.weight'],
+]);
 
-/** Renames the tensors of a file from tools/export_pf_safetensors.py, the
- *  hosted int8 file among them, to EagerModel's names, and splits each stacked
- *  qkv weight and bias into the q, k and v rows the model stacks again. A
- *  tensor with a name the export never wrote stays as it is.
+/** Renames the tensors of an exported file, the hosted int8 file among them,
+ *  to EagerModel's names, and splits each stacked qkv weight and bias into
+ *  the q, k and v rows the model stacks again. Such a file names a layer's
+ *  tensors `block.N.`, the RMSNorm scales `scale`, and stacks q, k and v as
+ *  `attn.qkv`. A tensor with a name the export never wrote stays as it is.
  *
  *  Goes away once the hosted file is exported again under the checkpoint's
  *  names. */
@@ -118,7 +119,7 @@ export function renameExportedTensors(sd: LazyStateDict): void {
   for (const name of [...sd.tensors.keys()]) {
     const [, n, inLayer] = /^block\.(\d+)\.(.+)$/.exec(name) ?? [];
     if (n === undefined || inLayer === undefined) {
-      const to = EXPORTED_NAMES[name];
+      const to = EXPORTED_NAMES.get(name);
       if (to) move(sd, name, to);
       continue;
     }
@@ -131,7 +132,7 @@ export function renameExportedTensors(sd: LazyStateDict): void {
       }
       continue;
     }
-    const to = EXPORTED_LAYER_NAMES[inLayer];
+    const to = EXPORTED_LAYER_NAMES.get(inLayer);
     if (to) move(sd, name, `${layer}.${to}`);
   }
 }

@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { pending } from '../../../src/core/graph/value.ts';
+import { bufferSource, fromSafetensors } from '../../../src/core/weights/safetensors.ts';
 import {
   renameExportedTensors,
   transformHfPrivacyFilterStateDict,
@@ -214,6 +216,29 @@ describe('renameExportedTensors', () => {
     );
     for (const [from, to] of Object.entries(renamed)) {
       expect(sd.tensors.get(to)).toBe(before.get(from));
+    }
+  });
+
+  // The name tables are plain objects, whose prototype has a `constructor`
+  // and a `toString`.
+  it('keeps a tensor named like an Object.prototype member, for the load to report', async () => {
+    const dims = { blocks: 1, experts: 2, vocab: 8, logits: 4 };
+    const extra = { constructor: [2], 'block.0.toString': [2] };
+    const sd = await fromSafetensors(bufferSource(zeroFile({ ...exportedShapes(dims), ...extra })));
+    renameExportedTensors(sd);
+    for (const name of Object.keys(extra)) expect(sd.tensors.has(name)).toBe(true);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const model = new EagerModel({ ...dims, weightFormat: 'f32' });
+      await model.loadStateDict(sd, { upload: (_data, shape) => pending(shape, 'reshape', []) });
+      expect(warn.mock.calls).toEqual([
+        [
+          'loadStateDict: state dict has tensors the model does not read: ' +
+            'block.0.toString, constructor.',
+        ],
+      ]);
+    } finally {
+      warn.mockRestore();
     }
   });
 
