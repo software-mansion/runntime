@@ -84,12 +84,20 @@ Failure: a bad header throws a `TypeError` instead of `CHECKPOINT_MISMATCH`.
 `dispose()` frees everything, even after a half-finished build
 (`createResourceScope`). Variable-length runners call `trim()`. User-facing
 throws are `RunntimeError` with a code. A new model has a parity manifest.
+A new model, size or precision in `models.ts` is listed in the
+`config.json` of its Hub repo (`sizes` or `towers`, `precisions`,
+`layout`). A new Hub repo is `software-mansion/runntime-<model>` with a
+`config.json` at its root, or `countDownloads` in `load.ts` counts
+nothing for it. That file lives on the Hub, not in this repo: the PR says
+it was uploaded, or asks someone with write access to the org to do it.
 Module and field names match the checkpoint's tensor names, so keys load
 as they are, with no renaming.
 Failure: two overlapping calls corrupt each other. A key-renaming map or
 `transformStateDict` that only exists because a module is named
 differently from the checkpoint. Buffers survive
 `dispose()`. A plain `Error` reaches the app. `coverage.test.ts` fails.
+A model's downloads don't show on the Hub: its repo has no `config.json`,
+or `HOSTED` in `load.ts` doesn't match its URL.
 
 **`test/`**: expected values come from the math or PyTorch, never from our
 own output. A bug fix adds a case that fails without it. Each route is
