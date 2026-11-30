@@ -8,26 +8,40 @@ import { hash21, hash21Cpu, sq, valueNoise } from './noise';
 
 /** World distance between two feature maps along the network axis. */
 const LAYER_GAP = 1.5;
-/** Half width and half height of each feature map, in world units, front to back:
- *  input image, edges, pooled, sparse, output vector. */
+/** Half width and half height of each stage, in world units, front to back:
+ *  the input image, two conv layers (edges; conv then pool) and the logits
+ *  vector the classifier head writes from the whole pooled map. */
 const HALF_SIZES = [
   [1, 1],
   [0.86, 0.86],
   [0.72, 0.72],
-  [0.58, 0.58],
   [0.14, 0.62],
 ] as const;
-/** Half size of the receptive-field window on maps 0 to 3, as a fraction of the map. */
-const WINDOW_HALF = [0.22, 0.17, 0.15, 0.12] as const;
-/** Faint filaments per gap that carry the background activity. */
-const FILAMENTS = 9;
+/** Depth of each stage, in world units, one gap apart. */
+const STAGE_Z = [0, LAYER_GAP, 2 * LAYER_GAP, 3 * LAYER_GAP] as const;
+/** Half size of the receptive-field window on maps 0 and 1, as a fraction of
+ *  one channel. On a map split into channels the window repeats in every one:
+ *  a conv reads the same place in every input channel. */
+const WINDOW_HALF = [0.22, 0.3] as const;
+/** Maps 1 and 2 are split into this many channels per side, side by side. */
+const EDGE_TILES = 2;
+const POOLED_TILES = 3;
+/** Units per side of one channel on maps 1 and 2. */
+const EDGE_CELLS = 56;
+const POOLED_CELLS = 13;
+/** Where each map starts in the features buffer: channel by channel, row by row. */
+const EDGE_START = 0;
+const POOLED_START = EDGE_START + EDGE_TILES ** 2 * EDGE_CELLS ** 2;
+const FEATURE_COUNT = POOLED_START + POOLED_TILES ** 2 * POOLED_CELLS ** 2;
+/** A channel's content spans 1 / CHANNEL_SCALE of its cell, so channels have a gap between them. */
+const CHANNEL_SCALE = 1.1;
 /** Pixel widths around a gap the slab test keeps, so no line or pulse halo is cut. */
 const GAP_MARGIN_PIXELS = 6;
 /** Nodes in the output vector, and the one that wins, counted from the top. */
 const OUTPUT_NODES = 7;
 const OUTPUT_WINNER = 2;
 /** Seconds per forward pass: the wave crosses every gap, then rests. */
-const PASS_SECONDS = 5.2;
+const PASS_SECONDS = 4.2;
 /** A frozen moment for reduced motion: the pass mid-way through the network. */
 const STILL_TIME = 2.1;
 /** How many distinct wipe and streak patterns cycle. Time-derived hash seeds
@@ -37,17 +51,30 @@ const WIPE_FRAMES = 64;
 const STREAK_FRAMES = 64;
 /** Gray levels the ordered dither quantizes to, black included. */
 const DITHER_LEVELS = 6;
-/** Canvas pixels per CSS pixel. The dither cells show at 2 CSS px. */
-const RENDER_SCALE = 0.5;
+/** Canvas pixels per CSS pixel: the dither cells show at 2 CSS px, or at 1
+ *  on a canvas of at most `FINE_AREA` CSS px, like a phone's, where 2 px cells
+ *  look coarse. A whole number of CSS px per cell keeps the cells even. */
+const COARSE_SCALE = 0.5;
+const FINE_SCALE = 1;
+const FINE_AREA = 480_000;
+
+/** Canvas pixels per CSS pixel for a canvas `width`×`height` CSS px. */
+function renderScale(width: number, height: number): number {
+  return width * height <= FINE_AREA ? FINE_SCALE : COARSE_SCALE;
+}
+/** Frames averaged per frame-rate check, and the average frame time above
+ *  which a fine canvas drops to the coarse scale for good. */
+const SLOW_CHECK_FRAMES = 90;
+const SLOW_FRAME_SECONDS = 1 / 45;
 /** Focal length of the camera, in halves of the screen's short side. */
 const FOCAL = 2.6;
 
-const outputHalf = HALF_SIZES[4][1];
+const outputHalf = HALF_SIZES[3][1];
 /** Nodes the output vector opens into, one per zoo task, and their grid spacing in world units. */
 const CONSTELLATION_NODES = 9;
 const CONSTELLATION_PITCH = 0.42;
 /** Depth of the output vector, in world units. */
-const OUTPUT_Z = 4 * LAYER_GAP;
+const OUTPUT_Z = STAGE_Z[3];
 /** The winning output node's center, as a fraction of the output map's half height. */
 const WINNER_Y =
   (-outputHalf + (OUTPUT_NODES - OUTPUT_WINNER - 0.5) * ((2 * outputHalf) / OUTPUT_NODES)) /
@@ -64,7 +91,7 @@ const Params = d.struct({
   shift: d.vec2f,
   /** Scales the picture around the shift: below 1 the stack draws smaller. */
   zoom: d.f32,
-  /** Where the forward pass is, in gaps crossed, -0.2 to 5.2. */
+  /** Where the forward pass is, in gaps crossed, -0.2 to 4.2. */
   wave: d.f32,
   /** Seconds of filament travel; runs faster where the story speeds the pulses up. */
   pulseTime: d.f32,
@@ -81,6 +108,13 @@ const Params = d.struct({
 });
 
 const layout = tgpu.bindGroupLayout({ params: { uniform: Params } });
+/** Every unit of maps 1 to 3, computed once a frame instead of per pixel. */
+const featuresLayout = tgpu.bindGroupLayout({
+  features: { storage: d.arrayOf(d.f32), access: 'readonly' },
+});
+const featuresWriteLayout = tgpu.bindGroupLayout({
+  features: { storage: d.arrayOf(d.f32), access: 'mutable' },
+});
 
 /** The input image: soft blobs filled with an interference pattern, a ring and
  *  a few wave lines on a dark ground. `drift` moves the shapes slowly. `q`
@@ -140,64 +174,114 @@ const channelTile = tgpu.fn(
   'use gpu';
   const u = (q * 0.5 + 0.5) * tiles;
   const cell = std.floor(u);
-  const inner = (std.fract(u) * 2 - 1) * 1.1;
+  const inner = (std.fract(u) * 2 - 1) * CHANNEL_SCALE;
   const inside = std.step(std.max(std.abs(inner.x), std.abs(inner.y)), 1);
   return d.vec4f(inner, cell.x + cell.y * tiles, inside);
 });
 
-/** First conv: four oriented edge filters, one per channel. */
-const edgeMap = tgpu.fn(
-  [d.vec2f, d.vec2f],
-  d.f32,
-)((q, drift) => {
+/** The inverse of `channelTile`: the map-relative point at `inner`, a position
+ *  inside channel `index` of a map split into `tiles`×`tiles` channels. */
+const tilePoint = tgpu.fn(
+  [d.vec2f, d.f32, d.f32],
+  d.vec2f,
+)((inner, index, tiles) => {
   'use gpu';
-  const tile = channelTile(q, 2);
-  const grid = (std.floor((tile.xy * 0.5 + 0.5) * 56) + 0.5) / 56;
-  const gradient = imageGradient(grid * 2 - 1, drift, 0.025);
-  const angle = tile.z * (Math.PI / 4);
-  const response = std.abs(std.dot(gradient, d.vec2f(std.cos(angle), std.sin(angle))));
-  return std.min(response * 0.16, 1) * tile.w;
+  const cell = d.vec2f(index % tiles, std.floor(index / tiles));
+  return ((cell + (inner / CHANNEL_SCALE) * 0.5 + 0.5) / tiles) * 2 - 1;
 });
 
-/** After pooling: nine rectified orientations on a coarse grid of blocks. */
-const pooledMap = tgpu.fn(
-  [d.vec2f, d.vec2f],
+/** The response of a unit at `center` on the image to an oriented filter at
+ *  `angle`, its gradient taken `spacing` apart. */
+const orientedResponse = tgpu.fn(
+  [d.vec2f, d.vec2f, d.f32, d.f32],
   d.f32,
-)((q, drift) => {
+)((center, drift, angle, spacing) => {
   'use gpu';
-  const tile = channelTile(q, 3);
-  const cells = d.f32(13);
+  const gradient = imageGradient(center, drift, spacing);
+  return std.dot(gradient, d.vec2f(std.cos(angle), std.sin(angle)));
+});
+
+/** The center on the image of unit `cell` in a channel `cells` units wide. */
+const cellCenter = tgpu.fn(
+  [d.vec2f, d.f32],
+  d.vec2f,
+)((cell, cells) => {
+  'use gpu';
+  return ((cell + 0.5) / cells) * 2 - 1;
+});
+
+/** Unit `index` of the features buffer, from what the image shows now:
+ *  - map 1: four oriented edge filters, one per channel;
+ *  - map 2: nine rectified orientations, coarser after pooling. */
+const featureValue = tgpu.fn(
+  [d.u32, d.vec2f],
+  d.f32,
+)((index, drift) => {
+  'use gpu';
+  if (index < POOLED_START) {
+    const area = d.u32(EDGE_CELLS * EDGE_CELLS);
+    const channel = d.f32(std.intdiv(index, area));
+    const inChannel = index % area;
+    const cell = d.vec2f(d.f32(inChannel % EDGE_CELLS), d.f32(std.intdiv(inChannel, EDGE_CELLS)));
+    const angle = channel * (Math.PI / 4);
+    const response = orientedResponse(cellCenter(cell, EDGE_CELLS), drift, angle, 0.025);
+    return std.min(std.abs(response) * 0.16, 1);
+  }
+  const area = d.u32(POOLED_CELLS * POOLED_CELLS);
+  const local = index - POOLED_START;
+  const channel = d.f32(std.intdiv(local, area));
+  const inChannel = local % area;
+  const cell = d.vec2f(d.f32(inChannel % POOLED_CELLS), d.f32(std.intdiv(inChannel, POOLED_CELLS)));
+  const angle = channel * ((2 * Math.PI) / 9);
+  const response = orientedResponse(cellCenter(cell, POOLED_CELLS), drift, angle, 0.07);
+  return std.min(std.max(response, 0) * 0.7, 1);
+});
+
+/** How far the image drifts at `time`, leaning toward the focus. */
+const imageDrift = tgpu.fn(
+  [d.f32, d.vec2f],
+  d.vec2f,
+)((time, focus) => {
+  'use gpu';
+  return d.vec2f(std.sin(time * 0.13), std.cos(time * 0.11)) + focus * 0.3;
+});
+
+/** The unit a map-relative `q` falls on, in a map split into `tiles`×`tiles`
+ *  channels of `cells`×`cells` units starting at `start`: its value (x), its
+ *  position inside the unit in [0, 1] (yz) and whether `q` is inside a channel (w). */
+const readUnit = tgpu.fn(
+  [d.vec2f, d.f32, d.f32, d.u32],
+  d.vec4f,
+)((q, tiles, cells, start) => {
+  'use gpu';
+  const tile = channelTile(q, tiles);
   const u = (tile.xy * 0.5 + 0.5) * cells;
-  const center = ((std.floor(u) + 0.5) / cells) * 2 - 1;
-  const gradient = imageGradient(center, drift, 0.07);
-  const angle = tile.z * ((2 * Math.PI) / 9);
-  const response = std.max(std.dot(gradient, d.vec2f(std.cos(angle), std.sin(angle))), 0);
-  const f = std.abs(std.fract(u) - 0.5);
-  const block = std.step(std.max(f.x, f.y), 0.38);
-  return std.min(response * 0.7, 1) * block * tile.w;
+  const cell = std.clamp(std.floor(u), d.vec2f(0), d.vec2f(cells - 1));
+  const index = start + d.u32(tile.z * cells * cells + cell.y * cells + cell.x);
+  const value = featuresLayout.$.features[index]!;
+  return d.vec4f(value, std.fract(u), tile.w);
 });
 
-/** Deep features: a sparse grid where few units respond, most near the focus. */
-const sparseMap = tgpu.fn(
-  [d.vec2f, d.vec2f, d.vec2f],
+/** Map 1: the edge channels, unit by unit. */
+const edgeMap = tgpu.fn(
+  [d.vec2f],
   d.f32,
-)((q, drift, focus) => {
+)((q) => {
   'use gpu';
-  const cells = d.f32(9);
-  const u = (q * 0.5 + 0.5) * cells;
-  const cell = std.floor(u);
-  const center = ((cell + 0.5) / cells) * 2 - 1;
-  const gradient = imageGradient(center, drift, 0.12);
-  const near = 1 - std.smoothstep(0.1, 0.45, std.length(center - focus));
-  const unit = hash21(cell + 7.1);
-  const activation = std.clamp(
-    std.smoothstep(1.2, 3.2, std.length(gradient)) * unit * 1.4 + near * 0.7,
-    0,
-    1,
-  );
-  const radius = 0.12 + 0.26 * activation;
-  const disc = 1 - std.smoothstep(radius - 0.05, radius, std.length(std.fract(u) - 0.5));
-  return (0.12 + 0.88 * activation) * disc;
+  const unit = readUnit(q, EDGE_TILES, EDGE_CELLS, EDGE_START);
+  return unit.x * unit.w;
+});
+
+/** Map 2: the pooled channels, each unit a separate block. */
+const pooledMap = tgpu.fn(
+  [d.vec2f],
+  d.f32,
+)((q) => {
+  'use gpu';
+  const unit = readUnit(q, POOLED_TILES, POOLED_CELLS, POOLED_START);
+  const f = std.abs(unit.yz - 0.5);
+  const block = std.step(std.max(f.x, f.y), 0.38);
+  return unit.x * block * unit.w;
 });
 
 /** The output vector, at `localPosition` in world units around the map center. `pulse`
@@ -235,25 +319,34 @@ const hitMap = tgpu.fn(
 
 /** The panel a map is printed on: dark fill, hairline border, the focus
  *  window, the marker where the window below converges, and the content,
- *  lit up inside the window and when the pass reaches the map. */
+ *  lit up inside the window and when the pass reaches the map. A map split
+ *  into `tiles`×`tiles` channels shows the window and marker in every channel,
+ *  at the same place inside each; `focus` and `windowHalf` are then inside one. */
 const shadeMap = tgpu.fn(
-  [d.vec2f, d.vec2f, d.f32, d.vec2f, d.f32, d.f32, d.f32, d.f32],
+  [d.vec2f, d.vec2f, d.f32, d.vec2f, d.f32, d.f32, d.f32, d.f32, d.f32],
   d.f32,
-)((localPosition, half, content, focus, windowHalf, markerStrength, pixel, flash) => {
+)((localPosition, half, content, focus, windowHalf, tiles, markerStrength, pixel, flash) => {
   'use gpu';
   const edge = std.min(half.x - std.abs(localPosition.x), half.y - std.abs(localPosition.y));
   const border = 1 - std.smoothstep(pixel * 0.5, pixel * 1.5, edge);
   const q = localPosition / half;
-  const w = std.abs(q - focus);
+  const tile = channelTile(q, tiles);
+  const isSplit = std.step(1.5, tiles);
+  const inChannel = std.mix(q, tile.xy, isSplit);
+  // Channel units per map unit, so the window and marker keep their sizes in map units.
+  const channelPerMap = std.mix(1, tiles * CHANNEL_SCALE, isSplit);
+  const shown = std.mix(1, tile.w, isSplit) * std.step(0.001, windowHalf);
+  const w = std.abs(inChannel - focus) / channelPerMap;
   const box = std.max(w.x, w.y);
-  const inWindow =
-    (1 - std.smoothstep(windowHalf - 0.01, windowHalf, box)) * std.step(0.001, windowHalf);
-  const outline =
-    (1 - std.smoothstep(0, (pixel * 1.4) / half.x, std.abs(box - windowHalf))) *
-    std.step(0.001, windowHalf);
-  const marker = 1 - std.smoothstep(0.025, 0.04, std.length(q - focus));
+  const reach = windowHalf / channelPerMap;
+  const inWindow = (1 - std.smoothstep(reach - 0.01, reach, box)) * shown;
+  const outline = (1 - std.smoothstep(0, (pixel * 1.4) / half.x, std.abs(box - reach))) * shown;
+  const marker =
+    (1 - std.smoothstep(0.025, 0.04, std.length(inChannel - focus) / channelPerMap)) *
+    std.mix(1, tile.w, isSplit);
   const lit = content * (0.6 + 0.6 * inWindow + 0.45 * flash);
-  return 0.03 + lit + border * 0.3 + outline * 0.7 + marker * markerStrength;
+  // The unit every channel computes lights up as the pass reaches the map.
+  return 0.03 + lit + border * 0.3 + outline * 0.7 + marker * markerStrength * (1 + flash * 1.5);
 });
 
 /** Where a ray passes closest to a 3D segment: the point's place along the
@@ -290,27 +383,13 @@ const segmentLine = tgpu.fn(
   return std.exp(-sq(approach.y / approach.z));
 });
 
-/** A pulse of light at `pulseAt` along a segment, 0 to 1, from its closest
- *  approach to the ray. */
-const segmentPulse = tgpu.fn(
-  [d.vec3f, d.f32],
-  d.f32,
-)((approach, pulseAt) => {
-  'use gpu';
-  return (
-    std.exp(-sq((approach.x - pulseAt) * 14)) * std.exp(-sq(approach.y / (approach.z * 1.6))) * 0.8
-  );
-});
-
-/** Glow of a 3D segment seen along a ray (`base` sets its brightness), with a
- *  pulse of light at `pulseAt` along it, 0 to 1. */
+/** Glow of a 3D segment seen along a ray, `base` setting its brightness. */
 const segmentGlow = tgpu.fn(
-  [d.vec3f, d.vec3f, d.vec3f, d.vec3f, d.f32, d.f32, d.f32],
+  [d.vec3f, d.vec3f, d.vec3f, d.vec3f, d.f32, d.f32],
   d.f32,
-)((rayOrigin, rayDirection, a, b, pixelAngle, base, pulseAt) => {
+)((rayOrigin, rayDirection, a, b, pixelAngle, base) => {
   'use gpu';
-  const approach = segmentApproach(rayOrigin, rayDirection, a, b, pixelAngle);
-  return segmentLine(approach) * base + segmentPulse(approach, pulseAt);
+  return segmentLine(segmentApproach(rayOrigin, rayDirection, a, b, pixelAngle)) * base;
 });
 
 /** Whether a ray passes within `grow` world units of the gap between map
@@ -337,36 +416,11 @@ const hitsGap = tgpu.fn(
   return exit >= std.max(enter, 0);
 });
 
-const Filament = d.struct({
-  /** Its ends, map-relative on this map and the next, each axis in [-0.9, 0.9]. */
-  startPoint: d.vec2f,
-  endPoint: d.vec2f,
-  /** Offset of its travelling pulse, 0 to 1. */
-  phase: d.f32,
-});
-
-/** Every gap's filaments, computed once instead of hashed per pixel. Gap
- *  `layer` holds entries `layer · FILAMENTS` onward. */
-const filaments = tgpu.const(
-  d.arrayOf(Filament, 4 * FILAMENTS),
-  Array.from({ length: 4 * FILAMENTS }, (_, k) => {
-    const [x, y] = [k % FILAMENTS, Math.floor(k / FILAMENTS)];
-    const at = (offset: number) => hash21Cpu(x + offset, y + offset) * 1.8 - 0.9;
-    return Filament({
-      startPoint: d.vec2f(at(0), at(1.7)),
-      endPoint: d.vec2f(at(3.1), at(4.9)),
-      phase: hash21Cpu(x + 8.3, y + 8.3),
-    });
-  }),
-);
-
 const ConstellationEntry = d.struct({
   /** How far the node strays from its grid cell, 0 to 1 per axis. */
   jitter: d.vec3f,
-  /** Where its filament starts on the last feature map, map-relative. */
+  /** Where its line starts on the pooled map, map-relative. */
   anchor: d.vec2f,
-  /** Offset of the pulse along its filament, 0 to 1. */
-  phase: d.f32,
 });
 
 /** The constellation's per-node values, computed once. */
@@ -376,7 +430,6 @@ const constellation = tgpu.const(
     ConstellationEntry({
       jitter: d.vec3f(hash21Cpu(i, 1.3), hash21Cpu(i, 2.9), hash21Cpu(i, 4.1)),
       anchor: d.vec2f(hash21Cpu(i, 7.7) * 2 - 1, hash21Cpu(i, 9.1) * 2 - 1),
-      phase: hash21Cpu(i, 5.3),
     }),
   ),
 );
@@ -390,25 +443,53 @@ const mapPoint = tgpu.fn(
   return d.vec3f(q * half, layer * LAYER_GAP);
 });
 
-/** Light in the gap after the map `layer`: the receptive-field cone from the
- *  window on this map to one unit of the next, and the background filaments.
- *  `progress` is where the forward pass is along this gap, 0 to 1. */
-const gapGlow = tgpu.fn(
-  [d.vec3f, d.vec3f, d.f32, d.vec2f, d.vec2f, d.vec2f, d.vec2f, d.f32, d.f32, d.f32, d.f32],
+/** Light along the four edges of a receptive-field cone: from the corners of
+ *  a window `windowHalf` around `center` to `tip`, all in world space. */
+const coneGlow = tgpu.fn(
+  [d.vec3f, d.vec3f, d.vec3f, d.vec2f, d.vec3f, d.f32, d.f32],
   d.f32,
-)((
-  rayOrigin,
-  rayDirection,
-  layer,
-  half,
-  nextHalf,
-  focus,
-  nextFocus,
-  windowHalf,
-  progress,
-  pixelAngle,
-  time,
-) => {
+)((rayOrigin, rayDirection, center, windowHalf, tip, pixelAngle, base) => {
+  'use gpu';
+  const a = d.vec3f(windowHalf, 0);
+  const b = d.vec3f(windowHalf.x, -windowHalf.y, 0);
+  return (
+    segmentGlow(rayOrigin, rayDirection, center - a, tip, pixelAngle, base) +
+    segmentGlow(rayOrigin, rayDirection, center + a, tip, pixelAngle, base) +
+    segmentGlow(rayOrigin, rayDirection, center - b, tip, pixelAngle, base) +
+    segmentGlow(rayOrigin, rayDirection, center + b, tip, pixelAngle, base)
+  );
+});
+
+/** Light along the four edges joining two squares facing each other: from the
+ *  corners of `fromHalf` around `from` to those of `toHalf` around `to`, all in
+ *  world space. */
+const frustumGlow = tgpu.fn(
+  [d.vec3f, d.vec3f, d.vec3f, d.vec2f, d.vec3f, d.vec2f, d.f32, d.f32],
+  d.f32,
+)((rayOrigin, rayDirection, from, fromHalf, to, toHalf, pixelAngle, base) => {
+  'use gpu';
+  let glow = d.f32(0);
+  for (const corner of std.range(4)) {
+    const sign = d.vec2f(d.f32(corner % 2), d.f32(std.intdiv(corner, 2))) * 2 - 1;
+    const a = from + d.vec3f(sign * fromHalf, 0);
+    const b = to + d.vec3f(sign * toHalf, 0);
+    glow += segmentGlow(rayOrigin, rayDirection, a, b, pixelAngle, base);
+  }
+  return glow;
+});
+
+/** Light in the gap after the map `layer`: what one unit of the next map reads
+ *  from this one.
+ *
+ *  - Gap 0: the window on the image feeds the same unit of all four edge
+ *    channels, so it opens into four cones.
+ *  - Gap 1: a pooled unit reads the window at the same place in every edge
+ *    channel, and every pooled channel has a unit there: each of the four
+ *    windows sends a line to that unit in all nine pooled channels. */
+const gapGlow = tgpu.fn(
+  [d.vec3f, d.vec3f, d.f32, d.vec2f, d.vec2f, d.vec2f, d.f32],
+  d.f32,
+)((rayOrigin, rayDirection, layer, half, nextHalf, focus, pixelAngle) => {
   'use gpu';
   // Skip the gap when the ray misses it, by more than any line's halo.
   const gapCenter = d.vec3f(0, 0, (layer + 0.5) * LAYER_GAP);
@@ -416,52 +497,22 @@ const gapGlow = tgpu.fn(
   if (!hitsGap(rayOrigin, rayDirection, layer, half, GAP_MARGIN_PIXELS * pixelAngle * reach)) {
     return 0;
   }
-  const tip = mapPoint(nextFocus, nextHalf, layer + 1);
-  let glow = segmentGlow(
-    rayOrigin,
-    rayDirection,
-    mapPoint(focus + d.vec2f(-windowHalf, -windowHalf), half, layer),
-    tip,
-    pixelAngle,
-    0.5,
-    progress,
-  );
-  glow += segmentGlow(
-    rayOrigin,
-    rayDirection,
-    mapPoint(focus + d.vec2f(windowHalf, -windowHalf), half, layer),
-    tip,
-    pixelAngle,
-    0.5,
-    progress,
-  );
-  glow += segmentGlow(
-    rayOrigin,
-    rayDirection,
-    mapPoint(focus + d.vec2f(windowHalf, windowHalf), half, layer),
-    tip,
-    pixelAngle,
-    0.5,
-    progress,
-  );
-  glow += segmentGlow(
-    rayOrigin,
-    rayDirection,
-    mapPoint(focus + d.vec2f(-windowHalf, windowHalf), half, layer),
-    tip,
-    pixelAngle,
-    0.5,
-    progress,
-  );
-  for (const i of std.range(FILAMENTS)) {
-    const filament = filaments.$[d.u32(layer) * FILAMENTS + d.u32(i)]!;
-    const travel = std.fract(time * 0.21 + filament.phase);
-    const a = mapPoint(filament.startPoint, half, layer);
-    const b = mapPoint(filament.endPoint, nextHalf, layer + 1);
-    // One closest approach shades the faint line and both of its pulses.
-    const approach = segmentApproach(rayOrigin, rayDirection, a, b, pixelAngle);
-    glow += (segmentLine(approach) * 0.14 + segmentPulse(approach, travel)) * 0.22;
-    glow += segmentPulse(approach, progress) * 0.4;
+  let glow = d.f32(0);
+  if (layer < 0.5) {
+    const center = mapPoint(focus, half, 0);
+    const windowHalf = half * WINDOW_HALF[0];
+    for (const c of std.range(EDGE_TILES * EDGE_TILES)) {
+      const tip = mapPoint(tilePoint(focus, d.f32(c), EDGE_TILES), nextHalf, 1);
+      glow += coneGlow(rayOrigin, rayDirection, center, windowHalf, tip, pixelAngle, 0.35);
+    }
+  } else {
+    for (const target of std.range(POOLED_TILES * POOLED_TILES)) {
+      const tip = mapPoint(tilePoint(focus, d.f32(target), POOLED_TILES), nextHalf, 2);
+      for (const c of std.range(EDGE_TILES * EDGE_TILES)) {
+        const source = mapPoint(tilePoint(focus, d.f32(c), EDGE_TILES), half, 1);
+        glow += segmentGlow(rayOrigin, rayDirection, source, tip, pixelAngle, 0.2);
+      }
+    }
   }
   return glow;
 });
@@ -481,7 +532,7 @@ const constellationNode = tgpu.fn(
 });
 
 /** The output vector opened into nine glowing nodes, one per zoo task, each
- *  with a filament back into the last feature map. */
+ *  with a line back into the pooled map. */
 const constellationGlow = tgpu.fn(
   [d.vec3f, d.vec3f, d.f32, d.f32, d.f32],
   d.f32,
@@ -501,11 +552,10 @@ const constellationGlow = tgpu.fn(
     glow += (core + halo) * beat * std.step(0, along);
     const entry = constellation.$[i]!;
     const anchor = d.vec3f(
-      entry.anchor * d.vec2f(HALF_SIZES[3][0], HALF_SIZES[3][1]) * 0.8,
-      3 * LAYER_GAP,
+      entry.anchor * d.vec2f(HALF_SIZES[2][0], HALF_SIZES[2][1]) * 0.8,
+      STAGE_Z[2],
     );
-    const travel = 1 - std.fract(pulseTime * 0.35 + entry.phase);
-    glow += segmentGlow(rayOrigin, rayDirection, anchor, node, pixelAngle, 0.18, travel) * 0.35;
+    glow += segmentLine(segmentApproach(rayOrigin, rayDirection, anchor, node, pixelAngle)) * 0.06;
   }
   return glow * spread;
 });
@@ -532,6 +582,14 @@ const flashAt = tgpu.fn(
   return std.exp(-sq((wave - layer) * 2.2));
 });
 
+/** Fills the features buffer for this frame, one unit per thread. */
+const computeFeatures = (index: number) => {
+  'use gpu';
+  const params = layout.$.params;
+  const drift = imageDrift(params.time, params.focus);
+  featuresWriteLayout.$.features[index] = featureValue(index, drift);
+};
+
 const heroFragment = tgpu.fragmentFn({
   in: { pos: d.builtin.position },
   out: d.vec4f,
@@ -555,23 +613,32 @@ const heroFragment = tgpu.fragmentFn({
   const wave = params.wave;
   const focus = params.focus;
   // The input image drifts slowly and leans toward the focus.
-  const drift = d.vec2f(std.sin(params.time * 0.13), std.cos(params.time * 0.11)) + focus * 0.3;
+  const drift = imageDrift(params.time, focus);
 
   const half0 = d.vec2f(HALF_SIZES[0][0], HALF_SIZES[0][1]);
   const half1 = d.vec2f(HALF_SIZES[1][0], HALF_SIZES[1][1]);
   const half2 = d.vec2f(HALF_SIZES[2][0], HALF_SIZES[2][1]);
-  const half3 = d.vec2f(HALF_SIZES[3][0], HALF_SIZES[3][1]);
-  const half4 = d.vec2f(HALF_SIZES[4][0], HALF_SIZES[4][1]);
+  const halfOutput = d.vec2f(HALF_SIZES[3][0], HALF_SIZES[3][1]);
   const winner = d.vec2f(0, WINNER_Y);
 
   // Back to front: each map covers the light behind it.
   let color = d.f32(0);
-  const hit4 = hitMap(rayOrigin, rayDirection, 4 * LAYER_GAP, half4);
+  const hitOutput = hitMap(rayOrigin, rayDirection, OUTPUT_Z, halfOutput);
   // The output vector's panel fades as it opens into the constellation.
-  if (hit4.z > 0) {
-    const pulse = std.smoothstep(3.7, 4.1, wave);
-    const content = outputMap(hit4.xy, pulse);
-    const shade = shadeMap(hit4.xy, half4, content, winner, 0, 0, hit4.w * pixelAngle, 0);
+  if (hitOutput.z > 0) {
+    const pulse = std.smoothstep(2.7, 3.1, wave);
+    const content = outputMap(hitOutput.xy, pulse);
+    const shade = shadeMap(
+      hitOutput.xy,
+      halfOutput,
+      content,
+      winner,
+      0,
+      1,
+      0,
+      hitOutput.w * pixelAngle,
+      0,
+    );
     color = std.mix(color, shade, params.mapOpacity * (1 - params.spread));
   }
   if (params.spread > 0.001) {
@@ -583,103 +650,52 @@ const heroFragment = tgpu.fragmentFn({
       params.pulseTime,
     );
   }
-  color += gapGlow(
+  // The classifier head reads every unit of every pooled channel and writes
+  // every logit: the whole map connects to the whole vector.
+  color += frustumGlow(
     rayOrigin,
     rayDirection,
-    3,
-    half3,
-    half4,
-    focus,
-    winner,
-    WINDOW_HALF[3],
-    wave - 3,
-    pixelAngle,
-    params.pulseTime,
-  );
-  const hit3 = hitMap(rayOrigin, rayDirection, 3 * LAYER_GAP, half3);
-  if (hit3.z > 0) {
-    const content = sparseMap(hit3.xy / half3, drift, focus);
-    const shade = shadeMap(
-      hit3.xy,
-      half3,
-      content,
-      focus,
-      WINDOW_HALF[3],
-      0.5,
-      hit3.w * pixelAngle,
-      flashAt(wave, 3),
-    );
-    color = std.mix(color, shade, params.mapOpacity);
-  }
-  color += gapGlow(
-    rayOrigin,
-    rayDirection,
-    2,
+    mapPoint(d.vec2f(0), half2, 2),
     half2,
-    half3,
-    focus,
-    focus,
-    WINDOW_HALF[2],
-    wave - 2,
+    d.vec3f(0, 0, OUTPUT_Z),
+    halfOutput,
     pixelAngle,
-    params.pulseTime,
+    0.35,
   );
   const hit2 = hitMap(rayOrigin, rayDirection, 2 * LAYER_GAP, half2);
   if (hit2.z > 0) {
-    const content = pooledMap(hit2.xy / half2, drift);
+    const content = pooledMap(hit2.xy / half2);
     const shade = shadeMap(
       hit2.xy,
       half2,
       content,
       focus,
-      WINDOW_HALF[2],
+      0,
+      POOLED_TILES,
       0.5,
       hit2.w * pixelAngle,
       flashAt(wave, 2),
     );
     color = std.mix(color, shade, params.mapOpacity);
   }
-  color += gapGlow(
-    rayOrigin,
-    rayDirection,
-    1,
-    half1,
-    half2,
-    focus,
-    focus,
-    WINDOW_HALF[1],
-    wave - 1,
-    pixelAngle,
-    params.pulseTime,
-  );
+  color += gapGlow(rayOrigin, rayDirection, 1, half1, half2, focus, pixelAngle);
   const hit1 = hitMap(rayOrigin, rayDirection, LAYER_GAP, half1);
   if (hit1.z > 0) {
-    const content = edgeMap(hit1.xy / half1, drift);
+    const content = edgeMap(hit1.xy / half1);
     const shade = shadeMap(
       hit1.xy,
       half1,
       content,
       focus,
       WINDOW_HALF[1],
+      EDGE_TILES,
       0.5,
       hit1.w * pixelAngle,
       flashAt(wave, 1),
     );
     color = std.mix(color, shade, params.mapOpacity);
   }
-  color += gapGlow(
-    rayOrigin,
-    rayDirection,
-    0,
-    half0,
-    half1,
-    focus,
-    focus,
-    WINDOW_HALF[0],
-    wave,
-    pixelAngle,
-    params.pulseTime,
-  );
+  color += gapGlow(rayOrigin, rayDirection, 0, half0, half1, focus, pixelAngle);
   const hit0 = hitMap(rayOrigin, rayDirection, 0, half0);
   if (hit0.z > 0) {
     const content = inputImage(hit0.xy / half0, drift);
@@ -689,6 +705,7 @@ const heroFragment = tgpu.fragmentFn({
       content,
       focus,
       WINDOW_HALF[0],
+      1,
       0,
       hit0.w * pixelAngle,
       flashAt(wave, 0),
@@ -766,6 +783,31 @@ const BEHIND_COVER = 0.9;
 /** The largest the hero stack draws, as a zoom: on a very wide screen it
  *  stays a comfortable size rather than filling the whole free area. */
 const MAX_HERO_ZOOM = 1.15;
+/** The hero camera on a phone-sized portrait screen: higher and more in
+ *  front, so the stack recedes up the screen instead of across it and can
+ *  grow into the height a phone has to spare. */
+const PHONE_HERO_EYE = [3.2, 2.4, -3.0] as const;
+
+/** How much of the hero's idle drift and lean a phone keeps. A phone has no
+ *  pointer, and less sway leaves less room to keep clear, so the stack draws larger. */
+const PHONE_HERO_SWAY = 0.35;
+
+/** Whether a `width`×`height` CSS px screen is a phone-sized portrait one. */
+function isPhonePortrait(width: number, height: number): boolean {
+  return height > width * PORTRAIT_RATIO && width < LARGE_PORTRAIT_WIDTH;
+}
+
+/** The camera of shot `shot` on a `width`×`height` CSS px screen. */
+function shotEye(shot: Shot, width: number, height: number) {
+  return shot.frame === 'hero' && isPhonePortrait(width, height) ? PHONE_HERO_EYE : shot.eye;
+}
+
+/** How much drift and lean shot `shot` keeps on a `width`×`height` CSS px screen. */
+function shotSway(shot: Shot, width: number, height: number) {
+  return shot.frame === 'hero' && isPhonePortrait(width, height)
+    ? shot.sway * PHONE_HERO_SWAY
+    : shot.sway;
+}
 /** Room kept clear around the stack, in CSS pixels. */
 const STACK_MARGIN = 24;
 
@@ -801,7 +843,7 @@ const SHOTS: readonly Shot[] = [
   {
     at: 0,
     eye: [4.4, 1.7, -2.4],
-    lookAt: [0, -0.1, 2.9],
+    lookAt: [0, -0.1, 2.2],
     frame: 'hero',
     scale: 1,
     pulse: 1,
@@ -812,7 +854,7 @@ const SHOTS: readonly Shot[] = [
   },
   // Performance: low and close behind the input, left of the axis and looking
   // down it, so the maps recede like a tunnel on the right, clear of the
-  // section's text, and the faster pulses stream past.
+  // section's text, and the forward pass flashes through the maps faster.
   {
     at: 1,
     eye: [-1.9, 0.5, -2.6],
@@ -840,8 +882,8 @@ const SHOTS: readonly Shot[] = [
   },
   {
     at: 2.8,
-    eye: [0.06, 0.05, 5.15],
-    lookAt: [0, 0, 8],
+    eye: [0.06, 0.05, 3.65],
+    lookAt: [0, 0, 6.5],
     frame: 'center',
     scale: 1,
     pulse: 1.4,
@@ -853,8 +895,8 @@ const SHOTS: readonly Shot[] = [
   // Zoo and supported models: the output vector opens into nine nodes.
   {
     at: 3,
-    eye: [0.5, 0.35, 5.1],
-    lookAt: [0, 0, 6.6],
+    eye: [0.5, 0.35, 3.6],
+    lookAt: [0, 0, 5.1],
     frame: 'topLeft',
     scale: 1,
     pulse: 1.2,
@@ -865,8 +907,8 @@ const SHOTS: readonly Shot[] = [
   },
   {
     at: 4,
-    eye: [0.9, 0.5, 4.7],
-    lookAt: [0, 0, 6.2],
+    eye: [0.9, 0.5, 3.2],
+    lookAt: [0, 0, 4.7],
     frame: 'topLeft',
     scale: 1,
     pulse: 1,
@@ -880,7 +922,7 @@ const SHOTS: readonly Shot[] = [
   {
     at: 5,
     eye: [5.8, 3.4, -5.8],
-    lookAt: [0, 0.2, 3],
+    lookAt: [0, 0.2, 2.3],
     frame: 'footer',
     scale: 1.35,
     pulse: 0.6,
@@ -947,17 +989,18 @@ export function projectPoint(
 }
 
 /** The hero stack's extent on screen at zoom 1 and no shift, in halves of the
- *  short side: every map corner from every corner of the camera's drift. */
-export function heroStackExtent() {
+ *  short side: every map corner from every corner of the camera's drift,
+ *  `sway` of it kept. */
+export function heroStackExtent(heroEye: readonly [number, number, number], sway: number) {
   const [shot] = SHOTS;
   const extent = { left: Infinity, right: -Infinity, top: -Infinity, bottom: Infinity };
   for (const dx of [-1, 1]) {
     for (const dy of [-1, 1]) {
       for (const dz of [-1, 1]) {
         const eye = [
-          shot!.eye[0] + dx * (DRIFT_SWING[0] + FOCUS_LEAN[0] * POINTER_REACH),
-          shot!.eye[1] + dy * (DRIFT_SWING[1] + FOCUS_LEAN[1] * POINTER_REACH),
-          shot!.eye[2] + dz * DRIFT_SWING[2],
+          heroEye[0] + dx * (DRIFT_SWING[0] + FOCUS_LEAN[0] * POINTER_REACH) * sway,
+          heroEye[1] + dy * (DRIFT_SWING[1] + FOCUS_LEAN[1] * POINTER_REACH) * sway,
+          heroEye[2] + dz * DRIFT_SWING[2] * sway,
         ];
         HALF_SIZES.forEach(([halfX, halfY], layer) => {
           for (const corner of [
@@ -966,7 +1009,7 @@ export function heroStackExtent() {
             [1, 1],
             [-1, 1],
           ]) {
-            const point = [corner[0]! * halfX, corner[1]! * halfY, layer * LAYER_GAP];
+            const point = [corner[0]! * halfX, corner[1]! * halfY, STAGE_Z[layer]!];
             const [x, y] = projectPoint(point, eye, shot!.lookAt);
             extent.left = Math.min(extent.left, x);
             extent.right = Math.max(extent.right, x);
@@ -986,7 +1029,8 @@ export function heroStackExtent() {
  *  stack behind the centered copy, which has its own backing there. */
 function heroFrame(width: number, height: number, layout: StoryLayout) {
   const unit = Math.min(width, height) / 2;
-  const extent = heroStackExtent();
+  const hero = SHOTS[0]!;
+  const extent = heroStackExtent(shotEye(hero, width, height), shotSway(hero, width, height));
   const spanX = extent.right - extent.left;
   const spanY = extent.top - extent.bottom;
   // A region in CSS px; returns the zoom and shift that center the stack in it.
@@ -1030,13 +1074,20 @@ export function startHero(
 ): () => void {
   const context = root.configureContext({ canvas, alphaMode: 'opaque' });
   const paramsBuffer = root.createBuffer(Params).$usage('uniform');
+  const featuresBuffer = root.createBuffer(d.arrayOf(d.f32, FEATURE_COUNT)).$usage('storage');
+  const paramsGroup = root.createBindGroup(layout, { params: paramsBuffer });
   const pipeline = root
     .createRenderPipeline({
       vertex: common.fullScreenTriangle,
       fragment: heroFragment,
       targets: { format: navigator.gpu.getPreferredCanvasFormat() },
     })
-    .with(root.createBindGroup(layout, { params: paramsBuffer }));
+    .with(paramsGroup)
+    .with(root.createBindGroup(featuresLayout, { features: featuresBuffer }));
+  const featuresPipeline = root
+    .createGuardedComputePipeline(computeFeatures)
+    .with(paramsGroup)
+    .with(root.createBindGroup(featuresWriteLayout, { features: featuresBuffer }));
 
   // Reused every frame, so drawing allocates nothing.
   const values = {
@@ -1081,7 +1132,25 @@ export function startHero(
     return { zoom: TOP_FRAME_ZOOM, shiftX: -width / 4 / unit, shiftY: height / 3 / unit };
   };
 
+  // A device that cannot keep up at the fine scale renders coarse instead.
+  let coarseOnly = false;
+  let checkFrames = 0;
+  let checkSeconds = 0;
+  const watchFrameRate = (dt: number) => {
+    if (coarseOnly || dt === 0) return;
+    checkFrames++;
+    checkSeconds += dt;
+    if (checkFrames < SLOW_CHECK_FRAMES) return;
+    if (checkSeconds / checkFrames > SLOW_FRAME_SECONDS) {
+      coarseOnly = true;
+      queueMicrotask(() => loop.resize());
+    }
+    checkFrames = 0;
+    checkSeconds = 0;
+  };
+
   const draw = (time: number, dt: number) => {
+    watchFrameRate(dt);
     const { focus, eye, lookAt, shift, resolution } = values;
     // Without a pointer the focus wanders over the image on its own.
     const targetX = pointer?.[0] ?? WANDER_AMPLITUDE[0] * Math.sin(time * WANDER_RATE[0]);
@@ -1116,19 +1185,21 @@ export function startHero(
       to.at > from.at ? ease(Math.min(Math.max((story - from.at) / (to.at - from.at), 0), 1)) : 1;
     const mix = (a: number, b: number) => a + (b - a) * blend;
 
-    const width = canvas.width / RENDER_SCALE;
-    const height = canvas.height / RENDER_SCALE;
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
     const frameA = frameFor(from.frame, width, height);
     const frameB = frameFor(to.frame, width, height);
     shift.x = mix(frameA.shiftX, frameB.shiftX);
     shift.y = mix(frameA.shiftY, frameB.shiftY);
     values.zoom = mix(frameA.zoom * from.scale, frameB.zoom * to.scale);
 
-    const sway = mix(from.sway, to.sway);
+    const fromEye = shotEye(from, width, height);
+    const toEye = shotEye(to, width, height);
+    const sway = mix(shotSway(from, width, height), shotSway(to, width, height));
     for (let axis = 0; axis < 3; axis++) {
       const swing = DRIFT_SWING[axis]! * Math.sin((2 * Math.PI * time) / DRIFT_PERIODS[axis]!);
       const lean = axis < 2 ? FOCUS_LEAN[axis]! * focus[axis]! : 0;
-      eye[axis] = mix(from.eye[axis]!, to.eye[axis]!) + (swing + lean) * sway;
+      eye[axis] = mix(fromEye[axis]!, toEye[axis]!) + (swing + lean) * sway;
       lookAt[axis] = mix(from.lookAt[axis]!, to.lookAt[axis]!);
     }
 
@@ -1136,7 +1207,7 @@ export function startHero(
     const pulse = mix(from.pulse, to.pulse);
     passPhase += (dt * pulse) / PASS_SECONDS;
     pulseTime += dt * pulse;
-    values.wave = (passPhase % 1) * 5.4 - 0.2;
+    values.wave = (passPhase % 1) * 4.4 - 0.2;
     values.pulseTime = pulseTime;
     values.spread = mix(from.spread, to.spread);
     values.dim = mix(from.dim, to.dim);
@@ -1145,7 +1216,8 @@ export function startHero(
 
     // A wipe as the camera passes through a map, strongest at its plane.
     let flash = 0;
-    for (let layer = 0; layer < 4; layer++) {
+    // The three maps, not the logits vector.
+    for (let layer = 0; layer < 3; layer++) {
       const [halfX, halfY] = HALF_SIZES[layer]!;
       if (Math.abs(eye.x) > halfX || Math.abs(eye.y) > halfY) continue;
       flash = Math.max(flash, Math.exp(-(((eye.z - layer * LAYER_GAP) / CROSSING_RANGE) ** 2)));
@@ -1158,6 +1230,7 @@ export function startHero(
     values.time = time;
 
     paramsBuffer.write(values);
+    featuresPipeline.dispatchThreads(FEATURE_COUNT);
     pipeline.withColorAttachment({ view: context }).draw(3);
     firstFrame = false;
   };
@@ -1175,9 +1248,9 @@ export function startHero(
   // Fonts, images and the viewport all move the sections; re-read on any of them.
   const layoutObserver = new ResizeObserver(onResize);
   layoutObserver.observe(document.body);
-  const stopLoop = runCanvasLoop({
+  const loop = runCanvasLoop({
     canvas,
-    scale: () => RENDER_SCALE,
+    scale: () => (coarseOnly ? COARSE_SCALE : renderScale(canvas.clientWidth, canvas.clientHeight)),
     still,
     startTime: still ? STILL_TIME : 0,
     draw,
@@ -1188,8 +1261,9 @@ export function startHero(
   }
 
   return () => {
-    stopLoop();
+    loop.stop();
     paramsBuffer.destroy();
+    featuresBuffer.destroy();
     layoutObserver.disconnect();
     window.removeEventListener('pointermove', onPointer);
     document.documentElement.removeEventListener('pointerleave', onLeave);

@@ -13,9 +13,21 @@ export interface CanvasLoop {
   draw: (time: number, dt: number) => void;
 }
 
-/** Starts the loop and returns a function that stops it. Draws the first
- *  frame before returning, so a caller's error scope around this call sees it. */
-export function runCanvasLoop({ canvas, scale, still, startTime, draw }: CanvasLoop): () => void {
+export interface RunningCanvasLoop {
+  stop: () => void;
+  /** Sizes the canvas again, for when `scale` changes without a resize. */
+  resize: () => void;
+}
+
+/** Starts the loop. Draws the first frame before returning, so a caller's
+ *  error scope around this call sees it. */
+export function runCanvasLoop({
+  canvas,
+  scale,
+  still,
+  startTime,
+  draw,
+}: CanvasLoop): RunningCanvasLoop {
   let stopped = false;
   let frame = 0;
   let visible = document.visibilityState === 'visible';
@@ -63,7 +75,7 @@ export function runCanvasLoop({ canvas, scale, still, startTime, draw }: CanvasL
   document.addEventListener('visibilitychange', onVisibility);
   resume();
 
-  return () => {
+  const stop = () => {
     stopped = true;
     cancelAnimationFrame(frame);
     resizeObserver.disconnect();
@@ -71,6 +83,7 @@ export function runCanvasLoop({ canvas, scale, still, startTime, draw }: CanvasL
     stopRatioWatch();
     document.removeEventListener('visibilitychange', onVisibility);
   };
+  return { stop, resize };
 }
 
 /** Calls `callback` whenever devicePixelRatio changes, as when the window
