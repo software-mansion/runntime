@@ -666,7 +666,7 @@ describe('hwc4 kernels', () => {
       needF16(ctx);
       const x = hwc4(new Float32Array(4 * 9), 4, 3, 3);
       expect(() => conv2d(x, weightOf(4, 36, 'hwc4', 'f32'), undefined, geometry)).toThrow(
-        /the f16 input must have the weight's dtype, f32/,
+        /the f16 input must have the weight's dtype, f32: call model\.half\(\)/,
       );
     });
 

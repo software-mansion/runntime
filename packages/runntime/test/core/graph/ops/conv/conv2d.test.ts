@@ -159,12 +159,14 @@ describe('conv2d', () => {
     {
       name: 'an f32 weight on an f16 input',
       weight: packedWeight(16, 8, 'f32'),
-      error: /the f16 input must have the weight's dtype, f32/,
+      error:
+        /the f16 input must have the weight's dtype, f32: call model\.half\(\) before loadStateDict, or store the input with toHwc4\(x, 'f32'\)/,
     },
     {
       name: 'an f16 weight on an f32 input',
       x: hwc4Input(8, 6, 6, 'f32'),
-      error: /the f32 input must have the weight's dtype, f16/,
+      error:
+        /the f32 input must have the weight's dtype, f16: call model\.float\(\) before loadStateDict, or store the input with toHwc4\(x, 'f16'\)/,
     },
     {
       name: 'an f32 bias on an f16 weight',

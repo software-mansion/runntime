@@ -50,8 +50,9 @@ export function conv2d(
     );
   }
   if (x.shape.dtype !== dtype) {
+    const retype = dtype === 'f32' ? 'half()' : 'float()';
     throw new Error(
-      `conv2d: the ${x.shape.dtype} input must have the weight's dtype, ${dtype} (toHwc4 takes the dtype to store)`,
+      `conv2d: the ${x.shape.dtype} input must have the weight's dtype, ${dtype}: call model.${retype} before loadStateDict, or store the input with toHwc4(x, '${dtype}')`,
     );
   }
   const [cOut, cin_kk] = wd as [number, number];
