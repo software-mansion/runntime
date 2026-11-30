@@ -605,7 +605,7 @@ const heroFragment = tgpu.fragmentFn({
   const uv = pos.xy / resolution;
   const vignette =
     1 - 0.55 * std.smoothstep(0.35, 0.95, std.length((uv - 0.5) * d.vec2f(1.1, 1.4)));
-  color = std.clamp(color * vignette * (1 - 0.55 * params.dim), 0, 1);
+  color = std.clamp(color * vignette * (1 - 0.8 * params.dim), 0, 1);
 
   // Ordered dither with a little moving grain, so it reads as print, not glow.
   // Scroll speed stirs the grain up into a shimmer.
@@ -709,7 +709,7 @@ const SHOTS: readonly Shot[] = [
     scale: 1,
     pulse: 2.8,
     spread: 0,
-    dim: 0,
+    dim: 0.75,
     sway: 0.3,
     opacity: 0.6,
   },
@@ -722,7 +722,7 @@ const SHOTS: readonly Shot[] = [
     scale: 1,
     pulse: 1.8,
     spread: 0,
-    dim: 0.3,
+    dim: 0.75,
     sway: 0.1,
     opacity: 0.5,
   },
@@ -734,7 +734,7 @@ const SHOTS: readonly Shot[] = [
     scale: 1,
     pulse: 1.4,
     spread: 0.15,
-    dim: 0.25,
+    dim: 0.75,
     sway: 0.1,
     opacity: 0.6,
   },
@@ -747,7 +747,7 @@ const SHOTS: readonly Shot[] = [
     scale: 1,
     pulse: 1.2,
     spread: 0.75,
-    dim: 0.2,
+    dim: 0.75,
     sway: 0.2,
     opacity: 0.75,
   },
@@ -759,7 +759,7 @@ const SHOTS: readonly Shot[] = [
     scale: 1,
     pulse: 1,
     spread: 1,
-    dim: 0.2,
+    dim: 0.75,
     sway: 0.2,
     opacity: 0.8,
   },
@@ -773,7 +773,7 @@ const SHOTS: readonly Shot[] = [
     scale: 1.35,
     pulse: 0.6,
     spread: 0.7,
-    dim: 0.5,
+    dim: 0.85,
     sway: 0.6,
     opacity: 0.86,
   },
