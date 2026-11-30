@@ -166,7 +166,7 @@ export function startMarble(
     screenObserver.observe(other.canvas);
   }
 
-  const stopLoop = runCanvasLoop({
+  const loop = runCanvasLoop({
     canvas: primary.canvas,
     scale: pixelRatio,
     still,
@@ -178,7 +178,7 @@ export function startMarble(
   });
 
   return () => {
-    stopLoop();
+    loop.stop();
     stopRatioWatch();
     resizeObserver.disconnect();
     screenObserver.disconnect();
