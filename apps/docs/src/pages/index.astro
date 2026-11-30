@@ -561,10 +561,13 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
   /* The network, fixed behind the whole page while the content scrolls over it. */
   .stage {
     position: fixed;
-    inset: 0;
+    top: 0;
+    left: 0;
     z-index: -1;
     width: 100%;
-    height: 100%;
+    /* The largest viewport, so a mobile address bar showing or hiding while
+       scrolling never resizes the canvas. */
+    height: 100lvh;
     image-rendering: pixelated;
     opacity: 0;
     transition: opacity 1.2s ease-out;
