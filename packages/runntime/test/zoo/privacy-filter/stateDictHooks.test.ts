@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { pending } from '../../../src/core/graph/value.ts';
+import { CpuParameter } from '../../../src/core/nn/module.ts';
 import { bufferSource, fromSafetensors } from '../../../src/core/weights/safetensors.ts';
 import {
   renameExportedTensors,
@@ -9,6 +10,7 @@ import { EagerModel, HIDDEN } from '../../../src/zoo/privacy-filter/model.ts';
 import {
   checkpoint,
   contents,
+  safetensorsFile,
   storeAsQuantizedRows,
   type Entry,
 } from '../../core/weights/checkpoint.ts';
@@ -290,6 +292,53 @@ describe('renameExportedTensors', () => {
       expect(await contents(bias)).toEqual({ type, values: partRows });
     }
     expect(sd.totalBytes()).toBe(total);
+  });
+
+  // The hosted int8 file stores qkv as floats, and each expert weight as
+  // packed int8 words with its scales next to it. `runntime quantize` on that
+  // file stores qkv as int8 rows too.
+  it.for([
+    { qkv: 'float', scales: [] },
+    { qkv: 'int8', scales: ['model.layers.0.self_attn.qkv.weightScale'] },
+  ])('loads every parameter of an int8 exported file with $qkv qkv', async ({ qkv, scales }) => {
+    const dims = { blocks: 1, experts: 2, vocab: 8, logits: 4 };
+    const tensors: Parameters<typeof safetensorsFile>[0] = {};
+    for (const [name, shape] of Object.entries(exportedShapes(dims))) {
+      const size = shape.reduce((a, b) => a * b, 1);
+      // Four int8 to a u32 word.
+      tensors[name] = /Weight$/.test(name)
+        ? { data: new Uint32Array(size / 4), shape: [size / 4] }
+        : { data: new Float32Array(size), shape };
+    }
+    for (const part of ['glu', 'lin', 'out']) {
+      const data = new Float32Array(dims.experts * HIDDEN);
+      tensors[`block.0.mlp.${part}Scales`] = { data, shape: [dims.experts, HIDDEN] };
+    }
+    const sd = await fromSafetensors(bufferSource(safetensorsFile(tensors)));
+    if (qkv === 'int8') {
+      const values = new Array<number>((Q + 2 * KV) * HIDDEN).fill(0);
+      await storeAsQuantizedRows(sd, 'block.0.attn.qkv.weight', values, Q + 2 * KV);
+    }
+    renameExportedTensors(sd);
+    const model = new EagerModel({ ...dims, weightFormat: 'quantInt8', groupSize: HIDDEN });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await model.loadStateDict(sd, { upload: (_data, shape) => pending(shape, 'reshape', []) });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+    const params = [...model.storageParameters()];
+    // A CpuParameter's data throws until it is bound.
+    const unbound = params.filter(([, p]) => (p instanceof CpuParameter ? !p.data : !p.loaded));
+    expect(unbound.map(([name]) => name)).toEqual([]);
+    const experts = 'model.layers.0.mlp.experts';
+    expect(params.map(([name]) => name).filter((name) => /[sS]cales?$/.test(name))).toEqual([
+      ...scales,
+      `${experts}.gluScales`,
+      `${experts}.linScales`,
+      `${experts}.down_proj_scales`,
+    ]);
   });
 
   // The renamed tensors sit all over an exported file. Each must bind where
