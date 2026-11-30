@@ -334,8 +334,9 @@ abSuite('conv', [
   }),
   conv2d('1×1 + fused residual, 64→64 @80²', { cIn: 64, cOut: 64, hw: 80, k: 1, residual: true }),
   // EmbeddingGemma 2's two audio subsample convs, 3×3 stride 2 over [frames,
-  // mels]: 1→128 on [frames, 128], then 128→32 on [frames / 2, 64]. The F32
-  // file runs them in f32, the F16 file in f16.
+  // mels]: 1→128 on [frames, 128], then 128→32 on [frames / 2, 64]. Both the
+  // F32 and F16 files run them in f32. The f16 cases time the f16 conv kernel
+  // at these shapes, the model does not run them.
   ...(['f32', 'f16'] as const).flatMap((dtype) => [
     conv2d(`tiled ${dtype} (16 ch/block), EmbeddingGemma 2 conv0 1→128 k3 s2, 1 s`, {
       cIn: 1,
