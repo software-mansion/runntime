@@ -54,3 +54,5 @@ export const MASK = 1024;
 /** Codebooks 0 and 1, which carry content and timing, come out of the main
  *  passes; the polish passes fill the rest. */
 export const COARSE_CODEBOOKS = 2;
+/** Of the codebooks the polish passes fill, the ones the first fills: 2 and 3. */
+export const FIRST_POLISH_BOOKS = 2;

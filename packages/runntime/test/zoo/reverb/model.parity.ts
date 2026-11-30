@@ -13,6 +13,7 @@ import { createTextToSpeech, type TextToSpeech } from '../../../src/zoo/index.ts
 import { fetchJson, openWeights, type ModelPath } from '../../../src/zoo/load.ts';
 import {
   COARSE_CODEBOOKS,
+  FIRST_POLISH_BOOKS,
   MASK,
   REVERB,
   SAMPLE_RATE,
@@ -49,9 +50,8 @@ import {
 await gpu();
 
 const { codebooks } = REVERB;
-/** Codebooks a polish pass scores, and of those the ones its first pass fills. */
+/** Codebooks a polish pass scores. */
 const FINE = codebooks - COARSE_CODEBOOKS;
-const FIRST_POLISH = 2;
 const FRAME_SAMPLES = SAMPLE_RATE / FRAME_RATE;
 
 /** The text preparation of the docs: verbalis in the voice's language. */
@@ -255,9 +255,9 @@ for (const manifest of [
         compare(
           await replay.pass(grid(DEFAULT_STEPS + 1), { fine: true, guided: true }),
           take.guided,
-          (FINE - FIRST_POLISH) * T,
+          (FINE - FIRST_POLISH_BOOKS) * T,
           0,
-          FIRST_POLISH * T,
+          FIRST_POLISH_BOOKS * T,
         );
       } finally {
         replay.dispose();
@@ -352,8 +352,8 @@ for (const manifest of [
     const T = take.frames;
     const book = Math.floor(i / T);
     const t = i % T;
-    if (book >= COARSE_CODEBOOKS + FIRST_POLISH) {
-      return take.guided.gap[(book - COARSE_CODEBOOKS - FIRST_POLISH) * T + t]!;
+    if (book >= COARSE_CODEBOOKS + FIRST_POLISH_BOOKS) {
+      return take.guided.gap[(book - COARSE_CODEBOOKS - FIRST_POLISH_BOOKS) * T + t]!;
     }
     if (book >= COARSE_CODEBOOKS) return take.fine.gap[(book - COARSE_CODEBOOKS) * T + t]!;
     let pass = DEFAULT_STEPS - 1;
