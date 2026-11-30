@@ -243,13 +243,31 @@ describe('renameExportedTensors', () => {
   });
 
   it.for([
+    { name: 'block.0.attn.qkv.weight', shape: [HIDDEN, Q + 2 * KV], want: '[1152, 640]' },
+    { name: 'block.0.attn.qkv.bias', shape: [Q], want: '[1152]' },
+  ])('refuses a $shape $name with CHECKPOINT_MISMATCH', async ({ name, shape, want }) => {
+    const size = shape.reduce((a, b) => a * b, 1);
+    const sd = await checkpoint('F32', {
+      [name]: { values: new Array<number>(size).fill(0), shape },
+    });
+    expect(() => renameExportedTensors(sd)).toThrow(
+      expect.objectContaining({
+        code: 'CHECKPOINT_MISMATCH',
+        message: `privacy-filter state dict: '${name}' has shape [${shape.join(', ')}], expected ${want}`,
+      }),
+    );
+  });
+
+  it.for([
     { dtype: 'F32', type: 'f32' },
     { dtype: 'F16', type: 'f16' },
   ] as const)('splits a stacked $dtype qkv into its q, k and v rows', async ({ dtype, type }) => {
-    // Row r of the weight holds r and −r, and the bias holds r. Exact in f16.
+    // Row r of the weight holds r and −r in turn, and the bias holds r. Exact
+    // in f16.
     const rows = Array.from({ length: Q + 2 * KV }, (_, r) => r);
+    const row = (r: number) => Array.from({ length: HIDDEN }, (_, c) => (c % 2 ? -r : r));
     const sd = await checkpoint(dtype, {
-      'block.3.attn.qkv.weight': { values: rows.flatMap((r) => [r, -r]), shape: [1152, 2] },
+      'block.3.attn.qkv.weight': { values: rows.flatMap(row), shape: [1152, HIDDEN] },
       'block.3.attn.qkv.bias': { values: rows, shape: [1152] },
     });
     const total = sd.totalBytes();
@@ -265,11 +283,8 @@ describe('renameExportedTensors', () => {
     ] as const) {
       const partRows = rows.slice(from, from + count);
       const weight = sd.tensors.get(`${attn}.${part}_proj.weight`)!;
-      expect(weight.shape).toEqual([count, 2]);
-      expect(await contents(weight)).toEqual({
-        type,
-        values: partRows.flatMap((r) => [r, -r]),
-      });
+      expect(weight.shape).toEqual([count, HIDDEN]);
+      expect(await contents(weight)).toEqual({ type, values: partRows.flatMap(row) });
       const bias = sd.tensors.get(`${attn}.${part}_proj.bias`)!;
       expect(bias.shape).toEqual([count]);
       expect(await contents(bias)).toEqual({ type, values: partRows });

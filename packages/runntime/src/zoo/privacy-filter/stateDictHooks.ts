@@ -19,6 +19,7 @@ import {
 } from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
 import { KV_WIDTH, Q_WIDTH } from './attnBlock.ts';
+import { HIDDEN } from './model.ts';
 
 function take(sd: LazyStateDict, name: string): LazyTensor {
   const t = sd.tensors.get(name);
@@ -112,6 +113,7 @@ const EXPORTED_NAMES = new Map([
  *  the q, k and v rows the model stacks again. Such a file names a layer's
  *  tensors `block.N.`, the RMSNorm scales `scale`, and stacks q, k and v as
  *  `attn.qkv`. A tensor with a name the export never wrote stays as it is.
+ *  Throws CHECKPOINT_MISMATCH for a stacked qkv of the wrong shape.
  *
  *  Goes away once the hosted file is exported again under the checkpoint's
  *  names. */
@@ -126,7 +128,16 @@ export function renameExportedTensors(sd: LazyStateDict): void {
     const layer = `model.layers.${n}`;
     const [, suffix] = /^attn\.qkv\.(weight|bias)$/.exec(inLayer) ?? [];
     if (suffix) {
-      const parts = splitRows(take(sd, name), [Q_WIDTH, KV_WIDTH, KV_WIDTH]);
+      const qkv = take(sd, name);
+      const rows = Q_WIDTH + 2 * KV_WIDTH;
+      const want = suffix === 'weight' ? [rows, HIDDEN] : [rows];
+      if (qkv.shape.join() !== want.join()) {
+        throw checkpointMismatch(
+          'privacy-filter state dict',
+          `'${name}' has shape [${qkv.shape.join(', ')}], expected [${want.join(', ')}]`,
+        );
+      }
+      const parts = splitRows(qkv, [Q_WIDTH, KV_WIDTH, KV_WIDTH]);
       for (const [i, p] of ['q', 'k', 'v'].entries()) {
         sd.tensors.set(`${layer}.self_attn.${p}_proj.${suffix}`, parts[i]!);
       }
