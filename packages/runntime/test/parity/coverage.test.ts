@@ -23,6 +23,17 @@ import {
   WHISPER_TINY_INT8_PARITY,
   WHISPER_TINY_PARITY,
 } from '../zoo/whisper/parity.manifest.ts';
+import {
+  YOLO26_M_PARITY,
+  YOLO26_N_PARITY,
+  YOLO26_POSE_M_PARITY,
+  YOLO26_POSE_N_PARITY,
+  YOLO26_POSE_S_PARITY,
+  YOLO26_S_PARITY,
+  YOLO26_SEG_M_PARITY,
+  YOLO26_SEG_N_PARITY,
+  YOLO26_SEG_S_PARITY,
+} from '../zoo/yolo26/parity.manifest.ts';
 import { covers, modelEntries, type ParityManifest } from './manifest.ts';
 
 const MANIFESTS: readonly ParityManifest[] = [
@@ -46,32 +57,22 @@ const MANIFESTS: readonly ParityManifest[] = [
   WHISPER_BASE_INT8_PARITY,
   WHISPER_SMALL_PARITY,
   WHISPER_SMALL_INT8_PARITY,
-];
-
-/** Families in `models` without a manifest, by the start of their entries'
- *  paths. A family leaves the list with its manifest. A new model is never
- *  added here: it lands with a manifest. */
-const PENDING = [
-  'objectDetection.YOLO26',
-  'instanceSegmentation.YOLO26_SEG',
-  'keypointDetection.YOLO26_POSE',
+  YOLO26_N_PARITY,
+  YOLO26_S_PARITY,
+  YOLO26_M_PARITY,
+  YOLO26_SEG_N_PARITY,
+  YOLO26_SEG_S_PARITY,
+  YOLO26_SEG_M_PARITY,
+  YOLO26_POSE_N_PARITY,
+  YOLO26_POSE_S_PARITY,
+  YOLO26_POSE_M_PARITY,
 ];
 
 const variants = MANIFESTS.flatMap((manifest) => manifest.variants);
-const pending = (name: string) => PENDING.some((family) => name.startsWith(`${family}.`));
 
 describe('parity coverage', () => {
-  it.each(modelEntries())('%s has a parity variant', (name, entry) => {
-    const covered = variants.some((variant) => covers(variant.config, entry));
-    // A pending family with a manifest has to leave PENDING.
-    expect(covered).toBe(!pending(name));
-  });
-
-  it('lists only pending families that are in models', () => {
-    const names = modelEntries().map(([name]) => name);
-    for (const family of PENDING) {
-      expect(names.some((name) => name.startsWith(`${family}.`))).toBe(true);
-    }
+  it.each(modelEntries())('%s has a parity variant', (_name, entry) => {
+    expect(variants.some((variant) => covers(variant.config, entry))).toBe(true);
   });
 
   it.each(MANIFESTS)(
