@@ -69,6 +69,35 @@ const externalSource = {
   },
 };
 
+/** `side` image pixels scaled by `num / den`, in whole pixels and at least
+ *  one. A half goes to the even neighbour. */
+const letterboxSide = (side: number, num: number, den: number): number => {
+  'use gpu';
+  const total = side * num;
+  let fitted = std.intdiv(total, den);
+  const rest = 2 * (total % den);
+  if (rest > den || (rest === den && fitted % 2 === 1)) {
+    fitted += 1;
+  }
+  return std.max(fitted, 1);
+};
+
+/** The letterbox of an `img` image in an `out` input, as resizeTransform in
+ *  zoo/tasks/cv/ops/point.ts places it: input pixel = image pixel * scale +
+ *  offset, `.xy` the scale, `.zw` the offset. */
+export const letterboxFit = (img: d.v2u, out: d.v2u): d.v4f => {
+  'use gpu';
+  const byWidth = out.x * img.y <= out.y * img.x;
+  const num = std.select(out.y, out.x, byWidth);
+  const den = std.select(img.y, img.x, byWidth);
+  const size = d.vec2u(letterboxSide(img.x, num, den), letterboxSide(img.y, num, den));
+  return d.vec4f(
+    d.vec2f(size) / d.vec2f(img),
+    d.f32(std.intdiv(out.x - size.x, 2)),
+    d.f32(std.intdiv(out.y - size.y, 2)),
+  );
+};
+
 // The image size is only known on the GPU (an external texture has none on
 // the CPU), so the fit is computed here. Keep it in step with
 // resizeTransform in zoo/tasks/cv/ops/point.ts.
@@ -95,8 +124,9 @@ const makeImageToChwKernel = (source: typeof textureSource) =>
     let scale = out / img;
     let offset = d.vec2f();
     if (P.mode === 1) {
-      scale = d.vec2f(std.min(scale.x, scale.y));
-      offset = (out - img * scale) / 2;
+      const fit = letterboxFit(srcSize, d.vec2u(P.outW, P.outH));
+      scale = fit.xy;
+      offset = fit.zw;
     }
     if (P.mode === 2) {
       const side = std.min(img.x, img.y) * P.cropFraction;

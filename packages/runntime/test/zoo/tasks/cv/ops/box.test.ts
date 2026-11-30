@@ -5,7 +5,10 @@ import {
   type BoundingBox,
   type BoxFormat,
 } from '../../../../../src/zoo/tasks/cv/ops/box.ts';
-import type { ScalePointOptions } from '../../../../../src/zoo/tasks/cv/ops/point.ts';
+import {
+  resizeTransform,
+  type ScalePointOptions,
+} from '../../../../../src/zoo/tasks/cv/ops/point.ts';
 
 // A 640×480 photo fitted into a 320×320 model input
 const from = { width: 320, height: 320 };
@@ -101,6 +104,32 @@ describe('scaleBox', () => {
       cy: close(240),
       w: close(120),
       h: close(120),
+    });
+  });
+
+  it('maps a letterboxed box back onto the image box it came from', () => {
+    const opts = {
+      from: { width: 640, height: 640 },
+      to: { width: 640, height: 427 },
+      resizeMode: 'letterbox',
+    } as const;
+    const { scaleX, scaleY, offsetX, offsetY } = resizeTransform(opts);
+    const box = { format: 'xyxy', xmin: 12.5, ymin: 0, xmax: 640, ymax: 427 } as const;
+    const inInput = {
+      format: 'xyxy',
+      xmin: box.xmin * scaleX + offsetX,
+      ymin: box.ymin * scaleY + offsetY,
+      xmax: box.xmax * scaleX + offsetX,
+      ymax: box.ymax * scaleY + offsetY,
+    } as const;
+    // The image starts 106 rows down and ends 107 rows above the bottom.
+    expect(inInput).toEqual({ format: 'xyxy', xmin: 12.5, ymin: 106, xmax: 640, ymax: 533 });
+    expect(scaleBox(inInput, opts)).toEqual({
+      format: 'xyxy',
+      xmin: close(box.xmin),
+      ymin: close(box.ymin),
+      xmax: close(box.xmax),
+      ymax: close(box.ymax),
     });
   });
 });

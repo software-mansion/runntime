@@ -10,6 +10,7 @@ import {
 const from = { width: 320, height: 320 };
 const landscape = { width: 640, height: 480 };
 const portrait = { width: 480, height: 640 };
+const square = { width: 640, height: 640 };
 
 const close = (want: number) => expect.closeTo(want, 6);
 
@@ -49,6 +50,29 @@ describe('resizeTransform', () => {
       want: { scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0 },
     },
     {
+      name: 'letterbox puts the odd row of padding at the bottom',
+      // 427 rows leave 213: 106 above, 107 below
+      opts: { from: square, to: { width: 640, height: 427 }, resizeMode: 'letterbox' },
+      want: { scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 106 },
+    },
+    {
+      name: 'letterbox rounds the image to whole input pixels',
+      // 667·0.64 = 426.88 rows become 427
+      opts: { from: square, to: { width: 1000, height: 667 }, resizeMode: 'letterbox' },
+      want: { scaleX: 0.64, scaleY: 427 / 667, offsetX: 0, offsetY: 106 },
+    },
+    {
+      name: 'letterbox rounds half a pixel to the even size',
+      // 853·0.5 = 426.5 rows become 426
+      opts: { from: square, to: { width: 1280, height: 853 }, resizeMode: 'letterbox' },
+      want: { scaleX: 0.5, scaleY: 426 / 853, offsetX: 0, offsetY: 107 },
+    },
+    {
+      name: 'letterbox keeps one pixel of a thin image',
+      opts: { from: square, to: { width: 3000, height: 1 }, resizeMode: 'letterbox' },
+      want: { scaleX: 640 / 3000, scaleY: 1, offsetX: 0, offsetY: 319 },
+    },
+    {
       name: 'letterbox to the same size does nothing',
       opts: { from: landscape, to: landscape, resizeMode: 'letterbox' },
       want: { scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0 },
@@ -81,6 +105,23 @@ describe('scalePoint', () => {
   ] as const)('$resizeMode maps input $point to image $want', ({ resizeMode, point, want }) => {
     const got = scalePoint(point, { from, to: landscape, resizeMode });
     expect(got).toEqual({ x: close(want.x), y: close(want.y) });
+  });
+
+  it('maps a letterboxed image point back to where it came from', () => {
+    const opts = {
+      from: square,
+      to: { width: 1000, height: 667 },
+      resizeMode: 'letterbox',
+    } as const;
+    const { scaleX, scaleY, offsetX, offsetY } = resizeTransform(opts);
+    for (const point of [
+      { x: 0, y: 0 },
+      { x: 333.25, y: 123.5 },
+      { x: 1000, y: 667 },
+    ]) {
+      const input = { x: point.x * scaleX + offsetX, y: point.y * scaleY + offsetY };
+      expect(scalePoint(input, opts)).toEqual({ x: close(point.x), y: close(point.y) });
+    }
   });
 
   it('maps the corners of a partial crop to the middle of the image', () => {
