@@ -67,6 +67,10 @@ export default defineConfig({
   integrations: [
     starlight({
       title: 'ruNNtime',
+      logo: {
+        dark: './src/assets/nn-mark-dark.svg',
+        light: './src/assets/nn-mark-light.svg',
+      },
       components: {
         ThemeSelect: './src/components/ThemeSelect.astro',
         SiteTitle: './src/components/SiteTitle.astro',
