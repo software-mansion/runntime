@@ -783,6 +783,31 @@ const BEHIND_COVER = 0.9;
 /** The largest the hero stack draws, as a zoom: on a very wide screen it
  *  stays a comfortable size rather than filling the whole free area. */
 const MAX_HERO_ZOOM = 1.15;
+/** The hero camera on a phone-sized portrait screen: higher and more in
+ *  front, so the stack recedes up the screen instead of across it and can
+ *  grow into the height a phone has to spare. */
+const PHONE_HERO_EYE = [3.2, 2.4, -3.0] as const;
+
+/** How much of the hero's idle drift and lean a phone keeps. A phone has no
+ *  pointer, and less sway leaves less room to keep clear, so the stack draws larger. */
+const PHONE_HERO_SWAY = 0.35;
+
+/** Whether a `width`×`height` CSS px screen is a phone-sized portrait one. */
+function isPhonePortrait(width: number, height: number): boolean {
+  return height > width * PORTRAIT_RATIO && width < LARGE_PORTRAIT_WIDTH;
+}
+
+/** The camera of shot `shot` on a `width`×`height` CSS px screen. */
+function shotEye(shot: Shot, width: number, height: number) {
+  return shot.frame === 'hero' && isPhonePortrait(width, height) ? PHONE_HERO_EYE : shot.eye;
+}
+
+/** How much drift and lean shot `shot` keeps on a `width`×`height` CSS px screen. */
+function shotSway(shot: Shot, width: number, height: number) {
+  return shot.frame === 'hero' && isPhonePortrait(width, height)
+    ? shot.sway * PHONE_HERO_SWAY
+    : shot.sway;
+}
 /** Room kept clear around the stack, in CSS pixels. */
 const STACK_MARGIN = 24;
 
@@ -964,17 +989,18 @@ export function projectPoint(
 }
 
 /** The hero stack's extent on screen at zoom 1 and no shift, in halves of the
- *  short side: every map corner from every corner of the camera's drift. */
-export function heroStackExtent() {
+ *  short side: every map corner from every corner of the camera's drift,
+ *  `sway` of it kept. */
+export function heroStackExtent(heroEye: readonly [number, number, number], sway: number) {
   const [shot] = SHOTS;
   const extent = { left: Infinity, right: -Infinity, top: -Infinity, bottom: Infinity };
   for (const dx of [-1, 1]) {
     for (const dy of [-1, 1]) {
       for (const dz of [-1, 1]) {
         const eye = [
-          shot!.eye[0] + dx * (DRIFT_SWING[0] + FOCUS_LEAN[0] * POINTER_REACH),
-          shot!.eye[1] + dy * (DRIFT_SWING[1] + FOCUS_LEAN[1] * POINTER_REACH),
-          shot!.eye[2] + dz * DRIFT_SWING[2],
+          heroEye[0] + dx * (DRIFT_SWING[0] + FOCUS_LEAN[0] * POINTER_REACH) * sway,
+          heroEye[1] + dy * (DRIFT_SWING[1] + FOCUS_LEAN[1] * POINTER_REACH) * sway,
+          heroEye[2] + dz * DRIFT_SWING[2] * sway,
         ];
         HALF_SIZES.forEach(([halfX, halfY], layer) => {
           for (const corner of [
@@ -1003,7 +1029,8 @@ export function heroStackExtent() {
  *  stack behind the centered copy, which has its own backing there. */
 function heroFrame(width: number, height: number, layout: StoryLayout) {
   const unit = Math.min(width, height) / 2;
-  const extent = heroStackExtent();
+  const hero = SHOTS[0]!;
+  const extent = heroStackExtent(shotEye(hero, width, height), shotSway(hero, width, height));
   const spanX = extent.right - extent.left;
   const spanY = extent.top - extent.bottom;
   // A region in CSS px; returns the zoom and shift that center the stack in it.
@@ -1166,11 +1193,13 @@ export function startHero(
     shift.y = mix(frameA.shiftY, frameB.shiftY);
     values.zoom = mix(frameA.zoom * from.scale, frameB.zoom * to.scale);
 
-    const sway = mix(from.sway, to.sway);
+    const fromEye = shotEye(from, width, height);
+    const toEye = shotEye(to, width, height);
+    const sway = mix(shotSway(from, width, height), shotSway(to, width, height));
     for (let axis = 0; axis < 3; axis++) {
       const swing = DRIFT_SWING[axis]! * Math.sin((2 * Math.PI * time) / DRIFT_PERIODS[axis]!);
       const lean = axis < 2 ? FOCUS_LEAN[axis]! * focus[axis]! : 0;
-      eye[axis] = mix(from.eye[axis]!, to.eye[axis]!) + (swing + lean) * sway;
+      eye[axis] = mix(fromEye[axis]!, toEye[axis]!) + (swing + lean) * sway;
       lookAt[axis] = mix(from.lookAt[axis]!, to.lookAt[axis]!);
     }
 
