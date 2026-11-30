@@ -221,8 +221,11 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
               </dd>
               <dt>One submit per call</dt>
               <dd>The whole forward pass goes to the GPU at once.</dd>
-              <dt>Specialized shaders</dt>
-              <dd>TypeGPU generates a lean shader for every variant from one source.</dd>
+              <dt>No recompiles while it runs</dt>
+              <dd>
+                Shaders are built for the model when it loads. Input sizes are passed in at run time,
+                so a new input length never compiles a new shader.
+              </dd>
             </dl>
           </div>
           <div class="part-code">
