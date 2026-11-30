@@ -367,7 +367,8 @@ mobile-starlight-toc .toggle,
 }
 
 .site-title img {
-  height: calc(var(--sl-nav-height) - 2 * var(--sl-nav-pad-y));
+  /* The wordmark at text size, not the full bar height. */
+  height: 1.5rem;
   width: auto;
   max-width: 100%;
   object-fit: contain;
