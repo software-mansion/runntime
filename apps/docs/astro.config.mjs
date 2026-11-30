@@ -61,13 +61,17 @@ export default defineConfig({
   base,
   trailingSlash: 'always',
   redirects: {
-    '/': `${base}zoo/getting-started/`,
     '/zoo/': `${base}zoo/getting-started/`,
     '/zoo/text-embedding/': `${base}zoo/embedding/`,
   },
   integrations: [
     starlight({
       title: 'ruNNtime',
+      logo: {
+        dark: './src/assets/wordmark-dark.svg',
+        light: './src/assets/wordmark-light.svg',
+        replacesTitle: true,
+      },
       components: {
         ThemeSelect: './src/components/ThemeSelect.astro',
         SiteTitle: './src/components/SiteTitle.astro',

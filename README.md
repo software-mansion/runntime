@@ -1,7 +1,7 @@
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/software-mansion/runntime/main/apps/docs/src/assets/logo-dark.svg">
-    <img alt="ruNNtime" src="https://raw.githubusercontent.com/software-mansion/runntime/main/apps/docs/src/assets/logo-light.svg" width="360">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/software-mansion/runntime/main/apps/docs/src/assets/wordmark-dark.svg">
+    <img alt="ruNNtime" src="https://raw.githubusercontent.com/software-mansion/runntime/main/apps/docs/src/assets/wordmark-light.svg" width="360">
   </picture>
   <br />
   <br />
@@ -61,8 +61,9 @@ Why it's fast:
 - **Fused kernels** - bias, activations and residual adds ride along in the
   kernel before them, so fewer dispatches.
 - **One submit per call** - the whole forward pass goes to the GPU at once.
-- **Specialized shaders** - TypeGPU generates a lean shader for every
-  variant from one source.
+- **No recompiles while it runs** - shaders are built for the model when it
+  loads. Input sizes are passed in at run time, so a new input length never
+  compiles a new shader.
 
 ## Key Features
 
