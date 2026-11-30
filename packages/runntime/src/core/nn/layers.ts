@@ -469,7 +469,7 @@ function quantConvFits(cIn: number, taps: number, n: number): boolean {
  *  A depthwise conv, `groups` equal to both channel counts, loads torch's
  *  [channels, 1, kernelSize] weight and runs causal only: stride 1, no
  *  dilation, padLeft kernelSize − 1, `bias: false`, no activation, channels a
- *  multiple of 4. forward() throws INVALID_ARGUMENT for anything else.
+ *  multiple of 4. The constructor throws INVALID_ARGUMENT for anything else.
  *
  *  A quantized checkpoint weight is torch's [out, in / groups · kernel], one
  *  scale per group of values along each row. It loads as quantW words with its
@@ -492,7 +492,8 @@ export class Conv1d extends Module {
   readonly activation?: SlotAct;
   readonly groups: number;
   /** Throws INVALID_ARGUMENT for `groups` that are neither 1 nor both channel
-   *  counts. */
+   *  counts, and for a depthwise conv that is not the causal one the class
+   *  comment describes. */
   constructor(
     readonly inChannels: number,
     readonly outChannels: number,
@@ -521,6 +522,26 @@ export class Conv1d extends Module {
         'INVALID_ARGUMENT',
         `Conv1d: groups=${this.groups} is neither 1 nor depthwise (cIn=${inChannels}, cOut=${outChannels})`,
       );
+    }
+    if (this.groups !== 1) {
+      const causal =
+        this.stride === 1 &&
+        this.dilation === 1 &&
+        this.padding === undefined &&
+        this.padLeft === kernelSize - 1 &&
+        (this.padRight ?? 0) === 0;
+      if (!causal || opts.bias !== false || this.activation) {
+        throw new RunntimeError(
+          'INVALID_ARGUMENT',
+          `Conv1d: a depthwise conv runs causal only: stride 1, no dilation, padLeft kernelSize − 1 = ${kernelSize - 1}, no padRight or activation, and bias: false`,
+        );
+      }
+      if (inChannels % 4 !== 0) {
+        throw new RunntimeError(
+          'INVALID_ARGUMENT',
+          `Conv1d: a depthwise conv needs channels a multiple of 4, got ${inChannels}`,
+        );
+      }
     }
     const rows = kernelSize * (inChannels / this.groups);
     this.weight = new Parameter(matrix(rows, outChannels));

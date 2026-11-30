@@ -1365,6 +1365,41 @@ describe('Conv1d', () => {
     );
   });
 
+  // A causal depthwise conv over 8 channels and 3 taps, and what breaks it.
+  const causal = { groups: 8, padLeft: 2, bias: false };
+  it.each([
+    { name: 'a bias', opts: { ...causal, bias: true } },
+    { name: 'the default bias', opts: { groups: 8, padLeft: 2 } },
+    { name: 'a stride', opts: { ...causal, stride: 2 } },
+    { name: 'a dilation', opts: { ...causal, dilation: 2 } },
+    { name: 'no padding', opts: { groups: 8, bias: false } },
+    { name: 'a padLeft short of kernelSize − 1', opts: { ...causal, padLeft: 1 } },
+    { name: 'a padRight', opts: { ...causal, padRight: 1 } },
+    { name: "padding 'same'", opts: { groups: 8, bias: false, padding: 'same' as const } },
+    { name: 'a symmetric padding', opts: { groups: 8, bias: false, padding: 2 } },
+    { name: 'an activation', opts: { ...causal, activation: 'gelu' as const } },
+  ])('rejects a depthwise conv with $name with an INVALID_ARGUMENT', ({ opts }) => {
+    expect(() => new Conv1d(8, 8, 3, opts)).toThrow(
+      expect.objectContaining({
+        code: 'INVALID_ARGUMENT',
+        message:
+          'Conv1d: a depthwise conv runs causal only: stride 1, no dilation, padLeft kernelSize − 1 = 2, no padRight or activation, and bias: false',
+      }),
+    );
+  });
+
+  it.each([6, 9])(
+    'rejects a depthwise conv over %i channels, not a multiple of 4, with an INVALID_ARGUMENT',
+    (channels) => {
+      expect(() => depthwise(channels, 3)).toThrow(
+        expect.objectContaining({
+          code: 'INVALID_ARGUMENT',
+          message: `Conv1d: a depthwise conv needs channels a multiple of 4, got ${channels}`,
+        }),
+      );
+    },
+  );
+
   it('stores a depthwise weight tap-major as [kernelSize, channels]', () => {
     expect(shapes(depthwise(8, 3))).toEqual({ weight: meta([3, 8]) });
   });
