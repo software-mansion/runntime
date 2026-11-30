@@ -640,9 +640,6 @@ const STREAK_SPEED = 1.6;
 const CROSSING_RANGE = 0.32;
 /** Story units per second at which a crossing wipe shows at full strength. */
 const FLASH_SPEED = 0.5;
-/** Where the hero stack reaches from its center, in halves of the short side
- *  at zoom 1, measured from the hero shot: it hangs low and leans left. */
-const HERO_STACK = { left: 1.3, right: 0.65, up: 0.45, down: 0.95 };
 /** How far up the footer's wide shot sits, as a fraction of the screen height. */
 const FOOTER_RAISE = 0.28;
 /** How large the stack draws when framed in the top third of the screen. */
@@ -652,8 +649,12 @@ const TOP_FRAME_ZOOM = 0.6;
  *  step with the hero's portrait media query in index.astro. */
 const PORTRAIT_RATIO = 1.2;
 const LARGE_PORTRAIT_WIDTH = 900;
-/** How much of the screen's width the stack spans behind the copy. */
-const BEHIND_COVER = 1.15;
+/** How much of the screen's width the stack spans behind the copy: most of
+ *  it, with its ends still on screen. */
+const BEHIND_COVER = 0.9;
+/** The largest the hero stack draws, as a zoom: on a very wide screen it
+ *  stays a comfortable size rather than filling the whole free area. */
+const MAX_HERO_ZOOM = 1.15;
 /** Room kept clear around the stack, in CSS pixels. */
 const STACK_MARGIN = 24;
 
@@ -803,42 +804,107 @@ function storyAt(scroll: number, anchors: readonly number[]): number {
   return anchors.length - 1;
 }
 
-/** Shift and zoom that fit the hero stack into the larger free area: beside
- *  the hero copy, or above it. Works from the measured layout, so a big
- *  portrait monitor gets the same treatment as a phone. */
+/** Where a world point lands on screen, in halves of the short side, for a
+ *  camera at `eye` looking at `lookAt`, before zoom and shift. The same
+ *  pinhole the fragment shader traces, run backwards. */
+export function projectPoint(
+  point: readonly number[],
+  eye: readonly number[],
+  lookAt: readonly number[],
+): [number, number] {
+  const sub = (a: readonly number[], b: readonly number[]) => [
+    a[0]! - b[0]!,
+    a[1]! - b[1]!,
+    a[2]! - b[2]!,
+  ];
+  const dot = (a: number[], b: number[]) => a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
+  const cross = (a: number[], b: number[]) => [
+    a[1]! * b[2]! - a[2]! * b[1]!,
+    a[2]! * b[0]! - a[0]! * b[2]!,
+    a[0]! * b[1]! - a[1]! * b[0]!,
+  ];
+  const normalize = (a: number[]) => {
+    const length = Math.hypot(a[0]!, a[1]!, a[2]!);
+    return [a[0]! / length, a[1]! / length, a[2]! / length];
+  };
+  const forward = normalize(sub(lookAt, eye));
+  const right = normalize(cross([0, 1, 0], forward));
+  const up = cross(forward, right);
+  const toPoint = sub(point, eye);
+  const depth = dot(toPoint, forward);
+  return [(dot(toPoint, right) * FOCAL) / depth, (dot(toPoint, up) * FOCAL) / depth];
+}
+
+/** The hero stack's extent on screen at zoom 1 and no shift, in halves of the
+ *  short side: every map corner from every corner of the camera's drift. */
+export function heroStackExtent() {
+  const [shot] = SHOTS;
+  const extent = { left: Infinity, right: -Infinity, top: -Infinity, bottom: Infinity };
+  for (const dx of [-1, 1]) {
+    for (const dy of [-1, 1]) {
+      for (const dz of [-1, 1]) {
+        const eye = [
+          shot!.eye[0] + dx * (DRIFT_SWING[0] + FOCUS_LEAN[0] * POINTER_REACH),
+          shot!.eye[1] + dy * (DRIFT_SWING[1] + FOCUS_LEAN[1] * POINTER_REACH),
+          shot!.eye[2] + dz * DRIFT_SWING[2],
+        ];
+        HALF_SIZES.forEach(([halfX, halfY], layer) => {
+          for (const corner of [
+            [-1, -1],
+            [1, -1],
+            [1, 1],
+            [-1, 1],
+          ]) {
+            const point = [corner[0]! * halfX, corner[1]! * halfY, layer * LAYER_GAP];
+            const [x, y] = projectPoint(point, eye, shot!.lookAt);
+            extent.left = Math.min(extent.left, x);
+            extent.right = Math.max(extent.right, x);
+            extent.top = Math.max(extent.top, y);
+            extent.bottom = Math.min(extent.bottom, y);
+          }
+        });
+      }
+    }
+  }
+  return extent;
+}
+
+/** Shift and zoom that fit the hero stack into the free area beside the hero
+ *  copy, or above it when that leaves more room: never behind the copy and
+ *  never past the screen edge. A large portrait screen instead puts a bigger
+ *  stack behind the centered copy, which has its own backing there. */
 function heroFrame(width: number, height: number, layout: StoryLayout) {
   const unit = Math.min(width, height) / 2;
-  const copy = layout.heroCopy;
-  const top = layout.barBottom + STACK_MARGIN;
-  const fit = (left: number, right: number, regionTop: number, regionBottom: number) => {
-    const w = (right - left - 2 * STACK_MARGIN) / unit;
-    const h = (regionBottom - regionTop) / unit;
+  const extent = heroStackExtent();
+  const spanX = extent.right - extent.left;
+  const spanY = extent.top - extent.bottom;
+  // A region in CSS px; returns the zoom and shift that center the stack in it.
+  const fit = (left: number, right: number, top: number, bottom: number) => {
     const zoom = Math.min(
-      1,
-      w / (HERO_STACK.left + HERO_STACK.right),
-      h / (HERO_STACK.up + HERO_STACK.down),
+      MAX_HERO_ZOOM,
+      (right - left - 2 * STACK_MARGIN) / unit / spanX,
+      (bottom - top - 2 * STACK_MARGIN) / unit / spanY,
     );
-    // The stack's center lands where its extents fit the region exactly.
-    const centerX = left + STACK_MARGIN + HERO_STACK.left * zoom * unit;
-    const centerY = regionTop + HERO_STACK.up * zoom * unit;
-    const usedW = (HERO_STACK.left + HERO_STACK.right) * zoom * unit;
-    const usedH = (HERO_STACK.up + HERO_STACK.down) * zoom * unit;
-    const x = centerX + (right - left - 2 * STACK_MARGIN - usedW) / 2;
-    const y = centerY + (regionBottom - regionTop - usedH) / 2;
-    return { zoom, shiftX: (x - width / 2) / unit, shiftY: (height / 2 - y) / unit };
+    // Screen units of the region's center, then shift so the stack's center lands there.
+    const centerX = ((left + right) / 2 - width / 2) / unit;
+    const centerY = (height / 2 - (top + bottom) / 2) / unit;
+    const shiftX = centerX - ((extent.left + extent.right) / 2) * zoom;
+    const shiftY = centerY - ((extent.top + extent.bottom) / 2) * zoom;
+    return { zoom, shiftX, shiftY };
   };
+  const top = layout.barBottom;
+  const copy = layout.heroCopy;
   if (!copy) return fit(0, width, top, height);
-  // A large portrait screen has the copy centered with room above and below:
-  // the stack fills the screen behind it, larger, and the copy's own backing
-  // keeps the text readable.
   if (height > width * PORTRAIT_RATIO && width >= LARGE_PORTRAIT_WIDTH) {
-    const zoom = (width * BEHIND_COVER) / unit / (HERO_STACK.left + HERO_STACK.right);
-    const x = width / 2 + ((HERO_STACK.left - HERO_STACK.right) / 2) * zoom * unit;
-    const y = height / 2 - ((HERO_STACK.down - HERO_STACK.up) / 2) * zoom * unit;
-    return { zoom, shiftX: (x - width / 2) / unit, shiftY: (height / 2 - y) / unit };
+    const zoom = (width * BEHIND_COVER) / unit / spanX;
+    return {
+      zoom,
+      shiftX: -((extent.left + extent.right) / 2) * zoom,
+      shiftY: -((extent.top + extent.bottom) / 2) * zoom,
+    };
   }
-  const beside = fit(copy.right, width, top, height - STACK_MARGIN);
-  const above = fit(0, width, top, copy.top - STACK_MARGIN);
+  const beside = fit(copy.right, width, top, height);
+  const above = fit(0, width, top, copy.top);
   return beside.zoom >= above.zoom ? beside : above;
 }
 

@@ -519,6 +519,10 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
   *::after {
     box-sizing: border-box;
   }
+  :root {
+    /* The page's side margin: the hero copy and the navbar both sit on it. */
+    --page-gutter: clamp(1rem, 4vw, 3rem);
+  }
   html {
     /* Anchors land below the fixed navbar. */
     scroll-padding-top: 5.5rem;
@@ -584,16 +588,15 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
    * marble shader; until it runs, or without WebGPU, offset ellipses of gray
    * stand in. Each link sits on a soft dark backing, so it reads on silver.
    */
+  /* The same side margin as the hero copy, so the nn mark lines up with it. */
   .bar {
     position: fixed;
-    inset: 0.75rem 0.75rem auto;
+    inset: 0.75rem var(--page-gutter) auto;
     z-index: 10;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 1rem;
-    max-width: 90rem;
-    margin: 0 auto;
     pointer-events: none;
   }
   .bar > * {
@@ -604,7 +607,6 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
     align-items: center;
     min-width: 44px;
     min-height: 44px;
-    padding: 0 0.5rem;
   }
   .bar-pill {
     position: relative;
@@ -684,7 +686,7 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
     display: grid;
     align-content: center;
     min-height: max(40rem, 100svh);
-    padding: 6rem clamp(1rem, 4vw, 3rem) 5rem;
+    padding: 6rem var(--page-gutter) 5rem;
     isolation: isolate;
   }
   /* Until the network runs, or without WebGPU, a faint CSS poster stands in. */
@@ -1254,11 +1256,7 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
       font-size: 0.8125rem;
     }
     .bar {
-      inset-inline: 0.5rem;
       gap: 0.25rem;
-    }
-    .bar-mark {
-      padding: 0 0.25rem;
     }
     .nn-nav {
       width: 2.2rem;
