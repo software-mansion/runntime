@@ -2,7 +2,6 @@
  *  attention with a distance bias, and the fused rotary embedding. */
 
 import type { KeyBias } from '../../kernels/attention/attn.ts';
-import { RunntimeError } from '../../error.ts';
 import { ATTN_LOCAL_MAX_WINDOW } from '../../kernels/attention/attnLocal.ts';
 import { ROPE_LAYOUTS, type RopeLayout } from '../../kernels/attention/rope.ts';
 import { pending, Value } from '../value.ts';
@@ -267,9 +266,8 @@ export function sdpaPacked(
  *  srcStart and width optionally read a slice of a wider slab — the q or k
  *  section of a fused qkv, say — and rope it in the same dispatch.
  *
- *  Throws an INVALID_ARGUMENT RunntimeError when layout is missing or not
- *  one of the two, or when ropesPerHead does not split a head into ropes of
- *  an even number of columns. */
+ *  Throws when layout is missing or not one of the two, or when ropesPerHead
+ *  does not split a head into ropes of an even number of columns. */
 export function rope(
   x: Value,
   cos: Value,
@@ -285,10 +283,7 @@ export function rope(
   const { headDim, ropesPerHead = 1 } = opts;
   const layout = ROPE_LAYOUTS.indexOf(opts.layout);
   if (layout < 0) {
-    throw new RunntimeError(
-      'INVALID_ARGUMENT',
-      `rope: layout must be 'half' or 'interleaved', got ${String(opts.layout)}`,
-    );
+    throw new Error(`rope: layout must be 'half' or 'interleaved', got ${String(opts.layout)}`);
   }
   const [t, xw, dtype] = want2d('rope', x, FLOAT_DTYPES);
   const srcStart = opts.srcStart ?? 0;
@@ -297,8 +292,7 @@ export function rope(
     throw new Error(`rope: headDim ${headDim} must be a positive even integer`);
   }
   if (!Number.isInteger(ropesPerHead) || ropesPerHead < 1 || headDim % (2 * ropesPerHead) !== 0) {
-    throw new RunntimeError(
-      'INVALID_ARGUMENT',
+    throw new Error(
       `rope: ropesPerHead ${ropesPerHead} must split headDim ${headDim} into ropes of an even number of columns`,
     );
   }
