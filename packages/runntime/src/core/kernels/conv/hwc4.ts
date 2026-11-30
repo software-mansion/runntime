@@ -213,11 +213,13 @@ export const makeConvGenericKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
 //
 // Based on webgpu-kernels/ai.onnx.Conv (conv-1x1-gemm-tiled-reg).
 
-const TILED_BN = 64; // output pixels per workgroup
+/** Output pixels per workgroup of the tiled kernel. */
+export const TILED_BN = 64;
 const TILED_WG_X = 16; // pixel lanes, 4 pixels each
-const TILED_BKG = 8; // K groups (vec4 of input lanes) per K tile
-/** Most channel blocks per workgroup (64 channels). */
-const TILED_MAX_BLOCKS = 16;
+/** K groups (vec4 of input lanes) per K tile of the tiled kernel. */
+export const TILED_BKG = 8;
+/** Most channel blocks per workgroup of the tiled kernel (64 channels). */
+export const TILED_MAX_BLOCKS = 16;
 /** Fewer workgroups than this leave the GPU idle. */
 const TILED_MIN_WORKGROUPS = 24;
 /** Outputs under TILED_WIDE_COUT channels need this many pixels for the tiled kernel. */
@@ -443,7 +445,9 @@ export const makeConv1x1Kernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
   });
 };
 
-const SMALL_1X1_PXT = 4;
+/** Pixels per thread of the 1×1 split-K kernel. */
+export const SMALL_1X1_PXT = 4;
+// In f32 it takes 16384 bytes, WebGPU's default limit on workgroup storage.
 const makeSmallPartial = (elem: Elem) =>
   tgpu.workgroupVar(d.arrayOf(elem.vec4, WG_1X1 * SMALL_1X1_PXT));
 const smallPartials = { f32: makeSmallPartial(F32_ELEM), f16: makeSmallPartial(F16_ELEM) };
