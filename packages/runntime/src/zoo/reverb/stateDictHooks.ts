@@ -4,10 +4,9 @@
  *  the checkpoint. `codebook_layer_offsets`, which the model never reads, is
  *  dropped.
  *
- *  q and k fuse into one projection, as do up and gate. q_norm is tiled over
- *  the q heads, k_norm over the kv heads. The audio heads split into
- *  codebooks 0–1 and 2–7, each codebook's rows centered and each half padded
- *  with zero rows to a multiple of 4. */
+ *  q_norm is tiled over the q heads, k_norm over the kv heads. The audio
+ *  heads split into codebooks 0–1 and 2–7, each codebook's rows centered and
+ *  each half padded with zero rows to a multiple of 4. */
 
 import { concatRows, derive, type LazyStateDict, type LazyTensor } from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
@@ -83,11 +82,6 @@ export function transformReverbStateDict(
 
   for (let i = 0; i < cfg.layers; i++) {
     const attn = `llm.layers.${i}.self_attn`;
-    const mlp = `llm.layers.${i}.mlp`;
-    put(
-      `${attn}.qk.weight`,
-      concatRows([take(`${attn}.q_proj.weight`), take(`${attn}.k_proj.weight`)]),
-    );
     const qn = take(`${attn}.q_norm.weight`);
     const kn = take(`${attn}.k_norm.weight`);
     const norms = concatRows([
@@ -96,9 +90,5 @@ export function transformReverbStateDict(
     ]);
     // concatRows reads a part listed several times once.
     put(`${attn}.qk_norm`, { ...norms, byteLength: qn.byteLength + kn.byteLength });
-    put(
-      `${mlp}.up_gate.weight`,
-      concatRows([take(`${mlp}.up_proj.weight`), take(`${mlp}.gate_proj.weight`)]),
-    );
   }
 }
