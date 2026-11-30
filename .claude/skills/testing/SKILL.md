@@ -106,6 +106,9 @@ description: How to write and run tests and benchmarks in this repo. Use wheneve
 - An f32 variant's cosine gate is nine times the reference noise,
   `COSINE_WITHIN_NOISE`; an f16 variant's is nine times the f16 noise,
   `COSINE_WITHIN_F16_NOISE`, at most the methodology's 1e-3.
+- A model that differs from its reference by design counts no gate in
+  noise: its manifest gives each gate an explicit threshold whose source
+  says why, and its reference saves an empty `noise`.
 - A ranking or top-1 difference counts as a miss only where the reference
   scores the items further apart than the variant's margin. Inside the
   margin it is a near-tie: the report counts it, no threshold gates it.
