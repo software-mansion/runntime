@@ -210,10 +210,7 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
         <section class="part" aria-labelledby="performance-title">
           <div class="part-text">
             <h2 id="performance-title">Performance</h2>
-            <p class="part-lead">
-              Against ONNX Runtime Web and LiteRT.js on the same GPU, tensor in to tensor out
-              (<span class="nowrap">all-MiniLM-L6-v2</span>, Apple M4 Pro, Chrome).
-            </p>
+            <p class="part-lead">What makes it fast</p>
             <dl class="facts">
               <dt>Built for WebGPU only</dt>
               <dd>No generic backend layer, kernels tuned for what models actually run.</dd>
@@ -230,6 +227,9 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
           </div>
           <div class="part-code">
             <figure class="perf">
+              <p class="perf-note">
+                Tensor in to tensor out, <span class="nowrap">all-MiniLM-L6-v2</span>
+              </p>
               <table class="speedup">
                 <thead>
                   <tr>
@@ -1036,6 +1036,11 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
     color: var(--text-faint);
     font-family: 'DM Mono', ui-monospace, monospace;
     font-size: 1.25rem;
+  }
+  .perf-note {
+    margin: 0 0 1rem;
+    color: var(--text-muted);
+    font-size: 0.875rem;
   }
   .perf-caption {
     margin: 1.25rem 0 0;
