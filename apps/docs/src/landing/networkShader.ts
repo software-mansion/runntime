@@ -643,8 +643,17 @@ const FLASH_SPEED = 0.5;
 /** Where the hero stack reaches from its center, in halves of the short side
  *  at zoom 1, measured from the hero shot: it hangs low and leans left. */
 const HERO_STACK = { left: 1.3, right: 0.65, up: 0.45, down: 0.95 };
+/** How far up the footer's wide shot sits, as a fraction of the screen height. */
+const FOOTER_RAISE = 0.28;
 /** How large the stack draws when framed in the top third of the screen. */
 const TOP_FRAME_ZOOM = 0.6;
+/** A screen this much taller than wide, and at least this wide in CSS px, is
+ *  a large portrait screen: the hero stack goes behind the copy. Keep these in
+ *  step with the hero's portrait media query in index.astro. */
+const PORTRAIT_RATIO = 1.2;
+const LARGE_PORTRAIT_WIDTH = 900;
+/** How much of the screen's width the stack spans behind the copy. */
+const BEHIND_COVER = 1.15;
 /** Room kept clear around the stack, in CSS pixels. */
 const STACK_MARGIN = 24;
 
@@ -658,9 +667,11 @@ interface Shot {
   at: number;
   eye: readonly [number, number, number];
   lookAt: readonly [number, number, number];
-  /** Where the stack is framed: beside the hero copy, in the top third of
-   *  the screen, which a section leaves open as it scrolls in, or centered. */
-  frame: 'hero' | 'top' | 'center';
+  /** Where the stack is framed: beside the hero copy, in the top-left area
+   *  that a section leaves open as it scrolls in, or centered. */
+  frame: 'hero' | 'topLeft' | 'center' | 'footer';
+  /** Scales the framed stack: above 1 draws it larger. */
+  scale: number;
   /** Speed of the forward pass, as a multiple of the hero's. */
   pulse: number;
   /** How far the output vector has opened into the constellation, 0 to 1. */
@@ -680,6 +691,7 @@ const SHOTS: readonly Shot[] = [
     eye: [4.4, 1.7, -2.4],
     lookAt: [0, -0.1, 2.9],
     frame: 'hero',
+    scale: 1,
     pulse: 1,
     spread: 0,
     dim: 0,
@@ -694,6 +706,7 @@ const SHOTS: readonly Shot[] = [
     eye: [-1.9, 0.5, -2.6],
     lookAt: [-0.7, 0, 6],
     frame: 'center',
+    scale: 1,
     pulse: 2.8,
     spread: 0,
     dim: 0,
@@ -706,6 +719,7 @@ const SHOTS: readonly Shot[] = [
     eye: [0.12, 0.08, -1.7],
     lookAt: [0, 0, 7],
     frame: 'center',
+    scale: 1,
     pulse: 1.8,
     spread: 0,
     dim: 0.3,
@@ -717,6 +731,7 @@ const SHOTS: readonly Shot[] = [
     eye: [0.06, 0.05, 5.15],
     lookAt: [0, 0, 8],
     frame: 'center',
+    scale: 1,
     pulse: 1.4,
     spread: 0.15,
     dim: 0.25,
@@ -728,7 +743,8 @@ const SHOTS: readonly Shot[] = [
     at: 3,
     eye: [0.5, 0.35, 5.1],
     lookAt: [0, 0, 6.6],
-    frame: 'top',
+    frame: 'topLeft',
+    scale: 1,
     pulse: 1.2,
     spread: 0.75,
     dim: 0.2,
@@ -739,19 +755,22 @@ const SHOTS: readonly Shot[] = [
     at: 4,
     eye: [0.9, 0.5, 4.7],
     lookAt: [0, 0, 6.2],
-    frame: 'top',
+    frame: 'topLeft',
+    scale: 1,
     pulse: 1,
     spread: 1,
     dim: 0.2,
     sway: 0.2,
     opacity: 0.8,
   },
-  // Footer: pulled back to a wide, calm view of the whole network.
+  // Footer: pulled back to a wide, calm view of the whole network, set high
+  // in the screen, clear of the footer's heading.
   {
     at: 5,
     eye: [5.8, 3.4, -5.8],
     lookAt: [0, 0.2, 3],
-    frame: 'center',
+    frame: 'footer',
+    scale: 1.35,
     pulse: 0.6,
     spread: 0.7,
     dim: 0.5,
@@ -809,6 +828,15 @@ function heroFrame(width: number, height: number, layout: StoryLayout) {
     return { zoom, shiftX: (x - width / 2) / unit, shiftY: (height / 2 - y) / unit };
   };
   if (!copy) return fit(0, width, top, height);
+  // A large portrait screen has the copy centered with room above and below:
+  // the stack fills the screen behind it, larger, and the copy's own backing
+  // keeps the text readable.
+  if (height > width * PORTRAIT_RATIO && width >= LARGE_PORTRAIT_WIDTH) {
+    const zoom = (width * BEHIND_COVER) / unit / (HERO_STACK.left + HERO_STACK.right);
+    const x = width / 2 + ((HERO_STACK.left - HERO_STACK.right) / 2) * zoom * unit;
+    const y = height / 2 - ((HERO_STACK.down - HERO_STACK.up) / 2) * zoom * unit;
+    return { zoom, shiftX: (x - width / 2) / unit, shiftY: (height / 2 - y) / unit };
+  }
   const beside = fit(copy.right, width, top, height - STACK_MARGIN);
   const above = fit(0, width, top, copy.top - STACK_MARGIN);
   return beside.zoom >= above.zoom ? beside : above;
@@ -865,9 +893,14 @@ export function startHero(
   const frameFor = (kind: Shot['frame'], width: number, height: number) => {
     if (kind === 'hero') return heroFrame(width, height, storyLayout);
     if (kind === 'center') return { zoom: 1, shiftX: 0, shiftY: 0 };
-    // The middle of the screen's top third, in halves of the short side.
+    if (kind === 'footer') {
+      const unit = Math.min(width, height) / 2;
+      return { zoom: 1, shiftX: 0, shiftY: (height * FOOTER_RAISE) / unit };
+    }
+    // The middle of the top-left area: left of the code cards and charts that
+    // fill each section's right column, above its text.
     const unit = Math.min(width, height) / 2;
-    return { zoom: TOP_FRAME_ZOOM, shiftX: 0, shiftY: height / 3 / unit };
+    return { zoom: TOP_FRAME_ZOOM, shiftX: -width / 4 / unit, shiftY: height / 3 / unit };
   };
 
   const draw = (time: number, dt: number) => {
@@ -909,7 +942,7 @@ export function startHero(
     const frameB = frameFor(to.frame, width, height);
     shift.x = mix(frameA.shiftX, frameB.shiftX);
     shift.y = mix(frameA.shiftY, frameB.shiftY);
-    values.zoom = mix(frameA.zoom, frameB.zoom);
+    values.zoom = mix(frameA.zoom * from.scale, frameB.zoom * to.scale);
 
     const sway = mix(from.sway, to.sway);
     for (let axis = 0; axis < 3; axis++) {

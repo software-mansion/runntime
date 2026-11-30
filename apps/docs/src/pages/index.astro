@@ -149,6 +149,7 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
   <body>
     <canvas class="stage" aria-hidden="true"></canvas>
 
+    <div class="bar-fade" aria-hidden="true"></div>
     <header class="bar">
       <a class="bar-mark" href={base} aria-label="ruNNtime home">
         <!-- The favicon's NN, filled with the marble: the hero spells out ruNNtime. -->
@@ -699,6 +700,51 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
   .hero-copy {
     max-width: 34rem;
   }
+
+  /*
+   * A soft black band behind the fixed navbar: content scrolling up fades out
+   * under it, so no text ever sits behind the NN mark or the link pill.
+   */
+  .bar-fade {
+    position: fixed;
+    inset: 0 0 auto;
+    z-index: 9;
+    /* Solid black through the navbar's height, then a soft fade below it. */
+    height: 7rem;
+    background: linear-gradient(
+      180deg,
+      rgb(0 0 0) 0%,
+      rgb(0 0 0) 62%,
+      rgb(0 0 0 / 0.55) 82%,
+      transparent 100%
+    );
+    pointer-events: none;
+  }
+
+  /*
+   * A large portrait screen puts the stack behind the centered copy (see
+   * heroFrame in networkShader.ts): the copy gets its own soft backing, and
+   * the side shade gives way to it.
+   */
+  @media (min-width: 900px) and (max-aspect-ratio: 5 / 6) {
+    .hero-shade {
+      background: none;
+    }
+    .hero-copy {
+      position: relative;
+      z-index: 0;
+    }
+    .hero-copy::before {
+      content: '';
+      position: absolute;
+      inset: -3rem -3.5rem;
+      z-index: -1;
+      border-radius: 3rem;
+      background: rgb(0 0 0 / 0.82);
+      filter: blur(28px);
+      pointer-events: none;
+    }
+  }
   .hero h1 {
     margin: 0 0 2rem;
     color: var(--text-primary);
@@ -1040,8 +1086,9 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
   }
 
   /* ── Footer: the AI Labs pitch, then a row of links and social icons. ── */
+  /* Fades in from transparent, so the network behind it has no hard edge. */
   .site-foot {
-    background: rgb(0 0 0 / 0.82);
+    background: linear-gradient(180deg, rgb(0 0 0 / 0) 0, rgb(0 0 0 / 0.82) 14rem);
   }
   /* Both hairlines sit on boxes of this width, so they line up. */
   .foot {
@@ -1058,6 +1105,21 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
     margin: 0 auto clamp(4rem, 8vw, 6rem);
     padding-inline: clamp(1rem, 4vw, 3rem);
     text-align: center;
+  }
+  /* A soft backing under the AI Labs pitch, so the network behind stays quiet. */
+  .foot-labs {
+    position: relative;
+    z-index: 0;
+  }
+  .foot-labs::before {
+    content: '';
+    position: absolute;
+    inset: -2rem 0;
+    z-index: -1;
+    border-radius: 3rem;
+    background: rgb(0 0 0 / 0.85);
+    filter: blur(28px);
+    pointer-events: none;
   }
   .foot-labs h2 {
     font-family: 'Aeonik', system-ui, sans-serif;
