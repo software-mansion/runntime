@@ -9,7 +9,7 @@ describe('EagerAttnBlock', () => {
   it('scales the scores by 1/√headDim', () => {
     const block = standInWeights(new EagerAttnBlock());
     const t = 5;
-    const out = block.forward(input([t, 640]), input([t, HEAD]), input([t, HEAD]));
+    const out = block.forward(input([t, 640]), input([t, 640]), input([t, HEAD]), input([t, HEAD]));
     expect(attentionScales(out)).toEqual([1 / Math.sqrt(HEAD)]);
   });
 
@@ -18,7 +18,7 @@ describe('EagerAttnBlock', () => {
   it('ropes q and k in the interleaved layout', () => {
     const block = standInWeights(new EagerAttnBlock());
     const t = 5;
-    const out = block.forward(input([t, 640]), input([t, HEAD]), input([t, HEAD]));
+    const out = block.forward(input([t, 640]), input([t, 640]), input([t, HEAD]), input([t, HEAD]));
     expect(ropeLayouts(out)).toEqual(Array(2).fill({ layout: 'interleaved', ropesPerHead: 1 }));
   });
 });

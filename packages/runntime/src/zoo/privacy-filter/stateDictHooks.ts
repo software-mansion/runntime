@@ -1,23 +1,24 @@
-/** Maps the official openai/privacy-filter checkpoint (transformers layout)
- *  onto EagerModel's parameter names. Nothing is fetched here: every tensor
- *  stays lazy until loadStateDict reads it.
- *  - q|k|v projections stack into one qkv weight and bias;
+/** Derives what the official openai/privacy-filter checkpoint (transformers
+ *  layout) stores differently from EagerModel's parameters. Nothing is fetched
+ *  here: every tensor stays lazy until loadStateDict reads it. Every other
+ *  tensor binds under its own name, since the modules are named like the
+ *  checkpoint.
  *  - each expert tensor splits by column into glu and lin halves, with the
  *    expert axis folded into rows: [E, K, 2H] → two [E·K, H];
- *  - the rest renames. score.bias is all zero and the head has no bias, so
- *    it is dropped.
+ *  - score.bias is all zero and the head has no bias, so it is dropped.
  *  An F16 checkpoint gives f16 derived tensors.
- *  Files from tools/export_pf_safetensors.py use these names as is, with the
- *  RMSNorm scales as `scale`, and bypass this mapping. */
+ *  Files from tools/export_pf_safetensors.py carry other names, which
+ *  renameExportedTensors maps onto the checkpoint's. */
 
 import {
-  concatRows,
   reshapeWeight,
   splitCols,
+  splitRows,
   type LazyStateDict,
   type LazyTensor,
 } from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
+import { KV_WIDTH, Q_WIDTH } from './attnBlock.ts';
 
 function take(sd: LazyStateDict, name: string): LazyTensor {
   const t = sd.tensors.get(name);
@@ -60,47 +61,77 @@ function splitHalves(t: LazyTensor): [LazyTensor, LazyTensor] {
   return [foldRows(glu!), foldRows(lin!)];
 }
 
+/** Splits and folds the expert tensors of the official checkpoint in `sd`
+ *  and drops score.bias. Throws CHECKPOINT_MISMATCH for a layer without its
+ *  expert tensors, or with a quantized one. */
 export function transformHfPrivacyFilterStateDict(sd: LazyStateDict): void {
-  let n = 0;
-  while (sd.tensors.has(`model.layers.${n}.input_layernorm.weight`)) {
-    const src = `model.layers.${n}`;
-    const dst = `block.${n}`;
-    move(sd, `${src}.input_layernorm.weight`, `${dst}.attn.norm.weight`);
-    move(sd, `${src}.post_attention_layernorm.weight`, `${dst}.mlp.norm.weight`);
-    for (const suffix of ['weight', 'bias']) {
-      sd.tensors.set(
-        `${dst}.attn.qkv.${suffix}`,
-        concatRows(['q', 'k', 'v'].map((p) => take(sd, `${src}.self_attn.${p}_proj.${suffix}`))),
-      );
-      move(sd, `${src}.self_attn.o_proj.${suffix}`, `${dst}.attn.out.${suffix}`);
-      move(sd, `${src}.mlp.router.${suffix}`, `${dst}.mlp.gate.${suffix}`);
-    }
-    move(sd, `${src}.self_attn.sinks`, `${dst}.attn.sinks`);
-
-    const [gluWeight, linWeight] = splitHalves(takeExperts(sd, `${src}.mlp.experts.gate_up_proj`));
-    sd.tensors.set(`${dst}.mlp.gluWeight`, gluWeight);
-    sd.tensors.set(`${dst}.mlp.linWeight`, linWeight);
-    const [gluBias, linBias] = splitHalves(takeExperts(sd, `${src}.mlp.experts.gate_up_proj_bias`));
-    sd.tensors.set(`${dst}.mlp.gluBias`, gluBias);
-    sd.tensors.set(`${dst}.mlp.linBias`, linBias);
-    sd.tensors.set(
-      `${dst}.mlp.outWeight`,
-      foldRows(takeExperts(sd, `${src}.mlp.experts.down_proj`)),
-    );
-    move(sd, `${src}.mlp.experts.down_proj_bias`, `${dst}.mlp.outBias`);
-    n++;
+  for (let n = 0; sd.tensors.has(`model.layers.${n}.input_layernorm.weight`); n++) {
+    const experts = `model.layers.${n}.mlp.experts`;
+    const [gluWeight, linWeight] = splitHalves(takeExperts(sd, `${experts}.gate_up_proj`));
+    sd.tensors.set(`${experts}.gluWeight`, gluWeight);
+    sd.tensors.set(`${experts}.linWeight`, linWeight);
+    const [gluBias, linBias] = splitHalves(takeExperts(sd, `${experts}.gate_up_proj_bias`));
+    sd.tensors.set(`${experts}.gluBias`, gluBias);
+    sd.tensors.set(`${experts}.linBias`, linBias);
+    sd.tensors.set(`${experts}.down_proj`, foldRows(takeExperts(sd, `${experts}.down_proj`)));
   }
-  move(sd, 'model.embed_tokens.weight', 'embedding.weight');
-  move(sd, 'model.norm.weight', 'norm.weight');
-  move(sd, 'score.weight', 'unembedding.weight');
   sd.tensors.delete('score.bias');
-  sd.metadata['model'] = 'privacy-filter';
 }
 
-/** Renames the RMSNorm scales of an exported file, written as `scale`, to
- *  the core layer's `weight`. */
-export function renameExportedNormScales(sd: LazyStateDict): void {
+/** An exported file's tensor names inside `block.N.`, mapped to the
+ *  checkpoint's inside `model.layers.N.`. */
+const EXPORTED_LAYER_NAMES: Record<string, string> = {
+  'attn.norm.scale': 'input_layernorm.weight',
+  'attn.out.weight': 'self_attn.o_proj.weight',
+  'attn.out.bias': 'self_attn.o_proj.bias',
+  'attn.sinks': 'self_attn.sinks',
+  'mlp.norm.scale': 'post_attention_layernorm.weight',
+  'mlp.gate.weight': 'mlp.router.weight',
+  'mlp.gate.bias': 'mlp.router.bias',
+  'mlp.gluWeight': 'mlp.experts.gluWeight',
+  'mlp.gluBias': 'mlp.experts.gluBias',
+  'mlp.gluScales': 'mlp.experts.gluScales',
+  'mlp.linWeight': 'mlp.experts.linWeight',
+  'mlp.linBias': 'mlp.experts.linBias',
+  'mlp.linScales': 'mlp.experts.linScales',
+  'mlp.outWeight': 'mlp.experts.down_proj',
+  'mlp.outBias': 'mlp.experts.down_proj_bias',
+  'mlp.outScales': 'mlp.experts.down_proj_scales',
+};
+
+/** An exported file's tensor names outside the blocks, mapped to the
+ *  checkpoint's. */
+const EXPORTED_NAMES: Record<string, string> = {
+  'embedding.weight': 'model.embed_tokens.weight',
+  'norm.scale': 'model.norm.weight',
+  'unembedding.weight': 'score.weight',
+};
+
+/** Renames the tensors of a file from tools/export_pf_safetensors.py, the
+ *  hosted int8 file among them, to EagerModel's names, and splits each stacked
+ *  qkv weight and bias into the q, k and v rows the model stacks again. A
+ *  tensor with a name the export never wrote stays as it is.
+ *
+ *  Goes away once the hosted file is exported again under the checkpoint's
+ *  names. */
+export function renameExportedTensors(sd: LazyStateDict): void {
   for (const name of [...sd.tensors.keys()]) {
-    if (name.endsWith('.scale')) move(sd, name, `${name.slice(0, -'scale'.length)}weight`);
+    const [, n, inLayer] = /^block\.(\d+)\.(.+)$/.exec(name) ?? [];
+    if (n === undefined || inLayer === undefined) {
+      const to = EXPORTED_NAMES[name];
+      if (to) move(sd, name, to);
+      continue;
+    }
+    const layer = `model.layers.${n}`;
+    const [, suffix] = /^attn\.qkv\.(weight|bias)$/.exec(inLayer) ?? [];
+    if (suffix) {
+      const parts = splitRows(take(sd, name), [Q_WIDTH, KV_WIDTH, KV_WIDTH]);
+      for (const [i, p] of ['q', 'k', 'v'].entries()) {
+        sd.tensors.set(`${layer}.self_attn.${p}_proj.${suffix}`, parts[i]!);
+      }
+      continue;
+    }
+    const to = EXPORTED_LAYER_NAMES[inLayer];
+    if (to) move(sd, name, `${layer}.${to}`);
   }
 }
