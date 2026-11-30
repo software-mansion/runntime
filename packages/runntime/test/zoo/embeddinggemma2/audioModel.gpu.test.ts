@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { toArray } from '../../../src/core/gpu/eval.ts';
 import { toHwc, toHwc4 } from '../../../src/core/graph/ops.ts';
 import { tensor3d } from '../../../src/core/graph/value.ts';
@@ -7,7 +7,9 @@ import {
   fromSafetensors,
   memoryStateDict,
 } from '../../../src/core/weights/safetensors.ts';
+import { encodeAudio, logMel } from '../../../src/zoo/embeddinggemma2/audioEncoder.ts';
 import { EmbeddingGemma2AudioModel } from '../../../src/zoo/embeddinggemma2/audioModel.ts';
+import { EMBEDDINGGEMMA2_TEXT } from '../../../src/zoo/embeddinggemma2/config.ts';
 import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../gpu.ts';
 import { checkpoint } from '../../core/weights/checkpoint.ts';
 import { AUDIO, audioFile } from './towerCheckpoints.ts';
@@ -123,15 +125,13 @@ describe('EmbeddingGemma2AudioModel on the GPU', () => {
   const frames = 7;
   const mel = randomF32(frames * mels, 20);
 
-  /** [token, frequency, channel] rows of the two subsample layers on `mel`,
-   *  in f64. */
-  function subsampleRef(weights: {
-    conv0: Float32Array;
-    norm0: Float32Array;
-    conv1: Float32Array;
-    norm1: Float32Array;
-  }) {
-    const first = convLayerRef(mel, weights.conv0, weights.norm0, [1, frames, mels], c0);
+  /** [token, frequency, channel] rows of the two subsample layers on the
+   *  [frames, mels] image `image`, in f64. */
+  function subsampleRef(
+    image: Float32Array,
+    weights: { conv0: Float32Array; norm0: Float32Array; conv1: Float32Array; norm1: Float32Array },
+  ) {
+    const first = convLayerRef(image, weights.conv0, weights.norm0, [1, frames, mels], c0);
     const second = convLayerRef(
       first.out,
       weights.conv1,
@@ -148,7 +148,7 @@ describe('EmbeddingGemma2AudioModel on the GPU', () => {
   }
 
   it('runs the two subsample convs as conv, LayerNorm over channels and ReLU', async () => {
-    const want = subsampleRef({ conv0, norm0, conv1, norm1 });
+    const want = subsampleRef(mel, { conv0, norm0, conv1, norm1 });
     const sub = model.audio_tower.subsample_conv_projection;
     const x = toHwc4(upload(root, mel, tensor3d(1, frames, mels)), 'f32');
     const y = toHwc(sub.layer1.forward(sub.layer0.forward(x)));
@@ -156,9 +156,18 @@ describe('EmbeddingGemma2AudioModel on the GPU', () => {
     expectClose(await toArray(y, ex), want, { atol: 1e-5, rtol: 1e-4 });
   });
 
-  // The F16 file: f16 conv and norm weights, a model that half() retyped.
-  it('runs the subsample of a halved model in f32, on the f16 weights of its file', async (ctx) => {
-    requireFeature(ctx, root, 'shader-f16');
+  /** The subsample weights as the F16 file holds them. */
+  const f16Weights = {
+    conv0: roundF16(conv0),
+    norm0: roundF16(norm0),
+    conv1: roundF16(conv1),
+    norm1: roundF16(norm1),
+  };
+
+  /** A model that half() retyped, loaded from the F16 file: f16 conv and norm
+   *  weights for the subsample, zeros for the rest. Needs shader-f16. The
+   *  caller disposes it. */
+  async function loadHalved(): Promise<EmbeddingGemma2AudioModel> {
     const halved = new EmbeddingGemma2AudioModel(AUDIO).half(root);
     const file = await fromSafetensors(bufferSource(audioFile()));
     const stored = await checkpoint('F16', {
@@ -169,21 +178,55 @@ describe('EmbeddingGemma2AudioModel on the GPU', () => {
     });
     for (const [name, tensor] of stored.tensors) file.tensors.set(name, tensor);
     await halved.loadStateDict(file, { root });
+    return halved;
+  }
+
+  it('runs the subsample of a halved model in f32, on the f16 weights of its file', async (ctx) => {
+    requireFeature(ctx, root, 'shader-f16');
+    const halved = await loadHalved();
     try {
       const sub = halved.audio_tower.subsample_conv_projection;
       // An f16 weight is an f32 value, so it loads as it is.
       expect([...(await toArray(sub.layer1.norm.weight.value, ex))]).toEqual([...roundF16(norm1)]);
-      const want = subsampleRef({
-        conv0: roundF16(conv0),
-        norm0: roundF16(norm0),
-        conv1: roundF16(conv1),
-        norm1: roundF16(norm1),
-      });
+      const want = subsampleRef(mel, f16Weights);
       const x = toHwc4(upload(root, mel, tensor3d(1, frames, mels)), 'f32');
       const y = toHwc(sub.layer1.forward(sub.layer0.forward(x)));
       expect(y.shape.dtype).toBe('f32');
       // The same tolerance as the f32 model: an f16 sum is past it.
       expectClose(await toArray(y, ex), want, { atol: 1e-5, rtol: 1e-4 });
+    } finally {
+      halved.dispose();
+    }
+  });
+
+  it('encodes a clip on a halved model: the subsample in f32, the layers in f16', async (ctx) => {
+    requireFeature(ctx, root, 'shader-f16');
+    const halved = await loadHalved();
+    try {
+      // The fewest samples that make `frames` frames: 161 for the first, 160
+      // for each one after.
+      const clip = randomF32(161 + (frames - 1) * 160, 21);
+      const forward = vi.spyOn(halved, 'forward');
+      const subsample = vi.spyOn(halved.audio_tower.subsample_conv_projection.layer1, 'forward');
+      const tokens = await encodeAudio(halved, clip, ex);
+      // 7 frames halve twice, rounding up, to 2 tokens.
+      expect(forward.mock.results[0]!.value.shape).toMatchObject({
+        dtype: 'f16',
+        dims: [2, EMBEDDINGGEMMA2_TEXT.hidden],
+      });
+      expect(tokens.length).toBe(2 * EMBEDDINGGEMMA2_TEXT.hidden);
+      expect([...tokens].every(Number.isFinite)).toBe(true);
+
+      // The same call again, reading the subsample's output of that forward
+      // in place of the tokens.
+      forward.mockImplementationOnce((image) => {
+        EmbeddingGemma2AudioModel.prototype.forward.call(halved, image);
+        return toHwc(subsample.mock.results[1]!.value);
+      });
+      const rows = await encodeAudio(halved, clip, ex);
+      const want = subsampleRef(logMel(clip, frames, mels), f16Weights);
+      // The f32 model's tolerance: frames uploaded as f16 are past it.
+      expectClose(rows, want, { atol: 1e-5, rtol: 1e-4 });
     } finally {
       halved.dispose();
     }
