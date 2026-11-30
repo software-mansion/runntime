@@ -17,8 +17,16 @@ const HALF_SIZES = [
   [0.58, 0.58],
   [0.14, 0.62],
 ] as const;
-/** Half size of the receptive-field window on maps 0 to 3, as a fraction of the map. */
-const WINDOW_HALF = [0.22, 0.17, 0.15, 0.12] as const;
+/** Half size of the receptive-field window on maps 0 to 3, as a fraction of
+ *  one channel: on maps 1 and 2 the window repeats in every channel. */
+const WINDOW_HALF = [0.22, 0.3, 0.4, 0.12] as const;
+/** Maps 1 and 2 are split into this many channels per side, side by side. */
+const EDGE_TILES = 2;
+const POOLED_TILES = 3;
+/** The pooled channel whose unit the drawn layer 2 lines feed: the middle one. */
+const POOLED_TARGET = 4;
+/** A channel's content spans 1 / CHANNEL_SCALE of its cell, so channels have a gap between them. */
+const CHANNEL_SCALE = 1.1;
 /** Faint filaments per gap that carry the background activity. */
 const FILAMENTS = 9;
 /** Pixel widths around a gap the slab test keeps, so no line or pulse halo is cut. */
@@ -140,9 +148,20 @@ const channelTile = tgpu.fn(
   'use gpu';
   const u = (q * 0.5 + 0.5) * tiles;
   const cell = std.floor(u);
-  const inner = (std.fract(u) * 2 - 1) * 1.1;
+  const inner = (std.fract(u) * 2 - 1) * CHANNEL_SCALE;
   const inside = std.step(std.max(std.abs(inner.x), std.abs(inner.y)), 1);
   return d.vec4f(inner, cell.x + cell.y * tiles, inside);
+});
+
+/** The inverse of `channelTile`: the map-relative point at `inner`, a position
+ *  inside channel `index` of a map split into `tiles`×`tiles` channels. */
+const tilePoint = tgpu.fn(
+  [d.vec2f, d.f32, d.f32],
+  d.vec2f,
+)((inner, index, tiles) => {
+  'use gpu';
+  const cell = d.vec2f(index % tiles, std.floor(index / tiles));
+  return ((cell + (inner / CHANNEL_SCALE) * 0.5 + 0.5) / tiles) * 2 - 1;
 });
 
 /** First conv: four oriented edge filters, one per channel. */
@@ -151,7 +170,7 @@ const edgeMap = tgpu.fn(
   d.f32,
 )((q, drift) => {
   'use gpu';
-  const tile = channelTile(q, 2);
+  const tile = channelTile(q, EDGE_TILES);
   const grid = (std.floor((tile.xy * 0.5 + 0.5) * 56) + 0.5) / 56;
   const gradient = imageGradient(grid * 2 - 1, drift, 0.025);
   const angle = tile.z * (Math.PI / 4);
@@ -165,7 +184,7 @@ const pooledMap = tgpu.fn(
   d.f32,
 )((q, drift) => {
   'use gpu';
-  const tile = channelTile(q, 3);
+  const tile = channelTile(q, POOLED_TILES);
   const cells = d.f32(13);
   const u = (tile.xy * 0.5 + 0.5) * cells;
   const center = ((std.floor(u) + 0.5) / cells) * 2 - 1;
@@ -235,23 +254,31 @@ const hitMap = tgpu.fn(
 
 /** The panel a map is printed on: dark fill, hairline border, the focus
  *  window, the marker where the window below converges, and the content,
- *  lit up inside the window and when the pass reaches the map. */
+ *  lit up inside the window and when the pass reaches the map. A map split
+ *  into `tiles`×`tiles` channels shows the window and marker in every channel,
+ *  at the same place inside each; `focus` and `windowHalf` are then inside one. */
 const shadeMap = tgpu.fn(
-  [d.vec2f, d.vec2f, d.f32, d.vec2f, d.f32, d.f32, d.f32, d.f32],
+  [d.vec2f, d.vec2f, d.f32, d.vec2f, d.f32, d.f32, d.f32, d.f32, d.f32],
   d.f32,
-)((localPosition, half, content, focus, windowHalf, markerStrength, pixel, flash) => {
+)((localPosition, half, content, focus, windowHalf, tiles, markerStrength, pixel, flash) => {
   'use gpu';
   const edge = std.min(half.x - std.abs(localPosition.x), half.y - std.abs(localPosition.y));
   const border = 1 - std.smoothstep(pixel * 0.5, pixel * 1.5, edge);
   const q = localPosition / half;
-  const w = std.abs(q - focus);
+  const tile = channelTile(q, tiles);
+  const isSplit = std.step(1.5, tiles);
+  const inChannel = std.mix(q, tile.xy, isSplit);
+  // Channel units per map unit, so the window and marker keep their sizes in map units.
+  const channelPerMap = std.mix(1, tiles * CHANNEL_SCALE, isSplit);
+  const shown = std.mix(1, tile.w, isSplit) * std.step(0.001, windowHalf);
+  const w = std.abs(inChannel - focus) / channelPerMap;
   const box = std.max(w.x, w.y);
-  const inWindow =
-    (1 - std.smoothstep(windowHalf - 0.01, windowHalf, box)) * std.step(0.001, windowHalf);
-  const outline =
-    (1 - std.smoothstep(0, (pixel * 1.4) / half.x, std.abs(box - windowHalf))) *
-    std.step(0.001, windowHalf);
-  const marker = 1 - std.smoothstep(0.025, 0.04, std.length(q - focus));
+  const reach = windowHalf / channelPerMap;
+  const inWindow = (1 - std.smoothstep(reach - 0.01, reach, box)) * shown;
+  const outline = (1 - std.smoothstep(0, (pixel * 1.4) / half.x, std.abs(box - reach))) * shown;
+  const marker =
+    (1 - std.smoothstep(0.025, 0.04, std.length(inChannel - focus) / channelPerMap)) *
+    std.mix(1, tile.w, isSplit);
   const lit = content * (0.6 + 0.6 * inWindow + 0.45 * flash);
   return 0.03 + lit + border * 0.3 + outline * 0.7 + marker * markerStrength;
 });
@@ -390,25 +417,38 @@ const mapPoint = tgpu.fn(
   return d.vec3f(q * half, layer * LAYER_GAP);
 });
 
-/** Light in the gap after the map `layer`: the receptive-field cone from the
- *  window on this map to one unit of the next, and the background filaments.
- *  `progress` is where the forward pass is along this gap, 0 to 1. */
-const gapGlow = tgpu.fn(
-  [d.vec3f, d.vec3f, d.f32, d.vec2f, d.vec2f, d.vec2f, d.vec2f, d.f32, d.f32, d.f32, d.f32],
+/** Light along the four edges of a receptive-field cone: from the corners of
+ *  a window `windowHalf` around `center` to `tip`, all in world space. */
+const coneGlow = tgpu.fn(
+  [d.vec3f, d.vec3f, d.vec3f, d.vec2f, d.vec3f, d.f32, d.f32, d.f32],
   d.f32,
-)((
-  rayOrigin,
-  rayDirection,
-  layer,
-  half,
-  nextHalf,
-  focus,
-  nextFocus,
-  windowHalf,
-  progress,
-  pixelAngle,
-  time,
-) => {
+)((rayOrigin, rayDirection, center, windowHalf, tip, pixelAngle, base, progress) => {
+  'use gpu';
+  const a = d.vec3f(windowHalf, 0);
+  const b = d.vec3f(windowHalf.x, -windowHalf.y, 0);
+  return (
+    segmentGlow(rayOrigin, rayDirection, center - a, tip, pixelAngle, base, progress) +
+    segmentGlow(rayOrigin, rayDirection, center + a, tip, pixelAngle, base, progress) +
+    segmentGlow(rayOrigin, rayDirection, center - b, tip, pixelAngle, base, progress) +
+    segmentGlow(rayOrigin, rayDirection, center + b, tip, pixelAngle, base, progress)
+  );
+});
+
+/** Light in the gap after the map `layer`: what one unit of the next map reads
+ *  from this one, and the background filaments. `progress` is where the forward
+ *  pass is along this gap, 0 to 1.
+ *
+ *  - Gap 0: the window on the image feeds the same pixel of all four edge
+ *    channels, so it opens into four cones.
+ *  - Gap 1: a pooled unit reads the window at the same place in all four edge
+ *    channels. One line per window goes to that unit in one pooled channel;
+ *    the other eight channels read the same windows.
+ *  - Gap 2: a deep unit reads the window in all nine pooled channels.
+ *  - Gap 3: the window on the deep map converges on the winning output. */
+const gapGlow = tgpu.fn(
+  [d.vec3f, d.vec3f, d.f32, d.vec2f, d.vec2f, d.vec2f, d.f32, d.f32, d.f32],
+  d.f32,
+)((rayOrigin, rayDirection, layer, half, nextHalf, focus, progress, pixelAngle, time) => {
   'use gpu';
   // Skip the gap when the ray misses it, by more than any line's halo.
   const gapCenter = d.vec3f(0, 0, (layer + 0.5) * LAYER_GAP);
@@ -416,43 +456,41 @@ const gapGlow = tgpu.fn(
   if (!hitsGap(rayOrigin, rayDirection, layer, half, GAP_MARGIN_PIXELS * pixelAngle * reach)) {
     return 0;
   }
-  const tip = mapPoint(nextFocus, nextHalf, layer + 1);
-  let glow = segmentGlow(
-    rayOrigin,
-    rayDirection,
-    mapPoint(focus + d.vec2f(-windowHalf, -windowHalf), half, layer),
-    tip,
-    pixelAngle,
-    0.5,
-    progress,
-  );
-  glow += segmentGlow(
-    rayOrigin,
-    rayDirection,
-    mapPoint(focus + d.vec2f(windowHalf, -windowHalf), half, layer),
-    tip,
-    pixelAngle,
-    0.5,
-    progress,
-  );
-  glow += segmentGlow(
-    rayOrigin,
-    rayDirection,
-    mapPoint(focus + d.vec2f(windowHalf, windowHalf), half, layer),
-    tip,
-    pixelAngle,
-    0.5,
-    progress,
-  );
-  glow += segmentGlow(
-    rayOrigin,
-    rayDirection,
-    mapPoint(focus + d.vec2f(-windowHalf, windowHalf), half, layer),
-    tip,
-    pixelAngle,
-    0.5,
-    progress,
-  );
+  let glow = d.f32(0);
+  if (layer < 0.5) {
+    const center = mapPoint(focus, half, 0);
+    const windowHalf = half * WINDOW_HALF[0];
+    for (const c of std.range(EDGE_TILES * EDGE_TILES)) {
+      const tip = mapPoint(tilePoint(focus, d.f32(c), EDGE_TILES), nextHalf, 1);
+      glow += coneGlow(
+        rayOrigin,
+        rayDirection,
+        center,
+        windowHalf,
+        tip,
+        pixelAngle,
+        0.35,
+        progress,
+      );
+    }
+  } else if (layer < 1.5) {
+    const tip = mapPoint(tilePoint(focus, POOLED_TARGET, POOLED_TILES), nextHalf, 2);
+    for (const c of std.range(EDGE_TILES * EDGE_TILES)) {
+      const source = mapPoint(tilePoint(focus, d.f32(c), EDGE_TILES), half, 1);
+      glow += segmentGlow(rayOrigin, rayDirection, source, tip, pixelAngle, 0.5, progress);
+    }
+  } else if (layer < 2.5) {
+    const tip = mapPoint(focus, nextHalf, 3);
+    for (const c of std.range(POOLED_TILES * POOLED_TILES)) {
+      const source = mapPoint(tilePoint(focus, d.f32(c), POOLED_TILES), half, 2);
+      glow += segmentGlow(rayOrigin, rayDirection, source, tip, pixelAngle, 0.4, progress);
+    }
+  } else {
+    const center = mapPoint(focus, half, 3);
+    const tip = mapPoint(d.vec2f(0, WINNER_Y), nextHalf, 4);
+    const windowHalf = half * WINDOW_HALF[3];
+    glow += coneGlow(rayOrigin, rayDirection, center, windowHalf, tip, pixelAngle, 0.5, progress);
+  }
   for (const i of std.range(FILAMENTS)) {
     const filament = filaments.$[d.u32(layer) * FILAMENTS + d.u32(i)]!;
     const travel = std.fract(time * 0.21 + filament.phase);
@@ -571,7 +609,7 @@ const heroFragment = tgpu.fragmentFn({
   if (hit4.z > 0) {
     const pulse = std.smoothstep(3.7, 4.1, wave);
     const content = outputMap(hit4.xy, pulse);
-    const shade = shadeMap(hit4.xy, half4, content, winner, 0, 0, hit4.w * pixelAngle, 0);
+    const shade = shadeMap(hit4.xy, half4, content, winner, 0, 1, 0, hit4.w * pixelAngle, 0);
     color = std.mix(color, shade, params.mapOpacity * (1 - params.spread));
   }
   if (params.spread > 0.001) {
@@ -590,8 +628,6 @@ const heroFragment = tgpu.fragmentFn({
     half3,
     half4,
     focus,
-    winner,
-    WINDOW_HALF[3],
     wave - 3,
     pixelAngle,
     params.pulseTime,
@@ -605,6 +641,7 @@ const heroFragment = tgpu.fragmentFn({
       content,
       focus,
       WINDOW_HALF[3],
+      1,
       0.5,
       hit3.w * pixelAngle,
       flashAt(wave, 3),
@@ -618,8 +655,6 @@ const heroFragment = tgpu.fragmentFn({
     half2,
     half3,
     focus,
-    focus,
-    WINDOW_HALF[2],
     wave - 2,
     pixelAngle,
     params.pulseTime,
@@ -633,6 +668,7 @@ const heroFragment = tgpu.fragmentFn({
       content,
       focus,
       WINDOW_HALF[2],
+      POOLED_TILES,
       0.5,
       hit2.w * pixelAngle,
       flashAt(wave, 2),
@@ -646,8 +682,6 @@ const heroFragment = tgpu.fragmentFn({
     half1,
     half2,
     focus,
-    focus,
-    WINDOW_HALF[1],
     wave - 1,
     pixelAngle,
     params.pulseTime,
@@ -661,6 +695,7 @@ const heroFragment = tgpu.fragmentFn({
       content,
       focus,
       WINDOW_HALF[1],
+      EDGE_TILES,
       0.5,
       hit1.w * pixelAngle,
       flashAt(wave, 1),
@@ -674,8 +709,6 @@ const heroFragment = tgpu.fragmentFn({
     half0,
     half1,
     focus,
-    focus,
-    WINDOW_HALF[0],
     wave,
     pixelAngle,
     params.pulseTime,
@@ -689,6 +722,7 @@ const heroFragment = tgpu.fragmentFn({
       content,
       focus,
       WINDOW_HALF[0],
+      1,
       0,
       hit0.w * pixelAngle,
       flashAt(wave, 0),
