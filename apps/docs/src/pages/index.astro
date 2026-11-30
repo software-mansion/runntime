@@ -116,10 +116,9 @@ const tasks = [
   ['Image classification', 'createImageClassifier', 'MobileNetV4 small', 'zoo/image-classification/'],
 ] as const;
 
-/** The README's "Performance" table, verbatim: how many times longer ONNX
- *  Runtime Web and LiteRT.js take than ruNNtime, all-MiniLM-L6-v2 on an Apple
- *  M4 Pro in Chrome. LiteRT has no number for batches of 32. No absolute
- *  timings for these runs are published, so the chart shows only these ratios. */
+/** The README's "Performance" table, verbatim: how many times faster
+ *  ruNNtime is than ONNX Runtime Web and LiteRT.js, all-MiniLM-L6-v2 on an
+ *  Apple M4 Pro in Chrome. LiteRT has no number for batches of 32. */
 const speedups = [
   ['1 sentence (32 tokens)', '2.25×', '2.3×'],
   ['128 tokens', '1.83×', '3.9×'],
@@ -127,26 +126,12 @@ const speedups = [
   ['Real text, one at a time', '2.05×', '4.1×'],
   ['Real text, in batches of 32', '2.36×', undefined],
 ] as const;
-
-/** The chart's engines, top to bottom in each group. ruNNtime is the baseline. */
-const perfEngines = [
-  { name: 'ONNX Runtime Web', key: 'onnx' },
-  { name: 'LiteRT.js', key: 'litert' },
-  { name: 'ruNNtime', key: 'ours' },
-] as const;
-/** One group of bars per input, ruNNtime at 1× and the others at their ratio. */
-const perfGroups = speedups.map(([input, onnx, litert]) => ({
-  input,
-  bars: [
-    { ...perfEngines[0], ratio: onnx },
-    { ...perfEngines[1], ratio: litert },
-    { ...perfEngines[2], ratio: '1×' },
-  ],
-}));
-/** The shared scale: the largest published ratio spans the full width. */
-const perfScaleMax = Math.max(
-  ...speedups.flatMap(([, onnx, litert]) => [onnx, litert ?? '0']).map((ratio) => parseFloat(ratio)),
+/** The speedup bars share one scale, from 1× at zero length to the largest
+ *  published speedup at full length. Layout only: no number is shown for it. */
+const speedupMax = Math.max(
+  ...speedups.flatMap(([, onnx, litert]) => [onnx, litert ?? '1']).map((ratio) => parseFloat(ratio)),
 );
+const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (speedupMax - 1)}%`;
 ---
 
 <!doctype html>
@@ -244,48 +229,42 @@ const perfScaleMax = Math.max(
           </div>
           <div class="part-code">
             <figure class="perf">
-              <ul class="perf-legend">
-                {
-                  perfEngines.map(({ name, key }) => (
-                    <li>
-                      <span class:list={['perf-swatch', `perf-${key}`]} />
-                      {name}
-                    </li>
-                  ))
-                }
-              </ul>
-              <div class="perf-chart">
-                {
-                  perfGroups.map(({ input, bars }) => (
-                    <div class="perf-group">
-                      <h3 class="perf-config">{input}</h3>
-                      <ul class="perf-bars">
-                        {bars.map(({ name, key, ratio }) => (
-                          <li
-                            class:list={['perf-row', `perf-${key}`]}
-                            title={
-                              ratio
-                                ? `${name}: ${ratio} the time of ruNNtime`
-                                : `${name}: no published number`
-                            }
-                          >
-                            <span class="sr-only">{name}:</span>
-                            {ratio && (
-                              <span
-                                class="perf-bar"
-                                style={`width: ${(100 * parseFloat(ratio)) / perfScaleMax}%`}
-                              />
+              <table class="speedup">
+                <thead>
+                  <tr>
+                    <th scope="col"><span class="sr-only">Input</span></th>
+                    <th scope="col">vs ONNX Runtime Web</th>
+                    <th scope="col">vs LiteRT.js</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {
+                    speedups.map(([input, onnx, litert]) => (
+                      <tr>
+                        <th scope="row">{input}</th>
+                        {[onnx, litert].map((ratio, i) => (
+                          <td data-engine={i === 0 ? 'vs ONNX Runtime Web' : 'vs LiteRT.js'}>
+                            {ratio ? (
+                              <>
+                                <span class="speedup-value">{ratio}</span>
+                                <span class="speedup-track" aria-hidden="true">
+                                  <span class="speedup-bar" style={`width: ${speedupBar(ratio)}`} />
+                                </span>
+                              </>
+                            ) : (
+                              <span class="speedup-missing" aria-label="No published number">
+                                -
+                              </span>
                             )}
-                            <span class="perf-value">{ratio ?? 'n/a'}</span>
-                          </li>
+                          </td>
                         ))}
-                      </ul>
-                    </div>
-                  ))
-                }
-              </div>
+                      </tr>
+                    ))
+                  }
+                </tbody>
+              </table>
               <figcaption class="perf-caption">
-                Time per call relative to ruNNtime, so shorter is faster.{' '}
+                Speedup, tensor in to tensor out. all-MiniLM-L6-v2, Apple M4 Pro, Chrome.{' '}
                 <a href={`${base}zoo/benchmarks/`}>More benchmarks and how they are measured</a>
               </figcaption>
             </figure>
@@ -432,6 +411,32 @@ const perfScaleMax = Math.max(
       const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
       let stops: (() => void)[] = [];
 
+      /** The scroll offsets where each story stop starts, and the text the
+       *  stack must keep clear of, read from the current layout. */
+      const measureStory = () => {
+        const maxScroll = document.documentElement.scrollHeight - innerHeight;
+        const startOf = (selector: string) => {
+          const top = document.querySelector(selector)!.getBoundingClientRect().top + scrollY;
+          // A stop is reached as its section comes up to a third of the screen.
+          return Math.min(Math.max(top - innerHeight / 3, 0), maxScroll);
+        };
+        const anchors = [
+          0,
+          startOf('[aria-labelledby="performance-title"]'),
+          startOf('[aria-labelledby="core-title"]'),
+          startOf('[aria-labelledby="zoo-title"]'),
+          startOf('[aria-labelledby="models-title"]'),
+          maxScroll,
+        ];
+        const heroCopy = document.querySelector('.hero-copy')!.getBoundingClientRect();
+        const pageRect = (rect: DOMRect) => new DOMRect(rect.x, rect.y + scrollY, rect.width, rect.height);
+        return {
+          anchors,
+          heroCopy: pageRect(heroCopy),
+          barBottom: document.querySelector('.bar')!.getBoundingClientRect().bottom,
+        };
+      };
+
       const stopAll = () => {
         for (const stop of stops) stop();
         stops = [];
@@ -443,7 +448,7 @@ const perfScaleMax = Math.max(
         const still = reducedMotion.matches;
         root.device.pushErrorScope('validation');
         try {
-          stops.push(startHero(root, stage, { still }));
+          stops.push(startHero(root, stage, { still, measure: measureStory }));
           // The pill drives the loop: it is fixed, so always on screen. The
           // letters take a lighter range, so no stroke sinks into the black.
           const marbleTargets = [
@@ -837,8 +842,27 @@ const perfScaleMax = Math.max(
   }
 
   /* ── Sections: a dark scrim fades in over the network as the page scrolls on. ── */
+  /*
+   * The sections leave the shader showing. Each text column carries its own
+   * soft dark backing, a blurred box a little larger than the text, and the
+   * chart, code and model grid have solid backings of their own.
+   */
   .panels {
-    background: linear-gradient(180deg, rgb(0 0 0 / 0) 0, rgb(0 0 0 / 0.9) 8rem);
+    overflow-x: clip;
+  }
+  .part-text {
+    position: relative;
+    z-index: 0;
+  }
+  .part-text::before {
+    content: '';
+    position: absolute;
+    inset: -3rem -3.5rem;
+    z-index: -1;
+    border-radius: 3rem;
+    background: rgb(0 0 0 / 0.9);
+    filter: blur(24px);
+    pointer-events: none;
   }
   .panels > .part {
     display: grid;
@@ -902,108 +926,73 @@ const perfScaleMax = Math.max(
     overflow-x: auto;
   }
   /*
-   * One grouped bar chart on a shared scale: a group per input, a thin bar per
-   * engine with its value at the end. ruNNtime is white, the others two grays.
+   * The speedup table: one row per input, ruNNtime's speedup over each engine
+   * big and bright, a thin bar under it on a shared scale from 1×. A solid
+   * dark backing keeps the numbers clear of the shader.
    */
   .perf {
-    --perf-onnx: var(--n-63);
-    --perf-litert: var(--n-63);
-    --perf-ours: var(--n-100);
     margin: 0;
+    padding: 1.5rem 1.75rem;
+    border: 1px solid var(--n-15);
+    border-radius: 14px;
+    background: rgb(0 0 0 / 0.88);
+    backdrop-filter: blur(6px);
   }
-  .perf-legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem 1.5rem;
-    margin: 0 0 2rem;
-    padding: 0;
-    list-style: none;
-    color: var(--text-body);
-    font-size: 0.875rem;
+  .speedup {
+    width: 100%;
+    border-collapse: collapse;
   }
-  .perf-legend li {
-    display: flex;
-    align-items: center;
-    gap: 0.55rem;
+  .speedup thead th {
+    padding: 0 0 0.75rem;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    font-weight: 400;
+    text-align: left;
   }
-  .perf-swatch {
-    width: 1.5rem;
-    height: 0.625rem;
-    border-radius: 999px;
-    background: var(--perf-color);
-  }
-  /* LiteRT is drawn as a hatched outline, so it never reads as ONNX's solid gray. */
-  .perf-litert.perf-swatch,
-  .perf-litert .perf-bar {
-    background: repeating-linear-gradient(
-      135deg,
-      var(--perf-litert) 0 1.5px,
-      transparent 1.5px 4px
-    );
-    box-shadow: inset 0 0 0 1px var(--perf-litert);
-  }
-  .perf-onnx {
-    --perf-color: var(--perf-onnx);
-  }
-  .perf-litert {
-    --perf-color: var(--perf-litert);
-  }
-  .perf-ours {
-    --perf-color: var(--perf-ours);
-  }
-  .perf-chart {
-    display: grid;
-    gap: 2rem;
-  }
-  .perf-group {
-    display: grid;
-    grid-template-columns: 12.5rem minmax(0, 1fr);
-    align-items: center;
-    gap: 1.25rem;
-  }
-  .perf-config {
-    margin: 0;
+  .speedup tbody th {
+    padding: 0.9rem 1.5rem 0.9rem 0;
     color: var(--text-strong);
     font-size: 0.9375rem;
     font-weight: 500;
-    line-height: 1.3;
-    text-align: right;
+    text-align: left;
+    vertical-align: middle;
   }
-  .perf-bars {
-    display: grid;
-    gap: 0.2rem;
-    margin: 0;
-    padding: 0 0 0 0.75rem;
-    border-left: 1px solid var(--n-18);
-    list-style: none;
+  .speedup td {
+    width: 32%;
+    padding: 0.9rem 1rem 0.9rem 0;
+    vertical-align: middle;
   }
-  .perf-row {
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
-    /* Taller than the label, so labels of neighbouring bars never touch. */
-    height: 1.375rem;
-    /* Room for the value label at the end of the longest bar. */
-    padding-right: 4rem;
+  .speedup tbody tr + tr > * {
+    border-top: 1px solid var(--n-15);
   }
-  .perf-bar {
-    flex: none;
-    height: 8px;
-    border-radius: 999px;
-    background: var(--perf-color);
-  }
-  .perf-value {
-    flex: none;
-    color: var(--text-strong);
+  .speedup-value {
+    display: block;
+    color: var(--text-primary);
     font-family: 'DM Mono', ui-monospace, monospace;
-    font-size: 0.875rem;
+    font-size: 1.625rem;
+    line-height: 1.1;
     font-variant-numeric: tabular-nums;
   }
-  .perf-row.perf-ours .perf-value {
-    color: var(--text-primary);
+  .speedup-track {
+    display: block;
+    height: 3px;
+    margin-top: 0.5rem;
+    border-radius: 999px;
+    background: var(--n-15);
+  }
+  .speedup-bar {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--grad-brand);
+  }
+  .speedup-missing {
+    color: var(--text-faint);
+    font-family: 'DM Mono', ui-monospace, monospace;
+    font-size: 1.25rem;
   }
   .perf-caption {
-    margin: 2rem 0 0;
+    margin: 1.25rem 0 0;
     color: var(--text-faint);
     font-size: 0.875rem;
     line-height: 1.5;
@@ -1023,6 +1012,7 @@ const perfScaleMax = Math.max(
     padding: 0;
     border-top: 1px solid var(--n-18);
     border-left: 1px solid var(--n-18);
+    background: rgb(0 0 0 / 0.86);
     list-style: none;
   }
   .model-grid li {
@@ -1051,7 +1041,7 @@ const perfScaleMax = Math.max(
 
   /* ── Footer: the AI Labs pitch, then a row of links and social icons. ── */
   .site-foot {
-    background: rgb(0 0 0 / 0.9);
+    background: rgb(0 0 0 / 0.82);
   }
   /* Both hairlines sit on boxes of this width, so they line up. */
   .foot {
@@ -1144,13 +1134,45 @@ const perfScaleMax = Math.max(
     .model-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    /* Narrow screens put each input's label above its bars. */
-    .perf-group {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 0.6rem;
+    /* Narrow screens turn each input into a card with its two numbers side by side. */
+    .perf {
+      padding: 1rem;
     }
-    .perf-config {
-      text-align: left;
+    .speedup thead {
+      display: none;
+    }
+    .speedup,
+    .speedup tbody,
+    .speedup tr {
+      display: block;
+    }
+    .speedup tr {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.4rem 1rem;
+      padding: 0.9rem 0;
+    }
+    .speedup tbody tr + tr > * {
+      border-top: 0;
+    }
+    .speedup tbody tr + tr {
+      border-top: 1px solid var(--n-15);
+    }
+    .speedup tbody th {
+      grid-column: 1 / -1;
+      padding: 0;
+    }
+    .speedup td {
+      display: block;
+      width: auto;
+      padding: 0;
+    }
+    .speedup td::before {
+      content: attr(data-engine);
+      display: block;
+      margin-bottom: 0.25rem;
+      color: var(--text-muted);
+      font-size: 0.75rem;
     }
   }
   @media (max-width: 560px) {

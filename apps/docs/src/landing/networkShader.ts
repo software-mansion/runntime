@@ -26,16 +26,21 @@ const OUTPUT_NODES = 7;
 const OUTPUT_WINNER = 2;
 /** Seconds per forward pass: the wave crosses every gap, then rests. */
 const PASS_SECONDS = 5.2;
+/** A frozen moment for reduced motion: the pass mid-way through the network. */
+const STILL_TIME = 2.1;
 /** Gray levels the ordered dither quantizes to, black included. */
 const DITHER_LEVELS = 6;
-/** Opacity of a map's panel over what is behind it. */
-const MAP_OPACITY = 0.86;
 /** Canvas pixels per CSS pixel. The dither cells show at 2 CSS px. */
 const RENDER_SCALE = 0.5;
 /** Focal length of the camera, in halves of the screen's short side. */
 const FOCAL = 2.6;
 
 const outputHalf = HALF_SIZES[4][1];
+/** Nodes the output vector opens into, one per zoo task, and their grid spacing in world units. */
+const CONSTELLATION_NODES = 9;
+const CONSTELLATION_PITCH = 0.42;
+/** Depth of the output vector, in world units. */
+const OUTPUT_Z = 4 * LAYER_GAP;
 /** The winning output node's center, as a fraction of the output map's half height. */
 const WINNER_Y =
   (-outputHalf + (OUTPUT_NODES - OUTPUT_WINNER - 0.5) * ((2 * outputHalf) / OUTPUT_NODES)) /
@@ -50,6 +55,22 @@ const Params = d.struct({
   lookAt: d.vec3f,
   /** Moves the stack across the screen so the copy has room, in halves of the short side. */
   shift: d.vec2f,
+  /** Scales the picture around the shift: below 1 the stack draws smaller. */
+  zoom: d.f32,
+  /** Where the forward pass is, in gaps crossed, -0.2 to 5.2. */
+  wave: d.f32,
+  /** Seconds of filament travel; runs faster where the story speeds the pulses up. */
+  pulseTime: d.f32,
+  /** How far the output vector has opened into the constellation, 0 to 1. */
+  spread: d.f32,
+  /** A dithered white wipe as the camera crosses a map, 0 to 1. */
+  flash: d.f32,
+  /** Motion streaks from scroll speed, 0 to 1. */
+  streak: d.f32,
+  /** How far the whole picture is dimmed, 0 to 1. */
+  dim: d.f32,
+  /** Opacity of the map panels, so the camera can see down the stack. */
+  mapOpacity: d.f32,
 });
 
 const layout = tgpu.bindGroupLayout({ params: { uniform: Params } });
@@ -248,7 +269,8 @@ const segmentGlow = tgpu.fn(
   const onSegment = a + segment * u;
   const alongRay = std.max(std.dot(onSegment - rayOrigin, rayDirection), 0);
   const dist = std.length(rayOrigin + rayDirection * alongRay - onSegment);
-  const width = alongRay * pixelAngle;
+  // A segment behind the camera has no width; keep it from dividing by zero.
+  const width = std.max(alongRay * pixelAngle, 1e-5);
   const line = std.exp(-std.pow(dist / width, 2));
   const pulse =
     std.exp(-std.pow((u - pulseAt) * 14, 2)) * std.exp(-std.pow(dist / (width * 1.6), 2));
@@ -334,6 +356,51 @@ const gapGlow = tgpu.fn(
   return glow;
 });
 
+/** Where node `i` of the constellation sits: on the output vector's column at
+ *  `spread` 0, on a loose 3×3 grid around it at 1. */
+const constellationNode = tgpu.fn(
+  [d.f32, d.f32],
+  d.vec3f,
+)((i, spread) => {
+  'use gpu';
+  const column = d.vec3f(0, outputHalf * (1 - ((i + 0.5) / CONSTELLATION_NODES) * 2), 0);
+  const cell = d.vec2f(i % 3, std.floor(i / 3)) - 1;
+  const jitter = d.vec3f(hash21(d.vec2f(i, 1.3)), hash21(d.vec2f(i, 2.9)), hash21(d.vec2f(i, 4.1)));
+  const grid = d.vec3f(cell * CONSTELLATION_PITCH, 0) + (jitter - 0.5) * d.vec3f(0.2, 0.2, 0.8);
+  return std.mix(column, grid, spread) + d.vec3f(0, 0, OUTPUT_Z);
+});
+
+/** The output vector opened into nine glowing nodes, one per zoo task, each
+ *  with a filament back into the last feature map. */
+const constellationGlow = tgpu.fn(
+  [d.vec3f, d.vec3f, d.f32, d.f32, d.f32],
+  d.f32,
+)((rayOrigin, rayDirection, spread, pixelAngle, pulseTime) => {
+  'use gpu';
+  let glow = d.f32(0);
+  for (const i of std.range(CONSTELLATION_NODES)) {
+    const index = d.f32(i);
+    const node = constellationNode(index, spread);
+    const toNode = node - rayOrigin;
+    const along = std.dot(toNode, rayDirection);
+    const dist = std.length(toNode - rayDirection * along);
+    const width = std.max(along, 1e-3) * pixelAngle;
+    const beat = 0.6 + 0.4 * std.sin(pulseTime * 2.1 + index * 1.7);
+    const core = std.exp(-std.pow(dist / (width * (3 + 4 * spread)), 2));
+    const halo = std.exp(-dist / (0.06 + 0.05 * spread)) * 0.35;
+    glow += (core + halo) * beat * std.step(0, along);
+    const anchor = d.vec3f(
+      (d.vec2f(hash21(d.vec2f(index, 7.7)), hash21(d.vec2f(index, 9.1))) * 2 - 1) *
+        d.vec2f(HALF_SIZES[3][0], HALF_SIZES[3][1]) *
+        0.8,
+      3 * LAYER_GAP,
+    );
+    const travel = 1 - std.fract(pulseTime * 0.35 + hash21(d.vec2f(index, 5.3)));
+    glow += segmentGlow(rayOrigin, rayDirection, anchor, node, pixelAngle, 0.18, travel) * 0.35;
+  }
+  return glow * spread;
+});
+
 /** 4×4 Bayer threshold in [0, 1), from the pixel coordinate. */
 const bayer4 = tgpu.fn(
   [d.vec2f],
@@ -372,10 +439,11 @@ const heroFragment = tgpu.fragmentFn({
   const right = std.normalize(std.cross(d.vec3f(0, 1, 0), forward));
   const up = std.cross(forward, right);
   const rayOrigin = params.eye;
-  const rayDirection = std.normalize(forward * FOCAL + right * screen.x + up * screen.y);
-  const pixelAngle = 2 / (shortSide * FOCAL);
+  const lens = screen / params.zoom;
+  const rayDirection = std.normalize(forward * FOCAL + right * lens.x + up * lens.y);
+  const pixelAngle = 2 / (shortSide * FOCAL * params.zoom);
 
-  const wave = std.fract(params.time / PASS_SECONDS) * 5.4 - 0.2;
+  const wave = params.wave;
   const focus = params.focus;
   // The input image drifts slowly and leans toward the focus.
   const drift = d.vec2f(std.sin(params.time * 0.13), std.cos(params.time * 0.11)) + focus * 0.3;
@@ -390,11 +458,21 @@ const heroFragment = tgpu.fragmentFn({
   // Back to front: each map covers the light behind it.
   let color = d.f32(0);
   const hit4 = hitMap(rayOrigin, rayDirection, 4 * LAYER_GAP, half4);
+  // The output vector's panel fades as it opens into the constellation.
   if (hit4.z > 0) {
     const pulse = std.smoothstep(3.7, 4.1, wave);
     const content = outputMap(hit4.xy, pulse);
     const shade = shadeMap(hit4.xy, half4, content, winner, 0, 0, hit4.w * pixelAngle, 0);
-    color = std.mix(color, shade, MAP_OPACITY);
+    color = std.mix(color, shade, params.mapOpacity * (1 - params.spread));
+  }
+  if (params.spread > 0.001) {
+    color += constellationGlow(
+      rayOrigin,
+      rayDirection,
+      params.spread,
+      pixelAngle,
+      params.pulseTime,
+    );
   }
   color += gapGlow(
     rayOrigin,
@@ -407,7 +485,7 @@ const heroFragment = tgpu.fragmentFn({
     WINDOW_HALF[3],
     wave - 3,
     pixelAngle,
-    params.time,
+    params.pulseTime,
   );
   const hit3 = hitMap(rayOrigin, rayDirection, 3 * LAYER_GAP, half3);
   if (hit3.z > 0) {
@@ -422,7 +500,7 @@ const heroFragment = tgpu.fragmentFn({
       hit3.w * pixelAngle,
       flashAt(wave, 3),
     );
-    color = std.mix(color, shade, MAP_OPACITY);
+    color = std.mix(color, shade, params.mapOpacity);
   }
   color += gapGlow(
     rayOrigin,
@@ -435,7 +513,7 @@ const heroFragment = tgpu.fragmentFn({
     WINDOW_HALF[2],
     wave - 2,
     pixelAngle,
-    params.time,
+    params.pulseTime,
   );
   const hit2 = hitMap(rayOrigin, rayDirection, 2 * LAYER_GAP, half2);
   if (hit2.z > 0) {
@@ -450,7 +528,7 @@ const heroFragment = tgpu.fragmentFn({
       hit2.w * pixelAngle,
       flashAt(wave, 2),
     );
-    color = std.mix(color, shade, MAP_OPACITY);
+    color = std.mix(color, shade, params.mapOpacity);
   }
   color += gapGlow(
     rayOrigin,
@@ -463,7 +541,7 @@ const heroFragment = tgpu.fragmentFn({
     WINDOW_HALF[1],
     wave - 1,
     pixelAngle,
-    params.time,
+    params.pulseTime,
   );
   const hit1 = hitMap(rayOrigin, rayDirection, LAYER_GAP, half1);
   if (hit1.z > 0) {
@@ -478,7 +556,7 @@ const heroFragment = tgpu.fragmentFn({
       hit1.w * pixelAngle,
       flashAt(wave, 1),
     );
-    color = std.mix(color, shade, MAP_OPACITY);
+    color = std.mix(color, shade, params.mapOpacity);
   }
   color += gapGlow(
     rayOrigin,
@@ -491,7 +569,7 @@ const heroFragment = tgpu.fragmentFn({
     WINDOW_HALF[0],
     wave,
     pixelAngle,
-    params.time,
+    params.pulseTime,
   );
   const hit0 = hitMap(rayOrigin, rayDirection, 0, half0);
   if (hit0.z > 0) {
@@ -506,16 +584,33 @@ const heroFragment = tgpu.fragmentFn({
       hit0.w * pixelAngle,
       flashAt(wave, 0),
     );
-    color = std.mix(color, shade, MAP_OPACITY);
+    color = std.mix(color, shade, params.mapOpacity);
   }
+
+  // Crossing a map: a dithered white wipe, coarse cells flickering on and off.
+  const wipeCell = hash21(std.floor(pos.xy / 3) + std.floor(params.time * 24) * 17.1);
+  color += params.flash * (0.25 + 0.75 * wipeCell) * 0.45;
+
+  // Scroll speed: thin dashed streaks radiating from the picture's center.
+  const fromCenter = (pos.xy - resolution * 0.5) / shortSide;
+  const radius = std.length(fromCenter);
+  const spoke = std.floor((std.atan2(fromCenter.y, fromCenter.x) / (2 * Math.PI) + 0.5) * 90);
+  const lit = std.step(
+    1 - 0.16 * params.streak,
+    hash21(d.vec2f(spoke, std.floor(params.time * 10))),
+  );
+  const dash = std.step(0.55, std.fract(radius * 7 - params.time * 9));
+  color += lit * dash * std.smoothstep(0.2, 0.9, radius) * 0.45 * params.streak;
 
   const uv = pos.xy / resolution;
   const vignette =
     1 - 0.55 * std.smoothstep(0.35, 0.95, std.length((uv - 0.5) * d.vec2f(1.1, 1.4)));
-  color = std.clamp(color * vignette, 0, 1);
+  color = std.clamp(color * vignette * (1 - 0.55 * params.dim), 0, 1);
 
   // Ordered dither with a little moving grain, so it reads as print, not glow.
-  const grain = (hash21(pos.xy + std.fract(params.time * 7.3) * 91) - 0.5) * 0.35;
+  // Scroll speed stirs the grain up into a shimmer.
+  const grain =
+    (hash21(pos.xy + std.fract(params.time * 7.3) * 91) - 0.5) * (0.35 + 0.5 * params.streak);
   const level = std.floor(
     color * (DITHER_LEVELS - 1) + bayer4(pos.xy) + grain * std.step(0.01, color),
   );
@@ -523,50 +618,210 @@ const heroFragment = tgpu.fragmentFn({
   return d.vec4f(v, v, v, 1);
 });
 
-/** Where the camera sits and looks, in world units. From the right of the
- *  stack, so the input reads first and the output recedes. */
-const CAMERA_EYE = [4.4, 1.7, -2.4] as const;
-const CAMERA_LOOK_AT = [0, -0.1, 2.9] as const;
 /** Camera drift: seconds of period per axis, and how far it swings, in world units. */
 const DRIFT_PERIODS = [41, 29, 53] as const;
 const DRIFT_SWING = [0.45, 0.3, 0.3] as const;
 /** How far the camera leans with the focus, in world units per unit of focus. */
 const FOCUS_LEAN = [0.25, 0.2] as const;
-/** How far the camera moves into the stack over the whole page scroll, in world units. */
-const SCROLL_DOLLY = [-1.6, -0.3, 2.2] as const;
-/** How fast the focus and the scroll position are followed, per second. */
+/** How fast the focus follows the pointer, per second. */
 const FOCUS_EASE = 3;
-const SCROLL_EASE = 4;
 /** The idle focus: a slow figure-eight over the input image. Amplitude per
  *  axis, in map halves, and rate per axis, in radians per second. */
 const WANDER_AMPLITUDE = [0.55, 0.35] as const;
 const WANDER_RATE = [0.37, 0.53] as const;
 /** How far the pointer can move the focus from the center, in map halves. */
 const POINTER_REACH = 0.75;
-/** Aspect ratio above which the stack sits right of the copy instead of above it. */
-const WIDE_ASPECT = 1.1;
-/** Where the stack sits on wide and narrow screens, in halves of the short side.
- *  On wide screens x grows with the aspect ratio, and is pushed right until
- *  the stack clears the hero copy, as far as its right end stays on screen. */
-const WIDE_SHIFT_PER_ASPECT = 0.55;
-const WIDE_SHIFT_Y = 0.2;
-const NARROW_SHIFT = [0.65, 1.1] as const;
-/** Where the hero copy ends, in CSS pixels from the left edge of the page. */
-const COPY_RIGHT = 600;
-/** How far the stack reaches left and right of its shift, in halves of the short side. */
-const STACK_LEFT_REACH = 1.3;
-const STACK_RIGHT_REACH = 0.64;
+/** Stiffness of the critically damped spring that follows the scroll story,
+ *  in radians per second: higher settles faster. */
+const STORY_SPRING = 6.5;
+/** Story units per second of spring speed that give full motion streaks. */
+const STREAK_SPEED = 1.6;
+/** How close, in world units, the camera must pass a map for its crossing wipe. */
+const CROSSING_RANGE = 0.32;
+/** Story units per second at which a crossing wipe shows at full strength. */
+const FLASH_SPEED = 0.5;
+/** Where the hero stack reaches from its center, in halves of the short side
+ *  at zoom 1, measured from the hero shot: it hangs low and leans left. */
+const HERO_STACK = { left: 1.3, right: 0.65, up: 0.45, down: 0.95 };
+/** How large the stack draws when framed in the top third of the screen. */
+const TOP_FRAME_ZOOM = 0.6;
+/** Room kept clear around the stack, in CSS pixels. */
+const STACK_MARGIN = 24;
 
-/** A frozen moment for reduced motion: the pass mid-way through the network. */
-const STILL_TIME = 2.1;
+/**
+ * One stop of the scroll story. `at` is its place in the story: 0 is the
+ * hero, 1 the performance section, 2 core, 3 zoo, 4 supported models and 5
+ * the footer. Between stops every value eases with smootherstep, so the
+ * camera settles at each stop and nothing jumps.
+ */
+interface Shot {
+  at: number;
+  eye: readonly [number, number, number];
+  lookAt: readonly [number, number, number];
+  /** Where the stack is framed: beside the hero copy, in the top third of
+   *  the screen, which a section leaves open as it scrolls in, or centered. */
+  frame: 'hero' | 'top' | 'center';
+  /** Speed of the forward pass, as a multiple of the hero's. */
+  pulse: number;
+  /** How far the output vector has opened into the constellation, 0 to 1. */
+  spread: number;
+  /** How far the picture is dimmed, 0 to 1. */
+  dim: number;
+  /** How much of the idle drift and pointer lean the camera keeps, 0 to 1. */
+  sway: number;
+  /** Opacity of the map panels over what is behind them. */
+  opacity: number;
+}
+
+const SHOTS: readonly Shot[] = [
+  // The hero: a three-quarter view of the whole stack.
+  {
+    at: 0,
+    eye: [4.4, 1.7, -2.4],
+    lookAt: [0, -0.1, 2.9],
+    frame: 'hero',
+    pulse: 1,
+    spread: 0,
+    dim: 0,
+    sway: 1,
+    opacity: 0.86,
+  },
+  // Performance: low and close behind the input, left of the axis and looking
+  // down it, so the maps recede like a tunnel on the right, clear of the
+  // section's text, and the faster pulses stream past.
+  {
+    at: 1,
+    eye: [-1.9, 0.5, -2.6],
+    lookAt: [-0.7, 0, 6],
+    frame: 'center',
+    pulse: 2.8,
+    spread: 0,
+    dim: 0,
+    sway: 0.3,
+    opacity: 0.6,
+  },
+  // Core: fly through the maps, one after another.
+  {
+    at: 2,
+    eye: [0.12, 0.08, -1.7],
+    lookAt: [0, 0, 7],
+    frame: 'center',
+    pulse: 1.8,
+    spread: 0,
+    dim: 0.3,
+    sway: 0.1,
+    opacity: 0.5,
+  },
+  {
+    at: 2.8,
+    eye: [0.06, 0.05, 5.15],
+    lookAt: [0, 0, 8],
+    frame: 'center',
+    pulse: 1.4,
+    spread: 0.15,
+    dim: 0.25,
+    sway: 0.1,
+    opacity: 0.6,
+  },
+  // Zoo and supported models: the output vector opens into nine nodes.
+  {
+    at: 3,
+    eye: [0.5, 0.35, 5.1],
+    lookAt: [0, 0, 6.6],
+    frame: 'top',
+    pulse: 1.2,
+    spread: 0.75,
+    dim: 0.2,
+    sway: 0.2,
+    opacity: 0.75,
+  },
+  {
+    at: 4,
+    eye: [0.9, 0.5, 4.7],
+    lookAt: [0, 0, 6.2],
+    frame: 'top',
+    pulse: 1,
+    spread: 1,
+    dim: 0.2,
+    sway: 0.2,
+    opacity: 0.8,
+  },
+  // Footer: pulled back to a wide, calm view of the whole network.
+  {
+    at: 5,
+    eye: [5.8, 3.4, -5.8],
+    lookAt: [0, 0.2, 3],
+    frame: 'center',
+    pulse: 0.6,
+    spread: 0.7,
+    dim: 0.5,
+    sway: 0.6,
+    opacity: 0.86,
+  },
+];
+
+/** smootherstep: zero speed and zero acceleration at both ends. */
+const ease = (x: number) => x * x * x * (x * (x * 6 - 15) + 10);
+
+/** Where the story's sections start, read from the page. */
+export interface StoryLayout {
+  /** Scroll offset, in CSS px, at which each story stop is reached. */
+  anchors: number[];
+  /** The hero copy, in CSS px from the page's left and top. */
+  heroCopy: DOMRect | undefined;
+  barBottom: number;
+}
+
+/** Story position for a scroll offset: linear between the measured anchors. */
+function storyAt(scroll: number, anchors: readonly number[]): number {
+  if (scroll <= anchors[0]!) return 0;
+  for (let i = 1; i < anchors.length; i++) {
+    if (scroll <= anchors[i]!) {
+      const span = Math.max(anchors[i]! - anchors[i - 1]!, 1);
+      return i - 1 + (scroll - anchors[i - 1]!) / span;
+    }
+  }
+  return anchors.length - 1;
+}
+
+/** Shift and zoom that fit the hero stack into the larger free area: beside
+ *  the hero copy, or above it. Works from the measured layout, so a big
+ *  portrait monitor gets the same treatment as a phone. */
+function heroFrame(width: number, height: number, layout: StoryLayout) {
+  const unit = Math.min(width, height) / 2;
+  const copy = layout.heroCopy;
+  const top = layout.barBottom + STACK_MARGIN;
+  const fit = (left: number, right: number, regionTop: number, regionBottom: number) => {
+    const w = (right - left - 2 * STACK_MARGIN) / unit;
+    const h = (regionBottom - regionTop) / unit;
+    const zoom = Math.min(
+      1,
+      w / (HERO_STACK.left + HERO_STACK.right),
+      h / (HERO_STACK.up + HERO_STACK.down),
+    );
+    // The stack's center lands where its extents fit the region exactly.
+    const centerX = left + STACK_MARGIN + HERO_STACK.left * zoom * unit;
+    const centerY = regionTop + HERO_STACK.up * zoom * unit;
+    const usedW = (HERO_STACK.left + HERO_STACK.right) * zoom * unit;
+    const usedH = (HERO_STACK.up + HERO_STACK.down) * zoom * unit;
+    const x = centerX + (right - left - 2 * STACK_MARGIN - usedW) / 2;
+    const y = centerY + (regionBottom - regionTop - usedH) / 2;
+    return { zoom, shiftX: (x - width / 2) / unit, shiftY: (height / 2 - y) / unit };
+  };
+  if (!copy) return fit(0, width, top, height);
+  const beside = fit(copy.right, width, top, height - STACK_MARGIN);
+  const above = fit(0, width, top, copy.top - STACK_MARGIN);
+  return beside.zoom >= above.zoom ? beside : above;
+}
 
 /** Starts the network on `canvas` and returns a function that stops it.
- *  Throws when the shader does not resolve; WGSL validation errors arrive
- *  later, on the device's error scope. */
+ *  Scrolling flies the camera through the story in SHOTS. Throws when the
+ *  shader does not resolve; WGSL validation errors arrive later, on the
+ *  device's error scope. */
 export function startHero(
   root: TgpuRoot,
   canvas: HTMLCanvasElement,
-  { still }: { still: boolean },
+  { still, measure }: { still: boolean; measure: () => StoryLayout },
 ): () => void {
   const context = root.configureContext({ canvas, alphaMode: 'opaque' });
   const paramsBuffer = root.createBuffer(Params).$usage('uniform');
@@ -584,52 +839,109 @@ export function startHero(
     time: 0,
     focus: d.vec2f(),
     eye: d.vec3f(),
-    lookAt: d.vec3f(...CAMERA_LOOK_AT),
+    lookAt: d.vec3f(),
     shift: d.vec2f(),
+    zoom: 1,
+    wave: 0,
+    pulseTime: 0,
+    spread: 0,
+    flash: 0,
+    streak: 0,
+    dim: 0,
+    mapOpacity: 1,
   };
   let pointer: [number, number] | undefined;
-  let scroll = 0;
+  let storyLayout = measure();
+  // The spring's position and speed, in story units.
+  let story = 0;
+  let storySpeed = 0;
+  let passPhase = STILL_TIME / PASS_SECONDS;
+  let pulseTime = STILL_TIME;
 
-  const scrollProgress = () => {
-    const range = document.documentElement.scrollHeight - innerHeight;
-    return range > 0 ? Math.min(Math.max(scrollY / range, 0), 1) : 0;
+  const onResize = () => {
+    storyLayout = measure();
+  };
+
+  const frameFor = (kind: Shot['frame'], width: number, height: number) => {
+    if (kind === 'hero') return heroFrame(width, height, storyLayout);
+    if (kind === 'center') return { zoom: 1, shiftX: 0, shiftY: 0 };
+    // The middle of the screen's top third, in halves of the short side.
+    const unit = Math.min(width, height) / 2;
+    return { zoom: TOP_FRAME_ZOOM, shiftX: 0, shiftY: height / 3 / unit };
   };
 
   const draw = (time: number, dt: number) => {
-    const { focus, eye, shift, resolution } = values;
+    const { focus, eye, lookAt, shift, resolution } = values;
     // Without a pointer the focus wanders over the image on its own.
     const targetX = pointer?.[0] ?? WANDER_AMPLITUDE[0] * Math.sin(time * WANDER_RATE[0]);
     const targetY = pointer?.[1] ?? WANDER_AMPLITUDE[1] * Math.sin(time * WANDER_RATE[1] + 1);
     const focusEase = 1 - Math.exp(-FOCUS_EASE * dt);
     focus.x += (targetX - focus.x) * focusEase;
     focus.y += (targetY - focus.y) * focusEase;
-    // The still frame for reduced motion is drawn once, at the top of the
-    // stack, whatever scroll position the page restored.
+
+    // Reduced motion keeps the hero still, whatever the scroll position.
     if (!still) {
-      scroll += (scrollProgress() - scroll) * (dt > 0 ? 1 - Math.exp(-SCROLL_EASE * dt) : 1);
+      const target = storyAt(scrollY, storyLayout.anchors);
+      if (dt === 0) {
+        story = target;
+        storySpeed = 0;
+      }
+      // A critically damped spring, in small steps so a long frame stays stable.
+      for (let left = dt; left > 0; left -= 1 / 120) {
+        const step = Math.min(left, 1 / 120);
+        storySpeed += (STORY_SPRING ** 2 * (target - story) - 2 * STORY_SPRING * storySpeed) * step;
+        story += storySpeed * step;
+      }
     }
 
+    // The two shots around the story position, and how far between them.
+    let next = SHOTS.findIndex((shot) => shot.at > story);
+    if (next === -1) next = SHOTS.length - 1;
+    const from = SHOTS[Math.max(next - 1, 0)]!;
+    const to = SHOTS[next]!;
+    const blend =
+      to.at > from.at ? ease(Math.min(Math.max((story - from.at) / (to.at - from.at), 0), 1)) : 1;
+    const mix = (a: number, b: number) => a + (b - a) * blend;
+
+    const width = canvas.width / RENDER_SCALE;
+    const height = canvas.height / RENDER_SCALE;
+    const frameA = frameFor(from.frame, width, height);
+    const frameB = frameFor(to.frame, width, height);
+    shift.x = mix(frameA.shiftX, frameB.shiftX);
+    shift.y = mix(frameA.shiftY, frameB.shiftY);
+    values.zoom = mix(frameA.zoom, frameB.zoom);
+
+    const sway = mix(from.sway, to.sway);
     for (let axis = 0; axis < 3; axis++) {
       const swing = DRIFT_SWING[axis]! * Math.sin((2 * Math.PI * time) / DRIFT_PERIODS[axis]!);
       const lean = axis < 2 ? FOCUS_LEAN[axis]! * focus[axis]! : 0;
-      eye[axis] = CAMERA_EYE[axis]! + swing + lean + SCROLL_DOLLY[axis]! * scroll;
+      eye[axis] = mix(from.eye[axis]!, to.eye[axis]!) + (swing + lean) * sway;
+      lookAt[axis] = mix(from.lookAt[axis]!, to.lookAt[axis]!);
     }
+
+    // The pass speeds up and slows down without jumping: its phase is summed.
+    const pulse = mix(from.pulse, to.pulse);
+    passPhase += (dt * pulse) / PASS_SECONDS;
+    pulseTime += dt * pulse;
+    values.wave = (passPhase % 1) * 5.4 - 0.2;
+    values.pulseTime = pulseTime;
+    values.spread = mix(from.spread, to.spread);
+    values.dim = mix(from.dim, to.dim);
+    values.mapOpacity = mix(from.opacity, to.opacity);
+    values.streak = Math.min(Math.abs(storySpeed) / STREAK_SPEED, 1);
+
+    // A wipe as the camera passes through a map, strongest at its plane.
+    let flash = 0;
+    for (let layer = 0; layer < 4; layer++) {
+      const [halfX, halfY] = HALF_SIZES[layer]!;
+      if (Math.abs(eye.x) > halfX || Math.abs(eye.y) > halfY) continue;
+      flash = Math.max(flash, Math.exp(-(((eye.z - layer * LAYER_GAP) / CROSSING_RANGE) ** 2)));
+    }
+    // Only while moving: a camera left at rest on a plane shows the plane, not a wipe.
+    values.flash = flash * Math.min(Math.abs(storySpeed) / FLASH_SPEED, 1);
 
     resolution.x = canvas.width;
     resolution.y = canvas.height;
-    const aspect = canvas.width / canvas.height;
-    // Wide screens put the stack right of the copy, narrow ones above it.
-    const cssWidth = canvas.width / RENDER_SCALE;
-    const cssHeight = canvas.height / RENDER_SCALE;
-    const clearOfCopy = (2 * COPY_RIGHT - cssWidth) / cssHeight + STACK_LEFT_REACH;
-    shift.x =
-      aspect > WIDE_ASPECT
-        ? Math.min(
-            Math.max(aspect * WIDE_SHIFT_PER_ASPECT, clearOfCopy),
-            aspect - STACK_RIGHT_REACH,
-          )
-        : NARROW_SHIFT[0];
-    shift.y = aspect > WIDE_ASPECT ? WIDE_SHIFT_Y : NARROW_SHIFT[1];
     values.time = time;
 
     paramsBuffer.write(values);
@@ -646,6 +958,9 @@ export function startHero(
     pointer = undefined;
   };
 
+  // Fonts, images and the viewport all move the sections; re-read on any of them.
+  const layoutObserver = new ResizeObserver(onResize);
+  layoutObserver.observe(document.body);
   const stopLoop = runCanvasLoop({
     canvas,
     scale: RENDER_SCALE,
@@ -660,6 +975,7 @@ export function startHero(
 
   return () => {
     stopLoop();
+    layoutObserver.disconnect();
     window.removeEventListener('pointermove', onPointer);
     document.documentElement.removeEventListener('pointerleave', onLeave);
   };
