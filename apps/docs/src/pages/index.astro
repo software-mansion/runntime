@@ -1223,13 +1223,16 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
       padding: 0;
     }
     .speedup td {
-      display: block;
+      display: flex;
+      flex-direction: column;
       width: auto;
       padding: 0;
     }
+    /* The label takes the spare height, so a label that wraps to two lines
+       leaves both numbers of a card on one line. */
     .speedup td::before {
       content: attr(data-engine);
-      display: block;
+      flex-grow: 1;
       margin-bottom: 0.25rem;
       color: var(--text-muted);
       font-size: 0.75rem;
