@@ -1,0 +1,17 @@
+{
+  "name": "versormt-demo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@webgpu/types": "^0.1.60",
+    "typescript": "npm:tsover@^5.9.8",
+    "unplugin-typegpu": "^0.12.3",
+    "vite": "^7.1.0",
+    "@types/node": "^25.9.2"
+  }
+}
