@@ -13,12 +13,14 @@ import { type Elem, F32_ELEM } from '../elem.ts';
 /** Fused SwiGLU chunk: x[t, 2F] → out[t, F] with
  *      out[r, c] = x[r, c] · silu(x[r, F + c])
  *  — HF fc1(x).chunk(2) order (hidden = first F columns, gate = second),
- *  out = silu(gate) · hidden. Collapses the sliceCols ×2 → silu → mul chain
+ *  out = silu(gate) · hidden. `gateFirst` reads the gate from the first F
+ *  columns instead, as w13(x).chunk(2) with silu on the first chunk.
+ *  Collapses the sliceCols ×2 → silu → mul chain
  *  (4 dispatches) into one. Unclamped — the gpt-oss variant with clamps is
  *  the separate `swiglu` kernel. One thread per output element; `half` = F
  *  rides the uniform, so one pipeline serves every width. */
 
-const Dims = d.struct({ total: d.u32, half: d.u32 });
+const Dims = d.struct({ total: d.u32, half: d.u32, gateFirst: d.u32 });
 
 function makeSwigluChunkVariant(elem: Elem) {
   const layout = tgpu.bindGroupLayout({
@@ -39,8 +41,9 @@ function makeSwigluChunkVariant(elem: Elem) {
     const row = std.intdiv(i, half);
     const c = i % half;
     const base = row * 2 * half;
-    const hidden = d.f32(layout.$.x[base + c]!);
-    const gate = d.f32(layout.$.x[base + half + c]!);
+    const gateFirst = layout.$.dims.gateFirst;
+    const hidden = d.f32(layout.$.x[base + half * gateFirst + c]!);
+    const gate = d.f32(layout.$.x[base + half * (1 - gateFirst) + c]!);
     layout.$.out[i] = storeScalar(hidden * (gate * (1 / (1 + std.exp(-gate)))));
   });
   return { layout, kernel };
@@ -63,11 +66,15 @@ export function createSwigluChunkPipeline(root: TgpuRoot, elem: Elem = F32_ELEM)
 export function swigluChunkHandle(
   root: TgpuRoot,
   pipeline: ReturnType<typeof createSwigluChunkPipeline>,
-  args: { total: number; half: number },
+  args: { total: number; half: number; gateFirst: boolean },
   buffers: { x: FloatBuffer; out: FloatBuffer },
   elem: Elem = F32_ELEM,
 ): KernelHandle {
-  const dims = cachedUniform(root, Dims, { total: args.total, half: args.half });
+  const dims = cachedUniform(root, Dims, {
+    total: args.total,
+    half: args.half,
+    gateFirst: args.gateFirst ? 1 : 0,
+  });
   const bindGroup = cachedBindGroup(root, swigluChunkVariant(elem).layout, { ...buffers, dims });
   return makeHandle(pipeline, 'swigluChunk', bindGroup, Math.ceil(args.total / WORKGROUP_SIZE));
 }
