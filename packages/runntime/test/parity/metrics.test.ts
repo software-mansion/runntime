@@ -1,6 +1,7 @@
 /** The parity metrics on numbers worked out by hand. */
 import { describe, expect, it } from 'vitest';
 import {
+  chrf,
   cosine,
   editDistance,
   maxAbsError,
@@ -308,5 +309,21 @@ describe('spanF1', () => {
 
   it('throws for another number of texts than references', () => {
     expect(() => spanF1([[jane]], [[jane], []])).toThrow('spans of 1 texts for 2 references');
+  });
+});
+
+describe('chrf', () => {
+  // Expected values: sacrebleu 2.5.1, CHRF().corpus_score(hypotheses, [references]).score.
+  it.each([
+    [['Gdzie jest stacja kolejowa?'], ['Gdzie jest dworzec kolejowy?'], 49.77873718430332],
+    [['the cat sat on the mat', 'a b'], ['the cat is on the mat', 'a b c'], 63.03398355655819],
+    [['Das Wetter ist heute schön.'], ['Das Wetter ist heute schön.'], 100],
+    [['xyz'], ['abc'], 0],
+  ])('%j against %j is %d', (hypotheses, references, want) => {
+    expect(chrf(hypotheses, references)).toBeCloseTo(want, 10);
+  });
+
+  it('throws when the lists differ in length', () => {
+    expect(() => chrf(['one'], ['one', 'two'])).toThrow('1 hypotheses for 2 references');
   });
 });
