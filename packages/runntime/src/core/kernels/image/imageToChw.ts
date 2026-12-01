@@ -70,8 +70,9 @@ const externalSource = {
 };
 
 /** `side` image pixels scaled by `num / den`, in whole pixels and at least
- *  one. A half goes to the even neighbour. */
-const letterboxSide = (side: number, num: number, den: number): number => {
+ *  one. A half goes to the even neighbour. resizeTransform in
+ *  zoo/tasks/cv/ops/point.ts calls it on the CPU. */
+export const letterboxSide = (side: number, num: number, den: number): number => {
   'use gpu';
   const total = side * num;
   let fitted = std.intdiv(total, den);

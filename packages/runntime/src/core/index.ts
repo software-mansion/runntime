@@ -25,7 +25,12 @@ export {
 export { WORKGROUP_SIZE } from './kernels/common.ts';
 export { ACC_F16, ACC_F32, getMatmulAccum, setMatmulAccum } from './kernels/matmul/matmul.ts';
 export type { F16Buffer, F32Buffer, KernelHandle, U32Buffer, V4Buffer } from './kernels/common.ts';
-export { createImageToChw, type FitMode, type ImageToChwArgs } from './kernels/image/imageToChw.ts';
+export {
+  createImageToChw,
+  letterboxSide,
+  type FitMode,
+  type ImageToChwArgs,
+} from './kernels/image/imageToChw.ts';
 export { createMapToTexture } from './kernels/image/mapToTexture.ts';
 export {
   createDecodeDetections,

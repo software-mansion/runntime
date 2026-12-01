@@ -1,6 +1,7 @@
 /** 2D points, and the math that maps model-input coordinates back onto the
  *  original image. */
 
+import { letterboxSide } from '../../../../core/index.ts';
 import type { ResizeMode } from '../image.ts';
 
 export interface Point {
@@ -72,14 +73,6 @@ export function resizeTransform(options: ScalePointOptions): {
       };
     }
   }
-}
-
-/** `side` image pixels scaled by `num / den`, in whole pixels and at least
- *  one. A half goes to the even neighbour, as Python's round does. */
-function letterboxSide(side: number, num: number, den: number): number {
-  const exact = (side * num) / den;
-  const rounded = Math.round(exact);
-  return Math.max(1, rounded - exact === 0.5 && rounded % 2 === 1 ? rounded - 1 : rounded);
 }
 
 /** Maps a point from model-input coordinates to original-image coordinates. */
