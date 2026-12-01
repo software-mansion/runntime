@@ -113,16 +113,16 @@ export const clampScalarSpec = unarySpec('clampScalar', createClampScalarPipelin
 }));
 
 export const swigluChunkSpec = defineSpec({
-  attrs: () => undefined,
+  attrs: (p) => ({ gateFirst: p.attrs?.[0] === 1 }),
   cfg: () => undefined,
   pipeline: (root, dtype) => createSwigluChunkPipeline(root, elemFor(dtype)),
-  encode: ({ node, pipeline, inputs, out, ctx }) => {
+  encode: ({ node, attrs, pipeline, inputs, out, ctx }) => {
     const dtype = node.shape.dtype;
     return [
       swigluChunkHandle(
         ctx.root,
         pipeline,
-        { total: node.shape.elems, half: node.shape.dims![1]! },
+        { total: node.shape.elems, half: node.shape.dims![1]!, gateFirst: attrs.gateFirst },
         { x: narrowFloat(inputs[0]!, dtype), out: narrowFloat(out, dtype) },
         elemFor(dtype),
       ),

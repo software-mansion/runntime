@@ -136,13 +136,17 @@ export function swiglu(glu: Value, lin: Value): Value {
   return pending({ ...glu.shape }, 'swiglu', [glu, lin], undefined, [0]);
 }
 
-/** Fused SwiGLU chunk: x [t, 2F] to [t, F], hidden first and gate second in
- *  HF's order. Unclamped; `swiglu` is the clamped variant. */
-export function swigluChunk(x: Value): Value {
+/** Fused SwiGLU chunk: x [t, 2F] to [t, F], silu(gate) · hidden. The hidden
+ *  half comes first and the gate second, HF's order; `gateFirst` swaps them,
+ *  for a checkpoint whose fused weight puts the gate first. Unclamped;
+ *  `swiglu` is the clamped variant. */
+export function swigluChunk(x: Value, opts: { gateFirst?: boolean } = {}): Value {
   const [t, w, dtype] = want2d('swigluChunk', x, FLOAT_DTYPES);
   if (w % 2 !== 0) throw new Error(`swigluChunk: cols ${w} must be even (hidden|gate halves)`);
   const half = w / 2;
-  return pending({ elems: t * half, dtype, dims: [t, half] }, 'swigluChunk', [x]);
+  return pending({ elems: t * half, dtype, dims: [t, half] }, 'swigluChunk', [x], undefined, [
+    opts.gateFirst ? 1 : 0,
+  ]);
 }
 
 /** out = 1/sqrt(x), elementwise. */
