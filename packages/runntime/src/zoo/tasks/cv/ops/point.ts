@@ -1,6 +1,7 @@
 /** 2D points, and the math that maps model-input coordinates back onto the
  *  original image. */
 
+import { letterboxSide } from '../../../../core/index.ts';
 import type { ResizeMode } from '../image.ts';
 
 export interface Point {
@@ -44,12 +45,18 @@ export function resizeTransform(options: ScalePointOptions): {
         offsetY: 0,
       };
     case 'letterbox': {
-      const scale = Math.min(from.width / to.width, from.height / to.height);
+      // Placed as ultralytics' LetterBox places it: the image takes a whole
+      // number of input pixels on each side, and so does the padding, with
+      // the odd pixel at the bottom or right.
+      const byWidth = from.width * to.height <= from.height * to.width;
+      const [num, den] = byWidth ? [from.width, to.width] : [from.height, to.height];
+      const width = letterboxSide(to.width, num, den);
+      const height = letterboxSide(to.height, num, den);
       return {
-        scaleX: scale,
-        scaleY: scale,
-        offsetX: (from.width - to.width * scale) / 2,
-        offsetY: (from.height - to.height * scale) / 2,
+        scaleX: width / to.width,
+        scaleY: height / to.height,
+        offsetX: Math.floor((from.width - width) / 2),
+        offsetY: Math.floor((from.height - height) / 2),
       };
     }
     case 'crop': {

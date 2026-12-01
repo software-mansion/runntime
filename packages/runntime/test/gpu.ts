@@ -151,3 +151,24 @@ export function roundF16(data: Float32Array): Float32Array {
   const { f16round } = Math as Math & { f16round(x: number): number };
   return data.map(f16round);
 }
+
+/** Where ultralytics' LetterBox puts a `w`×`h` image in an `outW`×`outH`
+ *  input, from its definition: the image keeps its aspect ratio and takes
+ *  round(side * gain) pixels per side, at least one, a half going to the
+ *  even neighbour; the padding before it is round(half the rest − 0.1).
+ *  Input pixel = image pixel * scale + offset. */
+export function letterboxRef(w: number, h: number, outW: number, outH: number) {
+  const gain = Math.min(outW / w, outH / h);
+  const side = (pixels: number) => {
+    const rounded = Math.round(pixels * gain);
+    const even = rounded - pixels * gain === 0.5 && rounded % 2 === 1 ? rounded - 1 : rounded;
+    return Math.max(even, 1);
+  };
+  const [width, height] = [side(w), side(h)];
+  return {
+    scaleX: width / w,
+    scaleY: height / h,
+    offsetX: Math.round((outW - width) / 2 - 0.1),
+    offsetY: Math.round((outH - height) / 2 - 0.1),
+  };
+}

@@ -114,7 +114,7 @@ describe('createImagePreprocessor', () => {
         options: { resizeMode: 'letterbox' },
         size: { width: 1, height: 2 },
         input: image(1, 1, [5]),
-        // The 1 px image sits at row 0, half a pixel of bar on each side
+        // The odd row of padding goes below the image
         want: [5, 114],
       },
       {
@@ -159,6 +159,23 @@ describe('createImagePreprocessor', () => {
       expect([...out.subarray(0, want.length)]).toEqual(want.map(close));
       expect([...out.subarray(want.length, 2 * want.length)]).toEqual(want.map(close));
       expect([...out.subarray(2 * want.length)]).toEqual(want.map(close));
+    });
+
+    it('letterboxes 640×427 into 640×640 with 106 rows above and 107 below', () => {
+      const [w, h] = [640, 427];
+      // Row y of the image holds the byte y % 100, never the padding's 114.
+      const rows = Array.from({ length: w * h }, (_, i) => Math.floor(i / w) % 100);
+      const pre = createImagePreprocessor(
+        { resizeMode: 'letterbox', normalizeOpts: bytes },
+        { width: 640, height: 640 },
+      );
+      const out = pre.process(image(w, h, rows));
+      const column = Array.from({ length: 640 }, (_, y) => out[y * 640]);
+      expect(column).toEqual([
+        ...Array<number>(106).fill(114),
+        ...Array.from({ length: h }, (_, y) => y % 100),
+        ...Array<number>(107).fill(114),
+      ]);
     });
 
     it('normalizes the padding like a pixel', () => {

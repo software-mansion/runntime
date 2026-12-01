@@ -16,7 +16,7 @@ import {
 } from '../common.ts';
 import { compilePipelines } from '../../gpu/asyncCompile.ts';
 import { cachedBindGroup, cachedUniform } from '../../gpu/dispatchCache.ts';
-import type { FitMode } from '../image/imageToChw.ts';
+import { letterboxFit, type FitMode } from '../image/imageToChw.ts';
 
 export type DecodeTask = 'detect' | 'pose' | 'segment';
 
@@ -155,8 +155,9 @@ const fitOf = (img: d.v2f): d.v4f => {
   let scale = out / img;
   let offset = d.vec2f();
   if (P.mode === 1) {
-    scale = d.vec2f(std.min(scale.x, scale.y));
-    offset = (out - img * scale) / 2;
+    const fit = letterboxFit(d.vec2u(img), d.vec2u(P.inputSize));
+    scale = fit.xy;
+    offset = fit.zw;
   }
   if (P.mode === 2) {
     const side = std.min(img.x, img.y) * P.cropFraction;

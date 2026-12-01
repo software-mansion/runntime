@@ -7,7 +7,7 @@ import {
 } from '../../../../src/core/kernels/image/imageToChw.ts';
 import { imageBuffer } from '../../../../src/zoo/tasks/cv/image.ts';
 import { createImagePreprocessor } from '../../../../src/zoo/tasks/cv/utils/imagePreprocessor.ts';
-import { expectClose, gpu } from '../../../gpu.ts';
+import { expectClose, gpu, letterboxRef } from '../../../gpu.ts';
 
 const { root } = await gpu();
 const imageToChw = createImageToChw(root);
@@ -24,8 +24,8 @@ function randomRgba(w: number, h: number, seed: number): Uint8Array<ArrayBuffer>
 }
 
 /** The fit and normalization from the definition: the image is scaled to
- *  fill the input (stretch), fit inside it centered (letterbox) or a
- *  centered square of side min(w, h) * cropFraction fills it (crop). Each
+ *  fill the input (stretch), placed like ultralytics' LetterBox (letterbox)
+ *  or a centered square of side min(w, h) * cropFraction fills it (crop). Each
  *  input pixel center samples the image with half-pixel bilinear, edges
  *  clamped; outside the image it is `pad`. Output is CHW, value = byte *
  *  alpha + beta. */
@@ -33,15 +33,15 @@ function fitRef(rgba: ArrayLike<number>, w: number, h: number, args: ImageToChwA
   const { mode, cropFraction, outW, outH, alpha, beta, pad } = args;
   let scaleX = outW / w;
   let scaleY = outH / h;
-  if (mode === 'letterbox') scaleX = scaleY = Math.min(scaleX, scaleY);
   if (mode === 'crop') {
     const side = Math.min(w, h) * cropFraction;
     scaleX = outW / side;
     scaleY = outH / side;
   }
-  // The scaled image is centered on the input in every mode.
-  const offsetX = (outW - w * scaleX) / 2;
-  const offsetY = (outH - h * scaleY) / 2;
+  // The scaled image is centered on the input.
+  let offsetX = (outW - w * scaleX) / 2;
+  let offsetY = (outH - h * scaleY) / 2;
+  if (mode === 'letterbox') ({ scaleX, scaleY, offsetX, offsetY } = letterboxRef(w, h, outW, outH));
   const at = (x: number, y: number, c: number) =>
     rgba[(Math.min(Math.max(y, 0), h - 1) * w + Math.min(Math.max(x, 0), w - 1)) * 4 + c]!;
   const hw = outW * outH;
@@ -126,6 +126,12 @@ describe('imageToChw kernel', () => {
     { w: 20, h: 10, mode: 'letterbox', outW: 16, outH: 16 },
     { w: 9, h: 17, mode: 'letterbox', outW: 16, outH: 16 },
     { w: 12, h: 12, mode: 'letterbox', outW: 16, outH: 10 },
+    // 9 rows of image: 3 rows of padding above, 4 below.
+    { w: 20, h: 11, mode: 'letterbox', outW: 16, outH: 16 },
+    // 2.5 rows round to the even 2.
+    { w: 32, h: 5, mode: 'letterbox', outW: 16, outH: 16 },
+    // A thin image keeps one row.
+    { w: 64, h: 1, mode: 'letterbox', outW: 16, outH: 16 },
     // Crop cuts the sides of a wide image, the top and bottom of a tall one.
     { w: 24, h: 12, mode: 'crop', outW: 16, outH: 16 },
     { w: 12, h: 20, mode: 'crop', outW: 16, outH: 16 },
@@ -253,6 +259,25 @@ describe('imageToChw kernel', () => {
     }
     await run(src, { ...PLAIN, mode: 'stretch', outW: 4, outH: 4 });
     expect(await imageToChw.size.read()).toEqual([w, h]);
+  });
+
+  it('letterboxes 640×427 into 640×640 with 106 rows above and 107 below', async () => {
+    const [w, h] = [640, 427];
+    const bytes = randomRgba(w, h, 4);
+    const preprocessor = createImagePreprocessor(
+      { resizeMode: 'letterbox', padValue: 300, normalizeOpts: { alpha: 1, beta: 0 } },
+      { width: 640, height: 640 },
+    );
+    const got = await run(sourceTexture(bytes, w, h, 'rgba8unorm'), preprocessor.gpuArgs);
+    const padded = Array.from({ length: 640 }, (_, y) => y).filter((y) => got[y * 640] === 300);
+    expect(padded).toEqual([
+      ...Array(106).keys(),
+      ...Array.from({ length: 107 }, (_, i) => 533 + i),
+    ]);
+    // The image is not resized: every other row is a row of its bytes.
+    const want = preprocessor.process(imageBuffer(bytes, w, h, 'rgba'));
+    expectClose(got, want, { atol: 1e-4, rtol: 0 });
+    expect(want[106 * 640]).toBe(bytes[0]);
   });
 
   // The kernel is the GPU twin of the CPU preprocessor: both must give the

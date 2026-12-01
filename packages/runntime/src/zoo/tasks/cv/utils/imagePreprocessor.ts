@@ -154,7 +154,7 @@ export function createImagePreprocessor(
     const t = resizeTransform(scaleOptions(input));
 
     // Same size, nothing moved: plain byte to float conversion.
-    if (t.scaleX === 1 && t.scaleY === 1 && t.offsetX === 0 && t.offsetY === 0) {
+    if (input.width === width && input.height === height && t.offsetX === 0 && t.offsetY === 0) {
       for (let i = 0; i < hw; i++) {
         const p = i * ch;
         out[i] = data[p + ri]! * ar + br;
