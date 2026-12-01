@@ -7,10 +7,10 @@ import {
   f16ToF32,
   f32ArrayToF16Bits,
   f32ToF16Bits,
-  packConv1x1Hwc4F16,
-  packConvHwc4F16,
+  packConv1x1Hwc4,
+  packConvHwc4,
   packConvWinogradF16,
-  packDwHwc4F16,
+  packDwHwc4,
   permuteConvTransposeF16,
 } from '../../../src/core/weights/convert.ts';
 
@@ -157,6 +157,103 @@ describe('array conversions', () => {
   });
 });
 
+describe('f16ToF32 against the f16 formula', () => {
+  it('decodes all 65,536 bit patterns', () => {
+    const bits = Uint16Array.from({ length: 0x10000 }, (_, i) => i);
+    const got = f16ToF32(bits);
+    const mismatches: number[] = [];
+    for (let i = 0; i < bits.length; i++) {
+      // Object.is tells -0 from 0 and treats NaN as equal to NaN.
+      if (!Object.is(got[i], Math.fround(f16BitsToF32(i)))) mismatches.push(i);
+    }
+    expect(mismatches).toEqual([]);
+  });
+
+  it('decodes a view at an offset into a larger buffer', () => {
+    const buffer = new Uint16Array([0x3c00, 0x3e00, 0xbe00, 0x7c00, 0x3800]).buffer;
+    const view = new Uint16Array(buffer, 2, 3);
+    expect(f16ToF32(view)).toEqual(new Float32Array([1.5, -1.5, Infinity]));
+  });
+});
+
+/** f32ArrayToF16Bits as one f32ToF16Bits call per value: the reference the
+ *  Float16Array version has to match bit for bit. */
+function f32ArrayToF16BitsPerValue(src: Float32Array): { data: Uint16Array; clamped: number } {
+  const data = new Uint16Array(src.length);
+  let clamped = 0;
+  for (let i = 0; i < src.length; i++) {
+    const value = src[i]!;
+    const bits = f32ToF16Bits(value);
+    data[i] = bits;
+    if ((bits & 0x7fff) === 0x7bff && Math.abs(value) > 65504) clamped++;
+  }
+  return { data, clamped };
+}
+
+/** Each case is an f32 bit pattern, so NaN signs and payloads are exact. */
+const F32_EDGES = [
+  { name: '+0', bits: 0x00000000 },
+  { name: '-0', bits: 0x80000000 },
+  { name: 'smallest f32 subnormal', bits: 0x00000001 },
+  { name: '2^-25, halfway to the smallest f16 subnormal (ties to 0)', bits: 0x33000000 },
+  { name: 'just above 2^-25 (rounds up to 2^-24)', bits: 0x33000001 },
+  { name: '-2^-25', bits: 0xb3000000 },
+  { name: '1.5·2^-24, halfway between subnormals 1 and 2 (ties to 2)', bits: 0x33c00000 },
+  { name: '2.5·2^-24, halfway between subnormals 2 and 3 (ties to 2)', bits: 0x34200000 },
+  { name: 'just below the smallest f16 normal', bits: 0x387fffff },
+  { name: 'smallest f16 normal, 2^-14', bits: 0x38800000 },
+  { name: '1 + 2^-11, halfway above one (ties to 1)', bits: 0x3f801000 },
+  { name: '1 + 3·2^-11 (ties to 1 + 2^-9)', bits: 0x3f803000 },
+  { name: 'just above 1 + 2^-11 (rounds up)', bits: 0x3f801001 },
+  { name: 'just below 65504', bits: 0x477fdfff },
+  { name: '65504, the f16 max', bits: 0x477fe000 },
+  { name: 'just above 65504', bits: 0x477fe001 },
+  { name: 'just below 65520', bits: 0x477fefff },
+  { name: '65520, halfway to 2^16', bits: 0x477ff000 },
+  { name: 'just above 65520', bits: 0x477ff001 },
+  { name: '-65520', bits: 0xc77ff000 },
+  { name: 'f32 max', bits: 0x7f7fffff },
+  { name: '-f32 max', bits: 0xff7fffff },
+  { name: '+Inf', bits: 0x7f800000 },
+  { name: '-Inf', bits: 0xff800000 },
+  { name: 'quiet NaN', bits: 0x7fc00000 },
+  { name: 'negative quiet NaN', bits: 0xffc00000 },
+  { name: 'signalling NaN', bits: 0x7f800001 },
+  { name: 'NaN with a full payload', bits: 0x7fffffff },
+  { name: 'negative NaN with a payload', bits: 0xff812345 },
+];
+
+const f32FromBits = (bits: readonly number[]) => new Float32Array(Uint32Array.from(bits).buffer);
+
+describe('f32ArrayToF16Bits against one f32ToF16Bits call per value', () => {
+  it.each(F32_EDGES)('$name', ({ bits }) => {
+    const src = f32FromBits([bits]);
+    expect(f32ArrayToF16Bits(src)).toEqual(f32ArrayToF16BitsPerValue(src));
+  });
+
+  it('all edge cases in one array', () => {
+    const src = f32FromBits(F32_EDGES.map((c) => c.bits));
+    expect(f32ArrayToF16Bits(src)).toEqual(f32ArrayToF16BitsPerValue(src));
+  });
+
+  it('1,000,000 random f32 bit patterns', () => {
+    let seed = 1;
+    const bits = Array.from(
+      { length: 1_000_000 },
+      () => (seed = Math.imul(seed, 1664525) + 1013904223) >>> 0,
+    );
+    const src = f32FromBits(bits);
+    const got = f32ArrayToF16Bits(src);
+    const want = f32ArrayToF16BitsPerValue(src);
+    const mismatches: number[] = [];
+    for (let i = 0; i < src.length; i++)
+      if (got.data[i] !== want.data[i]) mismatches.push(bits[i]!);
+    expect(mismatches).toEqual([]);
+    expect(got.clamped).toBe(want.clamped);
+    expect(want.clamped).toBeGreaterThan(0);
+  });
+});
+
 describe('array conversion edge cases', () => {
   it('empty inputs give empty outputs', () => {
     const none16 = new Uint16Array(0);
@@ -236,7 +333,7 @@ describe('permuteConvTransposeF16', () => {
   });
 });
 
-describe('packConvHwc4F16', () => {
+describe('packConvHwc4', () => {
   // [cOut, cIn, kH*kW] -> 4x4 tiles of [in % 4][out % 4], one tile per
   // (out block, in block, tap). Channels past cOut / cIn are zero.
   function tiles(count: number, entries: Record<number, number>): Uint16Array {
@@ -284,11 +381,17 @@ describe('packConvHwc4F16', () => {
     },
     { name: 'empty', cOut: 0, cIn: 0, kH: 1, kW: 1, src: [], want: tiles(0, {}) },
   ])('$name', ({ cOut, cIn, kH, kW, src, want }) => {
-    expect(packConvHwc4F16(new Uint16Array(src), cOut, cIn, kH, kW)).toEqual(want);
+    expect(packConvHwc4(new Uint16Array(src), cOut, cIn, kH, kW)).toEqual(want);
+  });
+
+  it('packs f32 values the same way, as f32', () => {
+    const want = new Float32Array(16);
+    want.set([1.5, 3.5, 0, 0, 2.5, 4.5]);
+    expect(packConvHwc4(new Float32Array([1.5, 2.5, 3.5, 4.5]), 2, 2, 1, 1)).toEqual(want);
   });
 });
 
-describe('packConv1x1Hwc4F16', () => {
+describe('packConv1x1Hwc4', () => {
   // [cOut, cIn] -> 4x4 tiles of [in % 4][out % 4], tile (in block, out block)
   // at inBlock·CO4 + outBlock. Channels past cOut / cIn are zero.
   function tiles(count: number, entries: Record<number, number>): Uint16Array {
@@ -317,7 +420,13 @@ describe('packConv1x1Hwc4F16', () => {
     { name: 'a single weight', cOut: 1, cIn: 1, src: [7], want: tiles(1, { 0: 7 }) },
     { name: 'empty', cOut: 0, cIn: 0, src: [], want: tiles(0, {}) },
   ])('$name', ({ cOut, cIn, src, want }) => {
-    expect(packConv1x1Hwc4F16(new Uint16Array(src), cOut, cIn)).toEqual(want);
+    expect(packConv1x1Hwc4(new Uint16Array(src), cOut, cIn)).toEqual(want);
+  });
+
+  it('packs f32 values the same way, as f32', () => {
+    const want = new Float32Array(16);
+    want.set([1.5, 3.5, 0, 0, 2.5, 4.5]);
+    expect(packConv1x1Hwc4(new Float32Array([1.5, 2.5, 3.5, 4.5]), 2, 2)).toEqual(want);
   });
 });
 
@@ -377,7 +486,7 @@ describe('packConvWinogradF16', () => {
   });
 });
 
-describe('packDwHwc4F16', () => {
+describe('packDwHwc4', () => {
   // [c, kH*kW] -> [c / 4, kH*kW, 4], channels past c are zero
   it.each([
     {
@@ -399,6 +508,12 @@ describe('packDwHwc4F16', () => {
     { name: 'a single weight', c: 1, kH: 1, kW: 1, src: [7], want: [7, 0, 0, 0] },
     { name: 'empty', c: 0, kH: 1, kW: 1, src: [], want: [] },
   ])('$name', ({ c, kH, kW, src, want }) => {
-    expect(packDwHwc4F16(new Uint16Array(src), c, kH, kW)).toEqual(new Uint16Array(want));
+    expect(packDwHwc4(new Uint16Array(src), c, kH, kW)).toEqual(new Uint16Array(want));
+  });
+
+  it('packs f32 values the same way, as f32', () => {
+    expect(packDwHwc4(new Float32Array([1.5, 2.5]), 2, 1, 1)).toEqual(
+      new Float32Array([1.5, 2.5, 0, 0]),
+    );
   });
 });

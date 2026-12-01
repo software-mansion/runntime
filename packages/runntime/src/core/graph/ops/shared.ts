@@ -29,6 +29,23 @@ export function wantHwc4(name: string, x: Value): [number, number, number] {
   return [c, h, w];
 }
 
+/** wantHwc4 for the ops whose kernels read f16 only. Throws for an
+ *  f32 image. */
+export function wantHwc4F16(name: string, x: Value): [number, number, number] {
+  const dims = wantHwc4(name, x);
+  if (x.shape.dtype !== 'f16') {
+    throw new Error(
+      `${name}: no f32 kernel yet for an hwc4 input, run the model in f16 with half()`,
+    );
+  }
+  return dims;
+}
+
+/** The dtype of an hwc4 image, which is always a float one. */
+export function hwc4Dtype(x: Value): 'f32' | 'f16' {
+  return x.shape.dtype === 'f32' ? 'f32' : 'f16';
+}
+
 /** The float storage dtypes an activation may carry. An op whose kernels bind
  *  one dtype passes that one alone instead. */
 export const FLOAT_DTYPES = ['f32', 'f16'] as const;

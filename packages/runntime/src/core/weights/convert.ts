@@ -38,9 +38,7 @@ export function f16BitsToF32(bits: number): number {
 }
 
 export function f16ToF32(src: Uint16Array): Float32Array {
-  const out = new Float32Array(src.length);
-  for (let i = 0; i < src.length; i++) out[i] = f16BitsToF32(src[i]!);
-  return out;
+  return new Float32Array(new Float16Array(src.buffer, src.byteOffset, src.length));
 }
 
 const f16Scratch = new DataView(new ArrayBuffer(4));
@@ -72,14 +70,33 @@ export function f32ToF16Bits(value: number): number {
   return sign | (e << 10) | (mant >>> 13);
 }
 
+/** f16 bit patterns without the sign bit: the largest finite value (65504),
+ *  infinity and the quiet NaN. */
+const F16_MAX_BITS = 0x7bff;
+const F16_INF_BITS = 0x7c00;
+const F16_NAN_BITS = 0x7e00;
+
+/** The largest finite f16. */
+const F16_MAX = 65504;
+
+/** Same bits as f32ToF16Bits on every value: Float16Array rounds to nearest
+ *  even, and one pass over the few results at or past the f16 max clamps a
+ *  finite overflow to ±65504 instead of ±Inf and makes every NaN quiet. */
 export function f32ArrayToF16Bits(src: Float32Array): { data: Uint16Array; clamped: number } {
-  const data = new Uint16Array(src.length);
+  const data = new Uint16Array(new Float16Array(src).buffer);
   let clamped = 0;
-  for (let i = 0; i < src.length; i++) {
-    const value = src[i]!;
-    const bits = f32ToF16Bits(value);
-    data[i] = bits;
-    if ((bits & 0x7fff) === 0x7bff && Math.abs(value) > 65504) clamped++;
+  for (let i = 0; i < data.length; i++) {
+    const bits = data[i]!;
+    const magnitude = bits & 0x7fff;
+    if (magnitude < F16_MAX_BITS) continue;
+    if (magnitude > F16_INF_BITS) {
+      data[i] = (bits & 0x8000) | F16_NAN_BITS;
+      continue;
+    }
+    const size = Math.abs(src[i]!);
+    if (size <= F16_MAX || size === Infinity) continue;
+    data[i] = (bits & 0x8000) | F16_MAX_BITS;
+    clamped++;
   }
   return { data, clamped };
 }
@@ -116,17 +133,26 @@ export function permuteConvTransposeF16(
   return dst;
 }
 
-export function packConvHwc4F16(
-  src: Uint16Array,
+/** An array of `src`'s type, `length` zeros long. */
+function zerosLike(src: Float32Array | Uint16Array, length: number): Float32Array | Uint16Array {
+  return src instanceof Uint16Array ? new Uint16Array(length) : new Float32Array(length);
+}
+
+/** A torch [cOut, cIn, kH, kW] conv weight, f32 values or f16 bits, as the
+ *  hwc4 conv's mat4 tiles: tile (oB, iB, tap) at (oB·CI4 + iB)·kH·kW + tap,
+ *  entry iL holding the output lanes for input lane iL. Channels past cOut
+ *  and cIn are zero. */
+export function packConvHwc4(
+  src: Float32Array | Uint16Array,
   cOut: number,
   cIn: number,
   kH: number,
   kW: number,
-): Uint16Array {
+): Float32Array | Uint16Array {
   const kk = kH * kW;
   const ob = Math.ceil(cOut / 4);
   const ib = Math.ceil(cIn / 4);
-  const dst = new Uint16Array(ob * ib * kk * 16);
+  const dst = zerosLike(src, ob * ib * kk * 16);
   for (let o = 0; o < cOut; o++) {
     for (let i = 0; i < cIn; i++) {
       for (let t = 0; t < kk; t++) {
@@ -138,14 +164,18 @@ export function packConvHwc4F16(
   return dst;
 }
 
-/** A torch [cOut, cIn, 1, 1] f16 weight for the stride-1 1×1 hwc4 conv: the
- *  same mat4 tiles as packConvHwc4F16, ordered input block first, tile
- *  (iB, oB) at iB·CO4 + oB, so neighbouring output blocks read neighbouring
- *  tiles. */
-export function packConv1x1Hwc4F16(src: Uint16Array, cOut: number, cIn: number): Uint16Array {
+/** A torch [cOut, cIn, 1, 1] weight, f32 values or f16 bits, for the stride-1
+ *  1×1 hwc4 conv: the same mat4 tiles as packConvHwc4, ordered input block
+ *  first, tile (iB, oB) at iB·CO4 + oB, so neighbouring output blocks read
+ *  neighbouring tiles. */
+export function packConv1x1Hwc4(
+  src: Float32Array | Uint16Array,
+  cOut: number,
+  cIn: number,
+): Float32Array | Uint16Array {
   const ob = Math.ceil(cOut / 4);
   const ib = Math.ceil(cIn / 4);
-  const dst = new Uint16Array(ob * ib * 16);
+  const dst = zerosLike(src, ob * ib * 16);
   for (let o = 0; o < cOut; o++) {
     for (let i = 0; i < cIn; i++) {
       dst[((i >> 2) * ob + (o >> 2)) * 16 + (i & 3) * 4 + (o & 3)] = src[o * cIn + i]!;
@@ -198,9 +228,17 @@ export function packConvWinogradF16(src: Uint16Array, cOut: number, cIn: number)
   return dst;
 }
 
-export function packDwHwc4F16(src: Uint16Array, c: number, kH: number, kW: number): Uint16Array {
+/** A torch [c, 1, kH, kW] depthwise weight, f32 values or f16 bits, as one
+ *  vec4 per (channel block, tap), at cB·kH·kW + tap. Channels past c are
+ *  zero. */
+export function packDwHwc4(
+  src: Float32Array | Uint16Array,
+  c: number,
+  kH: number,
+  kW: number,
+): Float32Array | Uint16Array {
   const kk = kH * kW;
-  const dst = new Uint16Array(Math.ceil(c / 4) * kk * 4);
+  const dst = zerosLike(src, Math.ceil(c / 4) * kk * 4);
   for (let ch = 0; ch < c; ch++) {
     for (let t = 0; t < kk; t++) {
       dst[((ch >> 2) * kk + t) * 4 + (ch & 3)] = src[ch * kk + t]!;

@@ -36,10 +36,6 @@ const grid = (base: number, rows: number, cols: number): Entry => ({
   shape: [rows, cols],
 });
 
-/** The rows of `grid(base, …, cols)` listed in `order`. */
-const gridRows = (base: number, order: number[], cols: number) =>
-  order.flatMap((r) => Array.from({ length: cols }, (_, c) => base + 10 * r + c));
-
 const ones = (n: number) => new Array<number>(n).fill(1);
 
 /** Maps `sd` and returns a getter over the result, after checking that the
@@ -60,8 +56,8 @@ function mapAndCheck(
 
 describe('transformEmbeddingGemma2StateDict', () => {
   // A sliding layer, then a full one: hidden 4, 2 q heads and 1 kv head,
-  // head size 4 for sliding and 8 for full, so each layer type gets its own
-  // rope block. hidden^-½ = 0.5, so the PLE scale is exact in f16.
+  // head size 4 for sliding and 8 for full. hidden^-½ = 0.5, so the PLE
+  // scale is exact in f16.
   const cfg: EmbeddingGemma2Config = {
     ...EMBEDDINGGEMMA2_TEXT,
     hidden: 4,
@@ -124,49 +120,31 @@ describe('transformEmbeddingGemma2StateDict', () => {
   it.for(DTYPES)('maps a $dtype checkpoint', async ({ dtype, type, elemBytes }) => {
     const sd = await checkpoint(dtype, CHECKPOINT);
     const total = sd.totalBytes();
+    // q, k and v stay the checkpoint's tensors: mapAndCheck fails if the
+    // hook replaces one.
     const untouched = [
       ...UNTOUCHED,
-      `${L(0)}.self_attn.v_proj.weight`,
-      `${L(1)}.self_attn.v_proj.weight`,
+      ...[0, 1].flatMap((i) =>
+        ['q_proj', 'k_proj', 'v_proj'].map((n) => `${L(i)}.self_attn.${n}.weight`),
+      ),
     ];
     const get = mapAndCheck(sd, (s) => transformEmbeddingGemma2StateDict(s, '', cfg), untouched, [
-      ...[0, 1].flatMap((i) => [
-        `${L(i)}.self_attn.q_proj.weight`,
-        `${L(i)}.self_attn.k_proj.weight`,
-        `${L(i)}.self_attn.qkv_norm`,
-        `${L(i)}.layer_scalar`,
-      ]),
+      ...[0, 1].flatMap((i) => [`${L(i)}.self_attn.qkv_norm`, `${L(i)}.layer_scalar`]),
       `${S}ple.per_layer_model_projection.weight`,
     ]);
 
-    // Rope pairs (p, p + d/2) of each d-row head become rows (2p, 2p + 1):
-    // rows 0 2 1 3 of a 4-row head, 0 4 1 5 2 6 3 7 of an 8-row one. The
-    // layer's type picks d, so the full layer must not reorder like the
-    // sliding one. v is left as it is.
-    const layers: [i: number, d: number, head: number[]][] = [
-      [0, 4, [0, 2, 1, 3]],
-      [1, 8, [0, 4, 1, 5, 2, 6, 3, 7]],
+    const layers: [i: number, d: number][] = [
+      [0, 4],
+      [1, 8],
     ];
-    for (const [i, d, head] of layers) {
-      const q = get(`${L(i)}.self_attn.q_proj.weight`);
-      expect(q.shape).toEqual([2 * d, 4]);
-      expect(q.byteLength).toBe(8 * d * elemBytes);
-      expect(await contents(q)).toEqual({
-        type,
-        values: gridRows(0, [...head, ...head.map((r) => r + d)], 4),
-      });
-      const k = get(`${L(i)}.self_attn.k_proj.weight`);
-      expect(k.shape).toEqual([d, 4]);
-      expect(k.byteLength).toBe(4 * d * elemBytes);
-      expect(await contents(k)).toEqual({ type, values: gridRows(100, head, 4) });
-
-      // q_norm reordered like q, once per q head; k_norm once; ones for v.
-      // Each norm's bytes count once.
+    for (const [i, d] of layers) {
+      // q_norm in the checkpoint's order, once per q head; k_norm once; ones
+      // for v. Each norm's bytes count once.
       const norm = get(`${L(i)}.self_attn.qkv_norm`);
       expect(norm.shape).toEqual([4 * d]);
       expect(norm.byteLength).toBe(2 * d * elemBytes);
-      const qn = head.map((r) => r + 1);
-      const kn = head.map((r) => d + r + 1);
+      const qn = Array.from({ length: d }, (_, r) => r + 1);
+      const kn = Array.from({ length: d }, (_, r) => d + r + 1);
       expect(await contents(norm)).toEqual({
         type,
         values: [...qn, ...qn, ...kn, ...ones(d)],
@@ -189,8 +167,7 @@ describe('transformEmbeddingGemma2StateDict', () => {
 });
 
 describe('transformEmbeddingGemma2VisionStateDict', () => {
-  // One layer with one head of size 8: each half head of 4 rows has its own
-  // rope, so q and k reorder per 4 rows.
+  // One layer with one head of size 8.
   const cfg: EmbeddingGemma2VisionConfig = {
     ...EMBEDDINGGEMMA2_VISION,
     hidden: 2,
@@ -235,14 +212,13 @@ describe('transformEmbeddingGemma2VisionStateDict', () => {
     const get = mapAndCheck(
       sd,
       (s) => transformEmbeddingGemma2VisionStateDict(s, '', cfg),
-      [...UNTOUCHED, `${T}.self_attn.v_proj.linear.weight`],
+      // q, k and v stay the checkpoint's tensors: mapAndCheck fails if the
+      // hook replaces one.
       [
-        `${P}.pos_x.weight`,
-        `${P}.pos_y.weight`,
-        `${T}.self_attn.q_proj.linear.weight`,
-        `${T}.self_attn.k_proj.linear.weight`,
-        `${T}.self_attn.qkv_norm`,
+        ...UNTOUCHED,
+        ...['q_proj', 'k_proj', 'v_proj'].map((n) => `${T}.self_attn.${n}.linear.weight`),
       ],
+      [`${P}.pos_x.weight`, `${P}.pos_y.weight`, `${T}.self_attn.qkv_norm`],
     );
 
     for (const [name, values] of [
@@ -255,27 +231,13 @@ describe('transformEmbeddingGemma2VisionStateDict', () => {
       expect(await contents(table)).toEqual({ type, values });
     }
 
-    // Rows 0 2 1 3 of each half head, for q and k. v is left as it is.
-    const halfHeads = [0, 2, 1, 3, 4, 6, 5, 7];
-    for (const [name, base] of [
-      ['q_proj', 0],
-      ['k_proj', 100],
-    ] as const) {
-      const projection = get(`${T}.self_attn.${name}.linear.weight`);
-      expect(projection.shape).toEqual([8, 2]);
-      expect(projection.byteLength).toBe(16 * elemBytes);
-      expect(await contents(projection)).toEqual({
-        type,
-        values: gridRows(base, halfHeads, 2),
-      });
-    }
-
+    // q_norm and k_norm in the checkpoint's order, ones for v.
     const norm = get(`${T}.self_attn.qkv_norm`);
     expect(norm.shape).toEqual([24]);
     expect(norm.byteLength).toBe(16 * elemBytes);
     expect(await contents(norm)).toEqual({
       type,
-      values: [1, 3, 2, 4, 5, 7, 6, 8, 11, 13, 12, 14, 15, 17, 16, 18, ...ones(8)],
+      values: [1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18, ...ones(8)],
     });
 
     expect(sd.totalBytes()).toBe(total);
@@ -331,12 +293,15 @@ describe('transformEmbeddingGemma2AudioStateDict', () => {
   const UNTOUCHED = [
     ...CLIPPED.map((c) => `${c}.linear.weight`),
     ...FUSED.map((c) => `${c}.linear.weight`),
+    `${sub}layer0.conv.weight`,
     `${sub}layer0.norm.weight`,
+    `${sub}layer1.conv.weight`,
     `${sub}layer1.norm.weight`,
     `${sub}input_proj_linear.weight`,
     `${T}.feed_forward1.pre_layer_norm.weight`,
     `${T}.feed_forward2.pre_layer_norm.weight`,
     `${T}.lconv1d.pre_layer_norm.weight`,
+    `${T}.lconv1d.depthwise_conv1d.weight`,
     `${T}.lconv1d.conv_norm.weight`,
     `${T}.norm_pre_attn.weight`,
     `${T}.norm_post_attn.weight`,
@@ -353,15 +318,6 @@ describe('transformEmbeddingGemma2AudioStateDict', () => {
     ...Object.fromEntries(UNTOUCHED.map((name) => [name, ZERO])),
     ...Object.assign({}, ...CLIPPED.map((p) => bound(p, [-1, 1, -2, 2]))),
     ...Object.assign({}, ...FUSED.map((p) => bound(p, [-3, 3, -4, 4]))),
-    // [c0, 1, 3, 3] and [c1, c0, 3, 3], values 1 … 18.
-    [`${sub}layer0.conv.weight`]: {
-      values: Array.from({ length: 18 }, (_, i) => i + 1),
-      shape: [2, 1, 3, 3],
-    },
-    [`${sub}layer1.conv.weight`]: {
-      values: Array.from({ length: 18 }, (_, i) => i + 1),
-      shape: [1, 2, 3, 3],
-    },
     [`${T}.feed_forward1.post_layer_norm.weight`]: { values: [2, 4, 6, 8], shape: [4] },
     [`${T}.feed_forward2.post_layer_norm.weight`]: { values: [1, 3, 5, 7], shape: [4] },
     [`${T}.self_attn.q_proj.linear.weight`]: grid(0, 4, 4),
@@ -374,49 +330,22 @@ describe('transformEmbeddingGemma2AudioStateDict', () => {
     },
     // softplus(0) = ln 2, so each q scale is 4^-½ = 0.5.
     [`${T}.self_attn.per_dim_scale`]: { values: [0, 0, 0, 0], shape: [4] },
-    // [hidden, 1, K]: channel c holds taps 2c + 1, 2c + 2.
-    [`${T}.lconv1d.depthwise_conv1d.weight`]: {
-      values: [1, 2, 3, 4, 5, 6, 7, 8],
-      shape: [4, 1, 2],
-    },
   };
-  it.for(DTYPES)('maps a $dtype checkpoint', async ({ dtype, type, elemBytes }) => {
+  it.for(DTYPES)('maps a $dtype checkpoint', async ({ dtype, elemBytes }) => {
     const sd = await checkpoint(dtype, CHECKPOINT);
     const total = sd.totalBytes();
-    const before = new Map(sd.tensors);
     const get = mapAndCheck(
       sd,
       (s) => transformEmbeddingGemma2AudioStateDict(s, '', cfg),
       UNTOUCHED,
       [
-        `${sub}layer0.conv.weight`,
-        `${sub}layer1.conv.weight`,
         `${T}.feed_forward1.post_layer_norm.weight`,
         `${T}.feed_forward2.post_layer_norm.weight`,
         ...[...FUSED, ...CLIPPED].flatMap((c) => BOUNDS.map((b) => `${c}.${b}`)),
         `${T}.self_attn.rel`,
         `${T}.self_attn.q_scale`,
-        `${T}.lconv1d.depthwise_conv1d.weight`,
       ],
     );
-
-    // conv0 only folds its taps: the source tensor, reshaped.
-    const source = before.get(`${sub}layer0.conv.weight`)!;
-    const conv0 = get(`${sub}layer0.conv.weight`);
-    expect(conv0.shape).toEqual([2, 9]);
-    expect(conv0.byteLength).toBe(18 * elemBytes);
-    if (source.kind === 'quant' || conv0.kind === 'quant')
-      throw new Error('expected float tensors');
-    expect([conv0.kind, conv0.dtype]).toEqual([source.kind, source.dtype]);
-
-    // Tap k of channel c moves from c·9 + k to k·2 + c.
-    const conv1 = get(`${sub}layer1.conv.weight`);
-    expect(conv1.shape).toEqual([1, 18]);
-    expect(conv1.byteLength).toBe(18 * elemBytes);
-    expect(await contents(conv1)).toEqual({
-      type,
-      values: [1, 10, 2, 11, 3, 12, 4, 13, 5, 14, 6, 15, 7, 16, 8, 17, 9, 18],
-    });
 
     // Times the residual weight 0.5, so f32 on every checkpoint.
     for (const [name, values] of [
@@ -464,12 +393,6 @@ describe('transformEmbeddingGemma2AudioStateDict', () => {
     expect(qScaleValues.type).toBe('f32');
     qScaleValues.values.forEach((v) => expect(v).toBeCloseTo(0.5, 6));
 
-    // [hidden, 1, K] → [K, hidden]: tap 0 of every channel, then tap 1.
-    const lconv = get(`${T}.lconv1d.depthwise_conv1d.weight`);
-    expect(lconv.shape).toEqual([2, 4]);
-    expect(lconv.byteLength).toBe(8 * elemBytes);
-    expect(await contents(lconv)).toEqual({ type, values: [1, 3, 5, 7, 2, 4, 6, 8] });
-
     expect(sd.totalBytes()).toBe(total);
   });
 
@@ -515,26 +438,5 @@ describe('transformEmbeddingGemma2AudioStateDict', () => {
         });
       }
     }
-  });
-
-  it('reorders the convs quantized as rows [out, everything else] by their values', async () => {
-    const conv1 = `${sub}layer1.conv.weight`;
-    const depthwise = `${T}.lconv1d.depthwise_conv1d.weight`;
-    const sd = await checkpoint('F32', CHECKPOINT);
-    await storeAsQuantizedRows(sd, conv1, CHECKPOINT[conv1]!.values, 1);
-    await storeAsQuantizedRows(sd, depthwise, CHECKPOINT[depthwise]!.values, 4);
-    transformEmbeddingGemma2AudioStateDict(sd, '', cfg);
-    // The same values as from the float checkpoint: tap k of channel c at
-    // k·2 + c, and tap 0 of every channel, then tap 1.
-    expect(sd.tensors.get(conv1)!.shape).toEqual([1, 18]);
-    expect(await contents(sd.tensors.get(conv1)!)).toEqual({
-      type: 'f32',
-      values: [1, 10, 2, 11, 3, 12, 4, 13, 5, 14, 6, 15, 7, 16, 8, 17, 9, 18],
-    });
-    expect(sd.tensors.get(depthwise)!.shape).toEqual([2, 4]);
-    expect(await contents(sd.tensors.get(depthwise)!)).toEqual({
-      type: 'f32',
-      values: [1, 3, 5, 7, 2, 4, 6, 8],
-    });
   });
 });

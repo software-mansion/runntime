@@ -1,25 +1,44 @@
 /** Every entry in `models` has a parity manifest, with inputs and
  *  thresholds. Runs without a GPU, so CI holds a new model to it. */
 import { describe, expect, it } from 'vitest';
+import { DEPTHART_B_PARITY, DEPTHART_S_PARITY } from '../zoo/depthart/parity.manifest.ts';
+import { EMBEDDINGGEMMA2_PARITY } from '../zoo/embeddinggemma2/parity.manifest.ts';
 import { MINILM_PARITY } from '../zoo/minilm/parity.manifest.ts';
 import { MOBILENETV4_PARITY } from '../zoo/mobilenetv4/parity.manifest.ts';
+import { MOONSHINE_STREAMING_TINY_PARITY } from '../zoo/moonshine-streaming/parity.manifest.ts';
+import { MOONSHINE_BASE_PARITY, MOONSHINE_TINY_PARITY } from '../zoo/moonshine/parity.manifest.ts';
+import { PRIVACY_FILTER_PARITY } from '../zoo/privacy-filter/parity.manifest.ts';
+import {
+  REVERB_FP16_PARITY,
+  REVERB_FP32_PARITY,
+  REVERB_INT4_PARITY,
+  REVERB_INT8_PARITY,
+} from '../zoo/reverb/parity.manifest.ts';
 import { covers, modelEntries, type ParityManifest } from './manifest.ts';
 
-const MANIFESTS: readonly ParityManifest[] = [MINILM_PARITY, MOBILENETV4_PARITY];
+const MANIFESTS: readonly ParityManifest[] = [
+  DEPTHART_S_PARITY,
+  DEPTHART_B_PARITY,
+  EMBEDDINGGEMMA2_PARITY,
+  MINILM_PARITY,
+  MOBILENETV4_PARITY,
+  MOONSHINE_TINY_PARITY,
+  MOONSHINE_BASE_PARITY,
+  MOONSHINE_STREAMING_TINY_PARITY,
+  PRIVACY_FILTER_PARITY,
+  REVERB_FP32_PARITY,
+  REVERB_FP16_PARITY,
+  REVERB_INT8_PARITY,
+  REVERB_INT4_PARITY,
+];
 
 /** Families in `models` without a manifest, by the start of their entries'
  *  paths. A family leaves the list with its manifest. A new model is never
  *  added here: it lands with a manifest. */
 const PENDING = [
-  'embedding.EMBEDDINGGEMMA_2',
-  'privacyFilter.PRIVACY_FILTER',
-  'speechToText.MOONSHINE',
-  'speechToText.MOONSHINE_STREAMING',
-  'textToSpeech.REVERB',
   'objectDetection.YOLO26',
   'instanceSegmentation.YOLO26_SEG',
   'keypointDetection.YOLO26_POSE',
-  'depthEstimation.DEPTHART',
 ];
 
 const variants = MANIFESTS.flatMap((manifest) => manifest.variants);

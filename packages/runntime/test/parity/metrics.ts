@@ -1,5 +1,6 @@
 /** The numbers a parity test compares: how far an output is from its
- *  reference, and how a ranking differs from the reference ranking. */
+ *  reference, how a ranking differs from the reference ranking, and how
+ *  texts and the spans found in them differ from the reference's. */
 
 /** Cosine similarity of two vectors of the same length. */
 export function cosine(a: ArrayLike<number>, b: ArrayLike<number>): number {
@@ -95,4 +96,124 @@ export function missing(
   const gaps: number[] = [];
   for (const item of wanted) if (!have.has(item)) gaps.push(scores[item]! - best);
   return split(gaps, margin);
+}
+
+/** Vectors on the two sides of a ranking: each asking vector ranks the
+ *  ranked ones by dot product. */
+export interface RankingVectors {
+  readonly asking: readonly ArrayLike<number>[];
+  readonly ranked: readonly ArrayLike<number>[];
+}
+
+const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => {
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) sum += a[i]! * b[i]!;
+  return sum;
+};
+
+/** How the top-k rankings `got` gives differ from the reference's, summed
+ *  over the asking vectors: the positions that hold another item, and the
+ *  items missing from the top k. `ranking` is the reference top k of each
+ *  asking vector, [asking · k]. The gaps come from the scores of `want`. */
+export function rankingDifferences(
+  got: RankingVectors,
+  want: RankingVectors,
+  ranking: ArrayLike<number>,
+  k: number,
+  margin: number,
+): { positions: Differences; items: Differences } {
+  const total = { positions: { count: 0, nearTies: 0 }, items: { count: 0, nearTies: 0 } };
+  got.asking.forEach((asking, q) => {
+    const gotTopK = topK(
+      got.ranked.map((item) => dot(asking, item)),
+      k,
+    );
+    const wantTopK = Array.from({ length: k }, (_, i) => ranking[q * k + i]!);
+    const wantScores = want.ranked.map((item) => dot(want.asking[q]!, item));
+    const positions = rankMismatches(gotTopK, wantTopK, wantScores, margin);
+    const items = missing(gotTopK, wantTopK, wantScores, margin);
+    total.positions.count += positions.count;
+    total.positions.nearTies += positions.nearTies;
+    total.items.count += items.count;
+    total.items.nearTies += items.nearTies;
+  });
+  return total;
+}
+
+/** The words of `text` as WER counts them: lower case, with punctuation
+ *  dropped and apostrophes kept. */
+export function words(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}' ]+/gu, ' ')
+    .split(' ')
+    .filter((word) => word !== '');
+}
+
+/** The fewest insertions, deletions and substitutions that turn `a` into `b`. */
+export function editDistance<T>(a: readonly T[], b: readonly T[]): number {
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) {
+      next.push(
+        Math.min(row[j]! + 1, next[j - 1]! + 1, row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1)),
+      );
+    }
+    row = next;
+  }
+  return row[b.length]!;
+}
+
+/** Word error rate of `hypotheses` against `references`, text by text: the
+ *  word edits over the reference words, both summed over the texts. When
+ *  the references hold no word it is NaN, or Infinity if a hypothesis holds
+ *  one. */
+export function wer(hypotheses: readonly string[], references: readonly string[]): number {
+  if (hypotheses.length !== references.length) {
+    throw new Error(`wer: ${hypotheses.length} hypotheses for ${references.length} references`);
+  }
+  let edits = 0;
+  let total = 0;
+  references.forEach((reference, i) => {
+    const want = words(reference);
+    edits += editDistance(words(hypotheses[i]!), want);
+    total += want.length;
+  });
+  return edits / total;
+}
+
+/** A labeled stretch of a text, from `start` up to `end`, both UTF-16
+ *  string indices. */
+export interface Span {
+  readonly label: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+/** F1 of the spans in `got` against those in `want`, text by text: a span
+ *  matches one with the same label, start and end, and each span matches
+ *  once. The matches and the spans of both sides are summed over the texts.
+ *  NaN when neither side holds a span. */
+export function spanF1(
+  got: readonly (readonly Span[])[],
+  want: readonly (readonly Span[])[],
+): number {
+  if (got.length !== want.length) {
+    throw new Error(`spanF1: spans of ${got.length} texts for ${want.length} references`);
+  }
+  const key = ({ label, start, end }: Span) => `${start}:${end}:${label}`;
+  let matches = 0;
+  let total = 0;
+  want.forEach((spans, i) => {
+    const left = new Map<string, number>();
+    for (const span of spans) left.set(key(span), (left.get(key(span)) ?? 0) + 1);
+    for (const span of got[i]!) {
+      const count = left.get(key(span)) ?? 0;
+      if (count > 0) matches++;
+      left.set(key(span), count - 1);
+    }
+    total += got[i]!.length + spans.length;
+  });
+  return (2 * matches) / total;
 }
