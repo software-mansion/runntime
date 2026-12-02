@@ -1,7 +1,8 @@
 /** gpuExecutor's buffer lifetimes: intermediates go back to its pool, a warm
  *  graph allocates nothing, dispose() frees every buffer it made, and trim()
- *  drops what the last call did not use. And its submits in a warm-up, which
- *  wait for an async pipeline compile and keep their order. */
+ *  drops what the last call did not use, and an eval that throws leaves
+ *  nothing queued or held. And its submits in a warm-up, which wait for an
+ *  async pipeline compile and keep their order. */
 import tgpu from 'typegpu';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { setAsyncCompile, withAsyncCompile } from '../../../src/core/gpu/asyncCompile.ts';
@@ -325,6 +326,91 @@ describe('gpuExecutor trim', () => {
     replay();
     expect(await root.device.popErrorScope()).toBeNull();
     expectClose(await got, ref(next, rows));
+  });
+});
+
+describe('gpuExecutor after an eval that throws', () => {
+  const ROWS = 4;
+
+  /** x · a + x · b in f64, x [ROWS, K]. */
+  function sumRef(x: Float32Array): Float64Array {
+    const out = new Float64Array(ROWS * K);
+    for (let i = 0; i < ROWS; i++) {
+      for (let j = 0; j < K; j++) {
+        let s = 0;
+        for (let k = 0; k < K; k++) s += x[i * K + k]! * (a[k * K + j]! + b[k * K + j]!);
+        out[i * K + j] = s;
+      }
+    }
+    return out;
+  }
+
+  /** One call the way a model runner makes it: upload x, compute
+   *  x · a + x · b, then free the upload and give the result back to the
+   *  pool, whether the eval threw or not. Two dispatches read x, so each
+   *  call builds two bind groups. */
+  async function call(
+    ex: RunntimeExecutor,
+    weights: { a: Value; b: Value },
+    x: Float32Array,
+  ): Promise<Float32Array> {
+    const input = tensor(root, x, matrix(ROWS, K));
+    let out: Value | undefined;
+    try {
+      out = add(matmul(input, weights.a), matmul(input, weights.b));
+      return await toArray(out, ex);
+    } finally {
+      if (out) ex.releaseValues([out]);
+      input.buffer.destroy();
+    }
+  }
+
+  const injected = (): never => {
+    throw new Error('injected');
+  };
+
+  it.for<{ name: string; inject(): void }>([
+    {
+      // The first dispatch is queued and holds its output.
+      name: 'the second dispatch',
+      inject: () => {
+        const create = root.createBindGroup.bind(root);
+        let calls = 0;
+        vi.spyOn(root, 'createBindGroup').mockImplementation(((...args: unknown[]) =>
+          ++calls === 2 ? injected() : Reflect.apply(create, root, args)) as typeof create);
+      },
+    },
+    {
+      // In the encode: every dispatch is queued.
+      name: 'createBindGroup',
+      inject: () => void vi.spyOn(root.device, 'createBindGroup').mockImplementationOnce(injected),
+    },
+    {
+      name: 'createCommandEncoder',
+      inject: () =>
+        void vi.spyOn(root.device, 'createCommandEncoder').mockImplementationOnce(injected),
+    },
+    {
+      name: 'queue.submit',
+      inject: () => void vi.spyOn(root.device.queue, 'submit').mockImplementationOnce(injected),
+    },
+  ])('runs the next eval and holds no extra buffer, when $name throws', async ({ inject }) => {
+    const ex = freshExecutor();
+    onTestFinished(() => void vi.restoreAllMocks());
+    const weights = { a: upload(root, a, matrix(K, K)), b: upload(root, b, matrix(K, K)) };
+    for (let i = 0; i < WARM_RUNS; i++) await call(ex, weights, randomF32(ROWS * K, 30 + i));
+    const before = liveBuffers();
+
+    inject();
+    await expect(call(ex, weights, randomF32(ROWS * K, 40))).rejects.toThrow('injected');
+    vi.restoreAllMocks();
+
+    const x = randomF32(ROWS * K, 41);
+    root.device.pushErrorScope('validation');
+    const got = await call(ex, weights, x);
+    expect(await root.device.popErrorScope()).toBeNull();
+    expectClose(got, sumRef(x));
+    expect(buffersSince(before)).toEqual([]);
   });
 });
 

@@ -5,11 +5,17 @@ import { materialized, type GpuBufferRef, type Value } from '../../../src/core/g
 import { materializedHwc4Input, materializedInput } from './values.ts';
 
 /** An executor that hands out stub buffers and logs every call, one line each:
- *  `a → #0` for a dispatch, `release #0`, `copy #0 → #1 @144`, `submit`.
+ *  `a → #0` for a dispatch, `release #0`, `copy #0 → #1 @144`, `submit`,
+ *  `drop` for dropQueued.
  *  Buffers it acquires are #0, #1, … in order; caller-owned ones go by the
  *  name of their Value. It throws on a release of a buffer it does not hold
- *  and on a dispatch that reads a released one. */
-function recorder(names: Record<string, Value>, { copyInto = false } = {}) {
+ *  and on a dispatch that reads a released one. With `failAt`, its
+ *  `failAt`-th acquire, dispatch, copy or submit throws 'injected', counted
+ *  from 1. */
+function recorder(
+  names: Record<string, Value>,
+  { copyInto = false, failAt = 0 }: { copyInto?: boolean; failAt?: number } = {},
+) {
   const nodeName = new Map<Value, string>();
   const bufName = new Map<GpuBufferRef, string>();
   for (const [name, v] of Object.entries(names)) {
@@ -20,9 +26,14 @@ function recorder(names: Record<string, Value>, { copyInto = false } = {}) {
   const held = new Set<GpuBufferRef>();
   const released = new Set<GpuBufferRef>();
   let acquired = 0;
+  let calls = 0;
+  const count = () => {
+    if (++calls === failAt) throw new Error('injected');
+  };
 
   const ex: Executor = {
     acquireOutput() {
+      count();
       const buf = {} as GpuBufferRef;
       bufName.set(buf, `#${acquired++}`);
       held.add(buf);
@@ -34,6 +45,7 @@ function recorder(names: Record<string, Value>, { copyInto = false } = {}) {
       log.push(`release ${bufName.get(buf)}`);
     },
     dispatch(node, inputs, out, extras) {
+      count();
       for (const buf of inputs) {
         if (released.has(buf))
           throw new Error(`${nodeName.get(node)} reads released ${bufName.get(buf)}`);
@@ -44,15 +56,20 @@ function recorder(names: Record<string, Value>, { copyInto = false } = {}) {
       log.push(line);
     },
     submit() {
+      count();
       log.push('submit');
+    },
+    dropQueued() {
+      log.push('drop');
     },
   };
   if (copyInto) {
     ex.copyInto = (src, dst, _srcShape, _dstShape, base) => {
+      count();
       log.push(`copy ${bufName.get(src)} → ${bufName.get(dst)} @${base}`);
     };
   }
-  return { ex, log, held: () => [...held].map((buf) => bufName.get(buf)) };
+  return { ex, log, calls: () => calls, held: () => [...held].map((buf) => bufName.get(buf)) };
 }
 
 describe('evalValues', () => {
@@ -302,4 +319,84 @@ describe('concat elision', () => {
     evalValues([c], ex);
     expect(log).toEqual(['a → #0', 'b → #1', 'c → #2', 'release #0', 'release #1', 'submit']);
   });
+});
+
+describe('an eval that throws partway', () => {
+  it.each<{ name: string; copyInto?: boolean; build(): Record<string, Value>; targets: string[] }>([
+    {
+      name: 'a node with two readers',
+      build: () => {
+        const a = add(materializedInput([2, 3]), 1);
+        const b = sigmoid(a);
+        const c = tanh(a);
+        return { a, b, c, d: add(b, c) };
+      },
+      targets: ['d'],
+    },
+    {
+      name: 'two targets',
+      build: () => {
+        const a = add(materializedInput([2, 3]), 1);
+        return { a, b: sigmoid(a) };
+      },
+      targets: ['a', 'b'],
+    },
+    {
+      name: 'writeRows into a caller-owned buffer',
+      build: () => {
+        const cache = materializedInput([8, 4]);
+        const kNew = add(materializedInput([2, 4]), 1);
+        const k = writeRows(cache, kNew, 3);
+        return { cache, kNew, k, y: sigmoid(k) };
+      },
+      targets: ['y'],
+    },
+    {
+      name: 'a fused residual add in a concat',
+      copyInto: true,
+      build: () => {
+        const x = image(4);
+        const a = conv(x, 4);
+        const y = add(x, a);
+        const b = conv(x, 4);
+        return { x, a, y, b, c: cat([y, b], 0) };
+      },
+      targets: ['c'],
+    },
+    {
+      name: 'a concat with a copied input',
+      copyInto: true,
+      build: () => {
+        const a = conv(image(8), 4);
+        const b = conv(image(8), 4);
+        return { a, b, c: cat([a, b], 0), t: tanh(a) };
+      },
+      targets: ['c', 't'],
+    },
+  ])(
+    'with $name, drops the queue and holds no buffer, whichever call throws',
+    ({ build, targets, copyInto }) => {
+      // The executor calls of an eval that does not throw: one failure each.
+      const whole = build();
+      const counter = recorder(whole, { copyInto });
+      evalValues(
+        targets.map((t) => whole[t]!),
+        counter.ex,
+      );
+      for (let failAt = 1; failAt <= counter.calls(); failAt++) {
+        const names = build();
+        const rec = recorder(names, { copyInto, failAt });
+        const outs = targets.map((t) => names[t]!);
+        // 'injected', not the recorder's own error for a release of a buffer
+        // the eval does not hold.
+        expect(() => evalValues(outs, rec.ex)).toThrow('injected');
+        expect(rec.log.filter((line) => line === 'drop')).toEqual(['drop']);
+        expect(rec.log).not.toContain('submit');
+        expect(rec.held()).toEqual([]);
+        // A caller that frees its materialized targets in a finally must not
+        // free a buffer the eval already gave back.
+        for (const out of outs) expect(out.state).not.toBe('materialized');
+      }
+    },
+  );
 });

@@ -326,6 +326,7 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
     dispose: () => {
       frozen = false;
       disposals++;
+      handles.length = 0;
       pool.dispose();
       for (const b of owned.splice(0)) b.destroy();
       handleCache.clear();
@@ -365,6 +366,9 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
         submitBatch(handles);
       }
       if (capturing) capturing.push(...handles);
+      handles.length = 0;
+    },
+    dropQueued: () => {
       handles.length = 0;
     },
     /** Copies one concat input the driver could not elide; hwc4 needs a

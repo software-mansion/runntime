@@ -28,6 +28,9 @@ export interface Executor {
     dstBase: number,
   ): void;
   submit(): void;
+  /** Forgets the dispatches queued since the last submit. evalValues calls
+   *  it when an eval throws partway, so the next submit does not run them. */
+  dropQueued?(): void;
 }
 
 export interface Releaser {
@@ -60,6 +63,10 @@ function collectPending(targets: readonly Value[]): Value[] {
 
 const IN_PLACE_OPS = new Set(['writeRows']);
 
+/** Evaluates every pending Value `targets` depend on, in one submit. When a
+ *  dispatch or the submit throws, the eval is undone: the queued dispatches
+ *  are dropped, the buffers it acquired go back to the executor, and the
+ *  Values it materialized are marked released. */
 export function evalValues(targets: readonly Value[], ex: Executor): void {
   const order = collectPending(targets);
   const produced = new Set<Value>(order);
@@ -175,18 +182,27 @@ export function evalValues(targets: readonly Value[], ex: Executor): void {
     }
   }
 
+  /** Buffers this eval acquired and has not released, with the shape each
+   *  was acquired for. */
+  const held = new Map<GpuBufferRef, ValueMeta>();
+  const acquire = (shape: ValueMeta): GpuBufferRef => {
+    const buf = ex.acquireOutput(shape);
+    held.set(buf, shape);
+    return buf;
+  };
+
   // Acquired by the first elided writer, always before the concat itself.
   const holderBuf = new Map<Value, GpuBufferRef>();
   const bufferFor = (holder: Value) => {
     let buf = holderBuf.get(holder);
     if (buf === undefined) {
-      buf = ex.acquireOutput(holder.shape);
+      buf = acquire(holder.shape);
       holderBuf.set(holder, buf);
     }
     return buf;
   };
 
-  order.forEach((v, i) => {
+  const dispatchNode = (v: Value, i: number): void => {
     const aliasedConv = addAlias.get(v);
     if (IN_PLACE_OPS.has(v.pending!.op)) {
       // In-place op: writes rows of its first input's caller-owned buffer.
@@ -233,7 +249,7 @@ export function evalValues(targets: readonly Value[], ex: Executor): void {
       v.setMaterialized(buf);
     } else {
       const slot = concatInto.get(v);
-      const out = slot !== undefined ? bufferFor(slot.holder) : ex.acquireOutput(v.shape);
+      const out = slot !== undefined ? bufferFor(slot.holder) : acquire(v.shape);
       const inputs = v.pending!.inputs.map((input) => input.buffer);
       const addend = fusedAddend.get(v);
       const extras: DispatchExtras | undefined =
@@ -258,12 +274,26 @@ export function evalValues(targets: readonly Value[], ex: Executor): void {
         !IN_PLACE_OPS.has(input.pending!.op) &&
         !ownedElsewhere.has(input)
       ) {
+        held.delete(input.buffer);
         ex.releaseOutput(input.buffer, input.shape);
         input.markReleased(); // any later use of this Value now fails loudly
       }
     }
-  });
-  ex.submit();
+  };
+
+  try {
+    order.forEach(dispatchNode);
+    ex.submit();
+  } catch (err) {
+    ex.dropQueued?.();
+    for (const [buf, shape] of held) ex.releaseOutput(buf, shape);
+    for (const v of order) {
+      if (v.state === 'materialized') {
+        v.markReleased('the eval that computed it threw, so its buffer went back to the pool');
+      }
+    }
+    throw err;
+  }
 }
 
 export async function toArray(value: Value, ex: Executor & Readback): Promise<Float32Array> {
