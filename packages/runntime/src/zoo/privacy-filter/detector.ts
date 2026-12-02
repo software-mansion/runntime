@@ -27,8 +27,8 @@ const BLOCKS = 8;
 const EXPERTS = 128;
 const LOGITS = 33;
 
-/** A model and the executor it runs on. One call at a time: the caller
- *  queues them. */
+/** A model and the executor it runs on. Calls may overlap: each one makes
+ *  its uploads, queues its dispatches and submits before it first waits. */
 export interface LogitsRunner {
   /** One forward pass: the logits of every token, [T · 33]. */
   logits(tokenIds: readonly number[]): Promise<Float32Array>;
@@ -72,6 +72,12 @@ export function createLogitsRunner(model: EagerModel): LogitsRunner {
 
 const mismatch = (message: string) => checkpointMismatch('privacy-filter weights', message);
 
+/** Loads a Privacy Filter checkpoint onto the initRunntime() default device
+ *  and returns its runner. Takes the Hub file, with transformers tensor
+ *  names and no metadata, or an exported one, unquantized or int8 / int4.
+ *  Unquantized weights run in f16 where the device has `shader-f16`. Makes
+ *  one warm-up call unless `opts.warmUp` is false. Throws a RunntimeError
+ *  `CHECKPOINT_MISMATCH` when the file is not a Privacy Filter checkpoint. */
 export async function loadPrivacyFilterModel(
   sd: LazyStateDict,
   opts: ModelLoadOptions = {},
@@ -148,6 +154,11 @@ export async function loadPrivacyFilterModel(
   return { ...runner, weightFormat: formatLabel };
 }
 
+/** Loads a Privacy Filter checkpoint as loadPrivacyFilterModel does and
+ *  puts the tokenizer and the Viterbi decoder around it: `detect(text)` is
+ *  one forward pass and returns the spans found. `opts.biases` are added to
+ *  the decoder's transition scores, all zero by default. `dispose()` frees
+ *  the weights and the executor's buffers. */
 export async function createDetector(
   sd: LazyStateDict,
   opts: ModelLoadOptions & { biases?: ViterbiBiases } = {},
