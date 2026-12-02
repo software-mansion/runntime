@@ -1,6 +1,7 @@
 /** GPU memory leak checks: each zoo model, built small with random weights,
  *  must free every GPU buffer it made on dispose, and must stop allocating
- *  once warm. */
+ *  once warm. A model that takes any input length must also hold the buffers
+ *  of one length only. */
 import type { TgpuRoot } from 'typegpu';
 import { describe, expect, it } from 'vitest';
 import { matrix, tensor3d, toArray } from '../../src/core/index.ts';
@@ -17,6 +18,7 @@ import { MINILM_L6 } from '../../src/zoo/minilm/config.ts';
 import { createMinilmEmbedCore } from '../../src/zoo/minilm/embedCore.ts';
 import { MinilmModel } from '../../src/zoo/minilm/model.ts';
 import { MobileNetV4Model } from '../../src/zoo/mobilenetv4/model.ts';
+import { EagerModel as PrivacyFilterModel } from '../../src/zoo/privacy-filter/model.ts';
 import { buffersSince, gpu, liveBuffers, randomF32, repeated, requireFeature } from '../gpu.ts';
 import { CFG as HIGGS_ENCODER_CFG } from './higgs/encoderCheckpoint.ts';
 import { loadRandomWeights } from './randomWeights.ts';
@@ -29,7 +31,8 @@ const STEADY_CALLS = 20;
 
 /** A model as its runner holds it: one call, and the dispose that frees it. */
 interface Runner {
-  call(): Promise<unknown>;
+  /** `length` is the input length, for a model that takes any. */
+  call(length?: number): Promise<unknown>;
   dispose(): void;
 }
 
@@ -41,6 +44,8 @@ interface LeakCase {
   leftOnDispose?: string[];
   /** Buffers a known leak, not fixed yet, leaves behind on every warm call. */
   leftPerCall?: string[];
+  /** Input lengths to run in turn, for a model that takes any. */
+  lengths?: number[];
 }
 
 /** all-MiniLM-L6-v2 at two layers and a small vocab: the replay path for one
@@ -90,6 +95,16 @@ const TINY_HIGGS_ENCODER = {
   ...HIGGS_ENCODER_CFG,
   acoustic: { ...HIGGS_ENCODER_CFG.acoustic, strides: [3, 4] },
 };
+
+/** The Privacy Filter with one block and four experts. The width stays 640,
+ *  the network has it fixed. */
+const TINY_PRIVACY_FILTER = {
+  blocks: 1,
+  experts: 4,
+  vocab: 64,
+  logits: 33,
+  weightFormat: 'f32',
+} as const;
 
 /** The codec decoder Reverb's codes need: 8 codebooks of 1024. */
 const REVERB_CODEC = { ...TINY_HIGGS, codebooks: 8, codebookSize: 1024 };
@@ -224,6 +239,18 @@ const CASES: LeakCase[] = [
       };
     },
   },
+  {
+    name: 'Privacy Filter',
+    build(root) {
+      const model = new PrivacyFilterModel(TINY_PRIVACY_FILTER);
+      loadRandomWeights(model, root);
+      return {
+        call: (length = 5) => toArray(model.forward(Array.from({ length }, (_, i) => i + 1))),
+        dispose: () => model.dispose(),
+      };
+    },
+    lengths: [5, 9, 17],
+  },
 ];
 
 describe.for(CASES)('$name', ({ build, needs, leftOnDispose = [], leftPerCall = [] }) => {
@@ -252,6 +279,31 @@ describe.for(CASES)('$name', ({ build, needs, leftOnDispose = [], leftPerCall = 
       const before = liveBuffers();
       for (let i = 0; i < STEADY_CALLS; i++) await runner.call();
       expect(buffersSince(before)).toEqual(repeated(leftPerCall, STEADY_CALLS));
+    } finally {
+      runner.dispose();
+    }
+  });
+});
+
+const VARIABLE_LENGTH_CASES = CASES.filter((c) => c.lengths !== undefined);
+
+describe.for(VARIABLE_LENGTH_CASES)('$name', ({ build, needs, lengths = [] }) => {
+  it('keeps the buffers of the last length only', async (ctx) => {
+    const { root } = await gpu();
+    if (needs) requireFeature(ctx, root, needs);
+    const [first, ...others] = lengths;
+    // A throwaway run of every length first: the device keeps the dims
+    // uniforms of each for good.
+    const throwaway = build(root);
+    for (const length of lengths) await throwaway.call(length);
+    throwaway.dispose();
+
+    const runner = build(root);
+    try {
+      for (let i = 0; i < WARM_CALLS; i++) await runner.call(first);
+      const oneLength = liveBuffers().size;
+      for (const length of [...others, first]) await runner.call(length);
+      expect(liveBuffers().size).toBe(oneLength);
     } finally {
       runner.dispose();
     }
