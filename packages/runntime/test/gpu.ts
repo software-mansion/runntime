@@ -36,10 +36,19 @@ export function liveBuffers(): ReadonlySet<GPUBuffer> {
   return new Set(live);
 }
 
+const sizeAndUsage = (b: GPUBuffer) => `${b.size} B, usage ${b.usage}`;
+
 /** Size and usage of each live buffer missing from `before`, so a failure
  *  names what leaked. */
 export function buffersSince(before: ReadonlySet<GPUBuffer>): string[] {
-  return [...live].filter((b) => !before.has(b)).map((b) => `${b.size} B, usage ${b.usage}`);
+  return [...live].filter((b) => !before.has(b)).map(sizeAndUsage);
+}
+
+/** Size and usage of every live buffer, sorted. Two of these compare what is
+ *  alive, where a call may have swapped a buffer for one like it, and a
+ *  failure names what leaked. */
+export function liveBufferSizes(): string[] {
+  return [...live].map(sizeAndUsage).sort();
 }
 
 /** What `buffersSince` lists after `times` runs that each leave `perRun`. */

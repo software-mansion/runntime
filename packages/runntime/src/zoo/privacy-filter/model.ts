@@ -74,15 +74,21 @@ export class EagerModel extends nn.Module<[ModelInputs], Value> {
   }
 
   /** Uploads what one forward reads: the embedded rows and the rope tables
-   *  for this many tokens. The caller destroys all three after the forward. */
+   *  for this many tokens. The caller destroys all three after the forward.
+   *  When an upload throws, the ones already made are destroyed. */
   inputs(tokenIds: readonly number[]): ModelInputs {
     const T = tokenIds.length;
     const { cosE, sinE } = ropeConstants(T);
-    return {
-      x: this.embedding.forward(tokenIds),
-      cos: tensor(cosE, [T, HEAD]),
-      sin: tensor(sinE, [T, HEAD]),
-    };
+    const x = this.embedding.forward(tokenIds);
+    let cos: Value | undefined;
+    try {
+      cos = tensor(cosE, [T, HEAD]);
+      return { x, cos, sin: tensor(sinE, [T, HEAD]) };
+    } catch (err) {
+      x.buffer.destroy();
+      cos?.buffer.destroy();
+      throw err;
+    }
   }
 
   /** The logits of every token, [T, logits]. */

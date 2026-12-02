@@ -3,7 +3,7 @@
  *  once warm. A model that takes any input length must also hold the buffers
  *  of one length only. */
 import type { TgpuRoot } from 'typegpu';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { matrix, tensor3d, toArray } from '../../src/core/index.ts';
 import { tensor } from '../../src/core/gpu/buffers.ts';
 import { gpuExecutor } from '../../src/core/gpu/eval.ts';
@@ -20,7 +20,15 @@ import { MinilmModel } from '../../src/zoo/minilm/model.ts';
 import { MobileNetV4Model } from '../../src/zoo/mobilenetv4/model.ts';
 import { createLogitsRunner } from '../../src/zoo/privacy-filter/detector.ts';
 import { EagerModel as PrivacyFilterModel } from '../../src/zoo/privacy-filter/model.ts';
-import { buffersSince, gpu, liveBuffers, randomF32, repeated, requireFeature } from '../gpu.ts';
+import {
+  buffersSince,
+  gpu,
+  liveBuffers,
+  liveBufferSizes,
+  randomF32,
+  repeated,
+  requireFeature,
+} from '../gpu.ts';
 import { CFG as HIGGS_ENCODER_CFG } from './higgs/encoderCheckpoint.ts';
 import { loadRandomWeights } from './randomWeights.ts';
 
@@ -247,7 +255,8 @@ const CASES: LeakCase[] = [
       loadRandomWeights(model, root);
       const runner = createLogitsRunner(model);
       return {
-        call: (length = 5) => runner.logits(Array.from({ length }, (_, i) => i + 1)),
+        // Ids stay under the vocab of 64 at any length.
+        call: (length = 5) => runner.logits(Array.from({ length }, (_, i) => (i % 63) + 1)),
         dispose: () => runner.dispose(),
       };
     },
@@ -303,9 +312,117 @@ describe.for(VARIABLE_LENGTH_CASES)('$name', ({ build, needs, lengths = [] }) =>
     const runner = build(root);
     try {
       for (let i = 0; i < WARM_CALLS; i++) await runner.call(first);
-      const oneLength = liveBuffers().size;
+      const oneLength = liveBufferSizes();
       for (const length of [...others, first]) await runner.call(length);
-      expect(liveBuffers().size).toBe(oneLength);
+      expect(liveBufferSizes()).toEqual(oneLength);
+    } finally {
+      runner.dispose();
+    }
+  });
+});
+
+/** Tokens of the call that goes over SMALL_BINDING_LIMIT partway. */
+const OVER_LIMIT_TOKENS = 65;
+/** A maxStorageBufferBindingSize, in bytes, between two buffers of a call of
+ *  OVER_LIMIT_TOKENS: the [65, 640] f32 upload is 166400 B and fits, the
+ *  [65, 1152] f32 query, key and value rows are 299520 B and do not. */
+const SMALL_BINDING_LIMIT = 200_000;
+
+const injected = (): never => {
+  throw new Error('injected');
+};
+
+/** Makes the `nth` createBuffer from now on throw, counted from 1. */
+function failCreateBuffer(root: TgpuRoot, nth: number): void {
+  const create = root.device.createBuffer.bind(root.device);
+  let calls = 0;
+  vi.spyOn(root.device, 'createBuffer').mockImplementation((descriptor) =>
+    ++calls === nth ? injected() : create(descriptor),
+  );
+}
+
+/** Ways one Privacy Filter call throws partway. */
+const FAILURES: {
+  name: string;
+  /** Tokens of the failing call. */
+  length: number;
+  /** Arranges the failure and returns what undoes it. */
+  arrange(root: TgpuRoot): () => void;
+  error: string;
+}[] = [
+  {
+    // The real case: a text long enough that an intermediate passes the
+    // device limit, after the dispatches before it are queued.
+    name: 'an intermediate is over the device limit',
+    length: OVER_LIMIT_TOKENS,
+    arrange(root) {
+      const limits = new Proxy(root.device.limits, {
+        get: (target, key) =>
+          key === 'maxStorageBufferBindingSize'
+            ? SMALL_BINDING_LIMIT
+            : Reflect.get(target, key, target),
+      });
+      Object.defineProperty(root.device, 'limits', { value: limits, configurable: true });
+      return () => Reflect.deleteProperty(root.device, 'limits');
+    },
+    error: 'maxStorageBufferBindingSize',
+  },
+  {
+    name: 'the second upload fails',
+    length: 5,
+    arrange(root) {
+      failCreateBuffer(root, 2);
+      return () => vi.restoreAllMocks();
+    },
+    error: 'injected',
+  },
+  {
+    name: 'the third upload fails',
+    length: 5,
+    arrange(root) {
+      failCreateBuffer(root, 3);
+      return () => vi.restoreAllMocks();
+    },
+    error: 'injected',
+  },
+  {
+    name: 'the submit fails',
+    length: 5,
+    arrange(root) {
+      vi.spyOn(root.device.queue, 'submit').mockImplementationOnce(injected);
+      return () => vi.restoreAllMocks();
+    },
+    error: 'injected',
+  },
+];
+
+describe.for(FAILURES)('Privacy Filter, when $name', ({ length, arrange, error }) => {
+  it('runs the next call and holds no extra buffer', async () => {
+    const { root } = await gpu();
+    const build = CASES.find((c) => c.name === 'Privacy Filter')!.build;
+    // A throwaway run of both lengths first: the device keeps the dims
+    // uniforms of each for good.
+    const throwaway = build(root);
+    await throwaway.call(5);
+    await throwaway.call(length);
+    throwaway.dispose();
+
+    const runner = build(root);
+    try {
+      const want = await runner.call(5);
+      for (let i = 1; i < WARM_CALLS; i++) await runner.call(5);
+      const warm = liveBufferSizes();
+
+      const undo = arrange(root);
+      onTestFinished(undo);
+      await expect(runner.call(length)).rejects.toThrow(error);
+      undo();
+
+      root.device.pushErrorScope('validation');
+      const got = await runner.call(5);
+      expect(await root.device.popErrorScope()).toBeNull();
+      expect(got).toEqual(want);
+      expect(liveBufferSizes()).toEqual(warm);
     } finally {
       runner.dispose();
     }
