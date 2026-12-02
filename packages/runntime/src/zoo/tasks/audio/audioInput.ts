@@ -4,7 +4,7 @@
  *  they run in the browser only. Importing the file is safe anywhere, the
  *  browser objects appear only inside the functions. */
 
-import { RunntimeError } from '../../../core/index.ts';
+import { RunntimeError } from '../../../core/internal.ts';
 
 /** Sample rate the speech models take. */
 export const SPEECH_SAMPLE_RATE = 16_000;

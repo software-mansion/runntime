@@ -1,7 +1,7 @@
 /** The copy kernels behind transpose, cat, slice, astype and the gathers.
  *  Inputs are uploads, so no copy is elided into a producer. */
 import { abSuite, type AbCase, type Version } from '../ab.ts';
-import type { Value } from '../../src/core/index.ts';
+import type { Value } from '../../src/core/internal.ts';
 import { chw, ids, mat, randHwc4, randMat } from './inputs.ts';
 
 function on(

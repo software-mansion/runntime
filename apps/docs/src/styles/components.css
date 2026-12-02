@@ -136,6 +136,11 @@ header.header {
   color: var(--text-primary);
 }
 
+/* A gap between a topic's label and its badge. */
+.sidebar-content .starlight-sidebar-topics-badge {
+  margin-inline-start: 0.5rem;
+}
+
 /* ── Table of contents ──────────────────────────────────────────────── */
 
 starlight-toc nav {
@@ -520,11 +525,11 @@ mobile-starlight-toc .toggle,
  * it taking its color from the link in both themes.
  * Squirrel outline from Lucide, ISC licensed.
  */
-.sidebar-content a .starlight-sidebar-topics-icon svg {
+.sidebar-content a[href*='/zoo/'] .starlight-sidebar-topics-icon svg {
   display: none;
 }
 
-.sidebar-content a .starlight-sidebar-topics-icon::after {
+.sidebar-content a[href*='/zoo/'] .starlight-sidebar-topics-icon::after {
   content: '';
   display: block;
   width: 1em;

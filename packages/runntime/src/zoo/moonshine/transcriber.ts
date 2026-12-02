@@ -21,7 +21,7 @@ import {
   type GpuPerfSink,
   type LazyStateDict,
   type Value,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
 import { presetFromStateDict, type MoonshineConfig } from './config.ts';
 import { splitIntoChunks, type ChunkOpts } from './chunking.ts';

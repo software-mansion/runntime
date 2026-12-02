@@ -3,7 +3,7 @@
  *  that bring the encoder output to its cross attention. Positions enter
  *  here, as the encoder carries none. */
 
-import { add, nn, slice, type Value } from '../../core/index.ts';
+import { add, nn, slice, type Value } from '../../core/internal.ts';
 import { MoonshineDecoder } from '../moonshine/decoder.ts';
 import type { MoonshineConfig } from '../moonshine/config.ts';
 import type { MoonshineStreamingConfig } from './config.ts';

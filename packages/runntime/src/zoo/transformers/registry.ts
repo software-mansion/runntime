@@ -5,7 +5,7 @@
  *  loader failures throw; fallbackToOnnx warns and uses ONNX instead. */
 
 import { AutoConfig, PreTrainedModel, type PretrainedConfig } from '@huggingface/transformers';
-import { isRunntimeError, RunntimeError } from '../../core/index.ts';
+import { isRunntimeError, RunntimeError } from '../../core/internal.ts';
 import { MINILM_MODEL_IDS, minilmLoader } from './minilm/loader.ts';
 import { PRIVACY_FILTER_MODEL_IDS, privacyFilterLoader } from './privacy-filter/loader.ts';
 import { MOONSHINE_MODEL_IDS, moonshineLoader } from './moonshine/loader.ts';

@@ -111,7 +111,7 @@ runs. Pages show only what users act on. A new error code goes in the
 error table.
 Failure: the docs build fails. A number that no run produced.
 
-**Repo-wide**: every export in `core` and `zoo` has a doc comment. A changed
+**Repo-wide**: every export in `core/index.ts` and `zoo` has a doc comment. A changed
 signature or default in either package says so in the PR and in the commit
 (`!` or `BREAKING CHANGE`). The lockfile follows dependency changes. The
 commit type and scope match the diff.
@@ -119,8 +119,9 @@ Failure: `--frozen-lockfile` fails in CI. A `fix` that also renames things.
 
 ## Walkthrough
 
-Before the findings, write the walkthrough. Treat `core` as a public
-package, just like `zoo`: an export a user can import is API.
+Before the findings, write the walkthrough. Treat `core/index.ts` as a
+public package, just like `zoo`: an export a user can import is API.
+`core/internal.ts` is not public.
 
 1. **What it introduces.** Two or three sentences in plain words: what a
    user or a model can do after this PR that they couldn't before.

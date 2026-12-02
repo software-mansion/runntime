@@ -14,7 +14,7 @@
  *  step. Module fields are named like the checkpoint; the token
  *  embedding lives here, as in HF, and doubles as the tied LM head. */
 
-import { chunk, nn, rope, slice, swigluChunk, writeRows, type Value } from '../../core/index.ts';
+import { chunk, nn, rope, slice, swigluChunk, writeRows, type Value } from '../../core/internal.ts';
 import type { MoonshineConfig } from './config.ts';
 import { ROPE_LAYOUT } from './rope.ts';
 

@@ -7,7 +7,7 @@
  *  weight-only LayerNorms serve here. Module fields are named like the
  *  checkpoint. */
 
-import { chunk, gelu, nn, type Value } from '../../core/index.ts';
+import { chunk, gelu, nn, type Value } from '../../core/internal.ts';
 import type { MoonshineStreamingConfig } from './config.ts';
 import { StreamingEmbedder } from './frontend.ts';
 

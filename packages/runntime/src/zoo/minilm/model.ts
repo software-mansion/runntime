@@ -14,7 +14,7 @@ import {
   uploadF32,
   type LazyStateDict,
   type Value,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { MINILM_L6, type MinilmConfig } from './config.ts';
 
 import { transformMinilmStateDict } from './stateDictHooks.ts';

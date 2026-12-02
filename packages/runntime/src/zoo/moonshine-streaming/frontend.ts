@@ -10,7 +10,7 @@
  *  left-pad kernel−1 zeros (causal), so each keeps ceil(T/2) frames; no
  *  activation after conv2. */
 
-import { asinh, layerNorm, mul, nn, silu, type Value } from '../../core/index.ts';
+import { asinh, layerNorm, mul, nn, silu, type Value } from '../../core/internal.ts';
 import type { MoonshineStreamingConfig } from './config.ts';
 
 const K = 5;

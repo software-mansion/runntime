@@ -5,7 +5,7 @@
  *  Rope tables are computed per call rather than stored, so one model instance
  *  serves every sequence length. */
 
-import { nn, tensor, type Value } from '../../core/index.ts';
+import { nn, tensor, type Value } from '../../core/internal.ts';
 import { EagerAttnBlock, HEAD } from './attnBlock.ts';
 import { EagerMoeMlp, type MoeDims } from './moeMlp.ts';
 import { ropeConstants } from './rope.ts';

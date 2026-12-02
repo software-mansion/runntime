@@ -1,8 +1,8 @@
 /** The 24-layer yolo26 graph as one flat ModuleList so parameter names match the
  *  checkpoint; parameterless layers hold their index. `task` picks layer 23. */
 
-import { astype, cat, nn, toChw, toHwc4, upsample2d } from '../../core/index.ts';
-import type { Value } from '../../core/index.ts';
+import { astype, cat, nn, toChw, toHwc4, upsample2d } from '../../core/internal.ts';
+import type { Value } from '../../core/internal.ts';
 import type { TgpuRoot } from 'typegpu';
 import { SplitFuseStage, ConvBlock, PyramidPool } from './blocks.ts';
 import { SplitAttnStage, SplitFuseAttnStage } from './psa.ts';

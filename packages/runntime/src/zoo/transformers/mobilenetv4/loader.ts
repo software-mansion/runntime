@@ -1,4 +1,4 @@
-import { defaultRoot, fromSafetensors } from '../../../core/index.ts';
+import { defaultRoot, fromSafetensors } from '../../../core/internal.ts';
 import type { PretrainedConfig } from '@huggingface/transformers';
 import { createClassifier } from '../../mobilenetv4/classifier.ts';
 import { MOBILENETV4_CONV_S } from '../../mobilenetv4/config.ts';

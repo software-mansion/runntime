@@ -69,6 +69,9 @@ export interface TrimExecutor {
   trim(): void;
 }
 
+/** The executor gpuExecutor() and initRunntime() return: it evaluates and
+ *  reads back Values, frees their buffers, and can capture a frame to replay
+ *  it. */
 export type RunntimeExecutor = Executor &
   Readback &
   Releaser &

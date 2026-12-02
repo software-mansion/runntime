@@ -1,5 +1,5 @@
 import { PreTrainedModel, Tensor, type PretrainedConfig } from '@huggingface/transformers';
-import { defaultRoot, inGpuErrorScopes } from '../../../core/index.ts';
+import { defaultRoot, inGpuErrorScopes } from '../../../core/internal.ts';
 import type { Estimator } from '../../depthart/estimator.ts';
 
 /** Depth-estimation stand-in running the zoo DepthART model. Takes the

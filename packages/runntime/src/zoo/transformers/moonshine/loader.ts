@@ -4,7 +4,7 @@ import {
   inGpuErrorScopes,
   withAsyncCompile,
   supportsF16,
-} from '../../../core/index.ts';
+} from '../../../core/internal.ts';
 import type { PretrainedConfig } from '@huggingface/transformers';
 import {
   MOONSHINE_BASE,

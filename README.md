@@ -20,7 +20,7 @@ through the CPU.
 It ships as one package, `runntime`, with two entry points:
 
 - **`runntime/zoo`** - ready-to-run models for speech, vision and text. One function call gives you a running model.
-- **`runntime/core`** - the building blocks behind them, for composing your own models with PyTorch-like semantics. Not public yet, coming soon.
+- **`runntime/core`** - the building blocks behind them, for composing your own models with PyTorch-like semantics. Beta preview: the API may change between minor versions. To run your own weights, see [exporting weights](https://docs.swmansion.com/runntime/core/exporting-weights/).
 
 ## Supported models
 

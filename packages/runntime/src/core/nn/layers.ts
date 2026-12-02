@@ -1089,9 +1089,13 @@ export class RMSNorm extends Module {
   }
 }
 
+/** Options of MultiHeadAttention. */
 export interface MultiHeadAttentionOpts {
+  /** Query heads. */
   qHeads: number;
+  /** Key and value heads. Fewer than `qHeads` is grouped-query attention. */
   kvHeads: number;
+  /** Width of one head. */
   headDim: number;
   /** Key j is visible to a query at qPos when
    *  qPos − windowLeft ≤ j ≤ qPos + windowRight. Infinity is unbounded. */

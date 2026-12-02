@@ -27,7 +27,7 @@ import {
   transpose,
   type LazyStateDict,
   type Value,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { EMBEDDINGGEMMA2_TEXT, type EmbeddingGemma2Config, type LayerType } from './config.ts';
 import { transformEmbeddingGemma2StateDict } from './stateDictHooks.ts';
 

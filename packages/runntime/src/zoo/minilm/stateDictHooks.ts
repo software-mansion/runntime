@@ -11,7 +11,7 @@
  *  byteLengths carry the source file bytes, so load progress counts every
  *  byte the model reads. */
 
-import { derive, type LazyStateDict, type LazyTensor } from '../../core/index.ts';
+import { derive, type LazyStateDict, type LazyTensor } from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
 import type { MinilmConfig } from './config.ts';
 

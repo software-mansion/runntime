@@ -4,7 +4,7 @@
  *  through the cached step the runner decodes with. Level B compares the
  *  token each step picks, through the call the runner picks with, and the
  *  text createSpeechToText gives. */
-import { defaultRoot, tensor } from '../../../src/core/index.ts';
+import { defaultRoot, tensor } from '../../../src/core/internal.ts';
 import { createSpeechToText, type SpeechToText } from '../../../src/zoo/index.ts';
 import { openWeights, type ModelPath } from '../../../src/zoo/load.ts';
 import { presetFromStateDict } from '../../../src/zoo/moonshine-streaming/config.ts';

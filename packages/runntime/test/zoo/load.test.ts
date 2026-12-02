@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { bufferSource } from '../../src/core/index.ts';
+import { bufferSource } from '../../src/core/internal.ts';
 import { combinedProgress, countDownloads, openWeights } from '../../src/zoo/load.ts';
 import { models } from '../../src/zoo/models.ts';
 import { memoryCache, safetensorsFile } from '../core/weights/checkpoint.ts';

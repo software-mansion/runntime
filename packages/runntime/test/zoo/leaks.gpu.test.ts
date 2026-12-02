@@ -4,7 +4,7 @@
  *  the buffers of one length only. */
 import type { TgpuRoot } from 'typegpu';
 import { describe, expect, it } from 'vitest';
-import { matrix, tensor3d, toArray } from '../../src/core/index.ts';
+import { matrix, tensor3d, toArray } from '../../src/core/internal.ts';
 import { tensor } from '../../src/core/gpu/buffers.ts';
 import { gpuExecutor } from '../../src/core/gpu/eval.ts';
 import { REVERB } from '../../src/zoo/reverb/config.ts';

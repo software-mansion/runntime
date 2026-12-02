@@ -9,9 +9,10 @@ Node 22 or newer.
 - `packages/runntime/src/zoo` is what users call: one `create<Task>()` runner
   per task, the Hub weight registry in `models.ts`, and the transformers.js
   plugin in `transformers/`.
-- `packages/runntime/src/core` is the engine. Treat it as a public API, like
-  `src/zoo`: its exports get doc comments, and a changed signature or default
-  is a breaking change.
+- `packages/runntime/src/core` is the engine. `src/core/index.ts` is the
+  public `runntime/core` entry, a beta preview: its exports get doc comments,
+  and a changed signature or default is a breaking change. `src/core/internal.ts`
+  holds the full core surface, for the zoo, tests and benchmarks only.
 - `apps/docs` is the only user-facing documentation. Read `apps/docs/AGENTS.md`
   before working there.
 - Edit the root `README.md`, never the package copy:

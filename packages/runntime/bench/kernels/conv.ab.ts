@@ -4,7 +4,7 @@
  *  640, MobileNetV4-S at 224, DepthART, Moonshine and EmbeddingGemma 2's
  *  audio tower. */
 import { abSuite, type AbCase, type Version } from '../ab.ts';
-import type { Value } from '../../src/core/index.ts';
+import type { Value } from '../../src/core/internal.ts';
 import { chw, convWeight, quantWeight, randHwc4, randMat } from './inputs.ts';
 
 interface Conv {

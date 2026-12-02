@@ -13,7 +13,7 @@ export {
   type RangeSource,
   type RunntimeErrorCode,
   type WeightCache,
-} from '../core/index.ts';
+} from '../core/internal.ts';
 
 export type { LoadOptions, ModelPath } from './load.ts';
 export type {

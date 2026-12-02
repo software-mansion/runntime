@@ -11,6 +11,9 @@ export interface DispatchExtras {
   outElems?: number;
 }
 
+/** What evalValues runs a graph on: it hands out output buffers, encodes one
+ *  dispatch per node and submits them together. gpuExecutor() builds the
+ *  WebGPU one. */
 export interface Executor {
   acquireOutput(shape: ValueMeta): GpuBufferRef;
   releaseOutput(buffer: GpuBufferRef, shape: ValueMeta): void;
@@ -39,6 +42,7 @@ export interface Releaser {
   dispose(): void;
 }
 
+/** Copies a buffer's numbers back to the CPU. */
 export interface Readback {
   readback(buffer: GpuBufferRef, shape: ValueMeta): Promise<Float32Array>;
   readbackMany?(

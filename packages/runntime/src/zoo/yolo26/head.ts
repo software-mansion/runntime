@@ -1,8 +1,8 @@
 /** YOLO26 detection head. regMax=1, so the box branch emits raw ltrb distances
  *  with no DFL; only the one-to-one towers run at inference. */
 
-import { cat, nn, toChw } from '../../core/index.ts';
-import type { Value } from '../../core/index.ts';
+import { cat, nn, toChw } from '../../core/internal.ts';
+import type { Value } from '../../core/internal.ts';
 import { ConvBlock } from './blocks.ts';
 
 const { Conv2d, Module, ModuleList } = nn;

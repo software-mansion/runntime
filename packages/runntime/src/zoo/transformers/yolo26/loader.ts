@@ -1,4 +1,4 @@
-import { defaultRoot, fromSafetensors } from '../../../core/index.ts';
+import { defaultRoot, fromSafetensors } from '../../../core/internal.ts';
 import type { Yolo26Variant } from '../../yolo26/config.ts';
 import { createDetector } from '../../yolo26/detector.ts';
 import { models } from '../../models.ts';

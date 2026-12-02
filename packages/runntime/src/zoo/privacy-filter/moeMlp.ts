@@ -18,7 +18,7 @@ import {
   nn,
   type Value,
   type ValueMeta,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 
 const RMS_EPS = 1e-5; // legacy rmsnorm kernel epsilon (not the eager 1e-6 default)
 

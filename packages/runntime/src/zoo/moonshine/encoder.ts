@@ -10,7 +10,7 @@
  *  then a fully unbounded window. Module fields are named like the
  *  checkpoint. */
 
-import { gelu, nn, rope, slice, type Value } from '../../core/index.ts';
+import { gelu, nn, rope, slice, type Value } from '../../core/internal.ts';
 import type { MoonshineConfig } from './config.ts';
 import { K1, K2, K3, S1, S2, S3 } from './convStem.ts';
 import { ROPE_LAYOUT } from './rope.ts';

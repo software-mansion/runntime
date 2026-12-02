@@ -2,7 +2,7 @@
  *  checkpoint or tools/export_weights_mobilenetv4.py) via the core streaming
  *  loader onto the initRunntime() device. BN folding is declared by the blocks themselves
  *  (BatchNorm2d.transformStateDict); this is just transport + upload. */
-import { fromSafetensors, type WeightCache } from '../../core/index.ts';
+import { fromSafetensors, type WeightCache } from '../../core/internal.ts';
 import type { MobileNetV4Model } from './model.ts';
 
 export async function loadMobileNetV4Weights(

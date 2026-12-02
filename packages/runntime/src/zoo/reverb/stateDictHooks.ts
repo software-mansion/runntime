@@ -9,7 +9,7 @@
  *  codebooks 0–1 and 2–7, each codebook's rows centered and each half padded
  *  with zero rows to a multiple of 4. */
 
-import { concatRows, derive, type LazyStateDict, type LazyTensor } from '../../core/index.ts';
+import { concatRows, derive, type LazyStateDict, type LazyTensor } from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
 import { COARSE_CODEBOOKS, type ReverbConfig } from './config.ts';
 

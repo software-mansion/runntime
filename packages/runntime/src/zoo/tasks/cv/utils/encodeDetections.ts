@@ -11,7 +11,7 @@ import {
   RunntimeError,
   type DetectionList,
   type U32Buffer,
-} from '../../../../core/index.ts';
+} from '../../../../core/internal.ts';
 import { rethrowRunError } from '../../../errors.ts';
 import type { Detector, Yolo26Input } from '../../../yolo26/detector.ts';
 import {

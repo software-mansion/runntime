@@ -1,4 +1,4 @@
-import { defaultRoot } from '../../../core/index.ts';
+import { defaultRoot } from '../../../core/internal.ts';
 import type { PretrainedConfig } from '@huggingface/transformers';
 import { V2_NER_CLASS_NAMES } from '../../privacy-filter/config.ts';
 import { loadPrivacyFilterModel } from '../../privacy-filter/detector.ts';

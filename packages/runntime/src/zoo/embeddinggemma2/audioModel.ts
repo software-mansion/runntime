@@ -27,7 +27,7 @@ import {
   toHwc4,
   type LazyStateDict,
   type Value,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import {
   EMBEDDINGGEMMA2_AUDIO,
   EMBEDDINGGEMMA2_TEXT,

@@ -21,7 +21,7 @@ import {
   writeRows,
   type LazyStateDict,
   type Value,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
 import { splitIntoChunks, type ChunkOpts } from '../moonshine/chunking.ts';
 import { buildRopeTables } from '../moonshine/rope.ts';

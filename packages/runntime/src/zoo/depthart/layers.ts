@@ -1,9 +1,9 @@
 /** DepthART building blocks, named after the checkpoint's own fields. Both are
  *  load-time weight transforms rather than new math. */
 
-import { channelAffine, nn, pad2d, type ConvAct } from '../../core/index.ts';
-import type { Value } from '../../core/index.ts';
-import { deriveFromTensors, type LazyStateDict, type LazyTensor } from '../../core/index.ts';
+import { channelAffine, nn, pad2d, type ConvAct } from '../../core/internal.ts';
+import type { Value } from '../../core/internal.ts';
+import { deriveFromTensors, type LazyStateDict, type LazyTensor } from '../../core/internal.ts';
 import { requireTensor } from '../errors.ts';
 
 const { BatchNorm2d, Conv2d, Module, Parameter } = nn;

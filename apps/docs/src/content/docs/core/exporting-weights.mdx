@@ -1,13 +1,12 @@
 ---
 title: Exporting weights
 description: Run your own weights in ruNNtime, as float or quantized to int8 or int4.
-# Hidden until runntime core is published: no production build, no sidebar, no search.
-draft: true
-pagefind: false
 ---
 
 import WeightsPath from '../../../components/WeightsPath.astro';
 import QuantFile from '../../../components/QuantFile.astro';
+
+_The core API is a beta preview and may change between minor versions._
 
 Every model in the zoo loads its weights from one `.safetensors` file. Your
 own fine-tune or a quantized copy loads the same way as the hosted file.
@@ -48,14 +47,16 @@ class Encoder(nn.Module):
 # layer.0.query.weight, layer.0.query.bias, layer.1.query.weight, ...
 ```
 
-```ts
+```ts twoslash
 // ruNNtime
-class Block extends Module {
-  query = new Linear(384, 384);
+import { nn } from 'runntime/core';
+
+class Block extends nn.Module {
+  query = new nn.Linear(384, 384);
 }
 
-class Encoder extends Module {
-  layer = new ModuleList(Array.from({ length: 6 }, () => new Block()));
+class Encoder extends nn.Module {
+  layer = new nn.ModuleList(Array.from({ length: 6 }, () => new Block()));
 }
 
 // layer.0.query.weight, layer.0.query.bias, layer.1.query.weight, ...
@@ -112,12 +113,14 @@ Layers that read the same input, like an attention block's `query`, `key`
 and `value`, can run as one matmul. Keep them as fields, so the names still
 match, and add an `nn.FusedLinear` over them:
 
-```ts
-class Block extends Module {
-  query = new Linear(384, 384);
-  key = new Linear(384, 384);
-  value = new Linear(384, 384);
-  qkv = new FusedLinear([this.query, this.key, this.value]);
+```ts twoslash
+import { nn } from 'runntime/core';
+// ---cut---
+class Block extends nn.Module {
+  query = new nn.Linear(384, 384);
+  key = new nn.Linear(384, 384);
+  value = new nn.Linear(384, 384);
+  qkv = new nn.FusedLinear([this.query, this.key, this.value]);
 }
 
 // block.qkv.forward(x): query, key and value of x side by side, [rows, 1152]
@@ -128,7 +131,10 @@ a layer inside a `FusedLinear` can't run on its own.
 
 Then load the file:
 
-```ts
+```ts twoslash
+import { nn } from 'runntime/core';
+class Encoder extends nn.Module {}
+// ---cut---
 const model = new Encoder();
 await model.loadStateDict('/models/model.safetensors');
 ```

@@ -1,6 +1,6 @@
 /** Loads yolo26 weights from an unfused safetensors export onto the
  *  initRunntime() device; the blocks declare their own BN folding. */
-import { fromSafetensors, type WeightCache } from '../../core/index.ts';
+import { fromSafetensors, type WeightCache } from '../../core/internal.ts';
 import type { Yolo26Model, Yolo26Task } from './model.ts';
 
 export async function loadYolo26Weights(

@@ -54,7 +54,7 @@ export function computeRopeTables(p: RopeParams): RopeTables {
   return { cos, sin };
 }
 
-import { rope, type Value } from '../../core/index.ts';
+import { rope, type Value } from '../../core/internal.ts';
 
 const HEAD_DIM = 64;
 const HALF = HEAD_DIM / 2;

@@ -2,7 +2,7 @@
  *  crossings wide, cut off at 0.99 of the lower Nyquist. The codec's encoder
  *  runs it to give HuBERT 16 kHz audio. On the CPU, in f64. */
 
-import { RunntimeError } from '../../core/index.ts';
+import { RunntimeError } from '../../core/internal.ts';
 
 const ZERO_CROSSINGS = 6;
 const ROLLOFF = 0.99;

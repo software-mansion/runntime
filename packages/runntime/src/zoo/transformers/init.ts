@@ -1,6 +1,6 @@
 import tgpu from 'typegpu';
 import type { TgpuRoot } from 'typegpu';
-import { initRunntime } from '../../core/index.ts';
+import { initRunntime } from '../../core/internal.ts';
 import { registerRunntimeBackend, type RegisterRunntimeBackendOpts } from './registry.ts';
 
 /** One-call plugin setup: creates the WebGPU device, runs the models on it

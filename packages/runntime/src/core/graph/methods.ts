@@ -2,7 +2,7 @@
  *  are Tensor methods in torch appear here.
  *
  *  A separate file so value.ts never imports ops.ts, which would close an
- *  import cycle; index.ts imports it for the side effect. */
+ *  import cycle; internal.ts and index.ts import it for the side effect. */
 
 import { Value } from './value.ts';
 import {
