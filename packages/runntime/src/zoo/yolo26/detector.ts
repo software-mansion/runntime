@@ -16,7 +16,7 @@ import {
   type F32Buffer,
   type LazyStateDict,
   type Value,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
 import { YOLO26_CONFIG, YOLO26_SCALES, scaleChannels, type Yolo26Variant } from './config.ts';
 import { Yolo26Model, type Yolo26Task } from './model.ts';

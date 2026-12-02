@@ -1,52 +1,36 @@
-// --- Weights & IO ---
-export {
-  bf16ToF16Bits,
-  bf16ToF32,
-  convToTapMajor,
-  f16BitsToF32,
-  f32ArrayToF16Bits,
-  f16ToF32,
-  f32ToF16Bits,
-  packConvHwc4F16,
-  packDwHwc4F16,
-  permuteConvTransposeF16,
-} from './weights/convert.ts';
-export {
-  createStorageFor,
-  readbackF16,
-  readbackF32,
-  tensor,
-  uploadF16,
-  uploadF32,
-  uploadU32,
-  writeF32,
-} from './gpu/buffers.ts';
-// --- Shared kernel plumbing ---
-export { WORKGROUP_SIZE } from './kernels/common.ts';
-export { ACC_F16, ACC_F32, getMatmulAccum, setMatmulAccum } from './kernels/matmul/matmul.ts';
-export type { F16Buffer, F32Buffer, KernelHandle, U32Buffer, V4Buffer } from './kernels/common.ts';
-export { createImageToChw, type FitMode, type ImageToChwArgs } from './kernels/image/imageToChw.ts';
-export { createMapToTexture } from './kernels/image/mapToTexture.ts';
-export {
-  createDecodeDetections,
-  detectionList,
-  instanceSegmentation,
-  keypointDetection,
-  objectDetection,
-  type DecodeTask,
-  type DetectionList,
-} from './kernels/detect/decodeDetections.ts';
-export { classScore, classScoreList, createSoftmaxTopK } from './kernels/reduce/softmaxTopK.ts';
-// --- Eager runtime ---
+/** The `runntime/core` package entry: what it takes to build a model, load
+ *  its weights and run it. The zoo and the tests import internal.ts, which
+ *  holds the rest of the core surface. A name added here is public API. */
+
+// --- Values ---
 import './graph/methods.ts'; // attaches the torch-style method forms to Value
-export { Value, c4of, elemBytes, hwc4Meta, materialized, matrix, tensor3d } from './graph/value.ts';
-export type { EagerDtype, GpuBufferRef, ValueMeta } from './graph/value.ts';
+export { Value, hwc4Meta, matrix, tensor3d } from './graph/value.ts';
+export type { EagerDtype, ValueMeta } from './graph/value.ts';
+export { tensor } from './gpu/buffers.ts';
+
+// --- Device and executor ---
+export { defaultRoot, supportsF16 } from './gpu/context.ts';
+export {
+  evalValues,
+  gpuExecutor,
+  initRunntime,
+  toArray,
+  type Executor,
+  type Readback,
+  type RunntimeExecutor,
+} from './gpu/eval.ts';
+export { warmUp } from './gpu/errorScopes.ts';
+
+// --- Ops ---
 export {
   type ConvAct,
+  type MatmulOpts,
   add,
-  argmaxDot,
   asinh,
+  astype,
+  avgPool2d,
   cat,
+  channelAffine,
   chunk,
   clamp,
   conv1d,
@@ -56,120 +40,72 @@ export {
   gatherRows,
   gatherRowsFrom,
   gelu,
-  gluConv1d,
   layerNorm,
-  localAttention,
-  logitStats,
   matmul,
-  matmulGather,
   maxPool2d,
-  moeDown,
-  moeUp,
   mean,
   mul,
+  pad2d,
   reshape,
+  resizeBilinear2d,
+  rmsNorm,
   rope,
   rsqrt,
   sdpa,
-  sdpaPacked,
   sigmoid,
   silu,
   slice,
-  snake,
   softmax,
   split,
   sub,
-  swiglu,
-  swigluChunk,
   tanh,
   toChw,
+  toHwc,
   toHwc4,
-  avgPool2d,
-  channelAffine,
-  pad2d,
-  resizeBilinear2d,
-  rmsNorm,
-  ssmScanMerge,
-  SSM_DIRS,
-  SSM_STATE,
-  ssmScanProject,
-  ssmSelectiveScan,
-  topk,
-  astype,
   transpose,
   upsample2d,
   writeRows,
 } from './graph/ops.ts';
 export { groupNorm, linear } from './graph/compose.ts';
+
+// --- Modules ---
 export * as nn from './nn/index.ts';
-export {
-  defaultExecutor,
-  evalValues,
-  gpuExecutor,
-  initRunntime,
-  toArray,
-  type CaptureExecutor,
-  type Executor,
-  type FusedReadback,
-  type KernelTiming,
-  type Readback,
-  type Releaser,
-  type RunntimeExecutor,
-} from './gpu/eval.ts';
-export {
-  createReplayCache,
-  type ReplayCache,
-  type ReplayCacheConfig,
-  type ReplayInputShapes,
-} from './gpu/replayCache.ts';
-export type { GpuOpTime, GpuPerfSink, GpuSubmitTiming } from './gpu/perf.ts';
-export { defaultRoot, resetRunntime, supportsF16 } from './gpu/context.ts';
-export { inGpuErrorScopes, warmUp } from './gpu/errorScopes.ts';
-export { withAsyncCompile } from './gpu/asyncCompile.ts';
-export {
-  RUNNTIME_ERROR_CODES,
-  RunntimeError,
-  isRunntimeError,
-  type RunntimeErrorCode,
-} from './error.ts';
-export { createResourceScope, type Disposable, type ResourceScope } from './lifetime.ts';
-export { BufferPool } from './gpu/bufferPool.ts';
-export { packQuantW } from './weights/quantPack.ts';
-export type { WeightCache } from './weights/cache.ts';
+
+// --- Weights ---
 export {
   bufferSource,
-  chunkedSource,
-  httpRangeSource,
-  parseSafetensorsHeader,
   derive,
   deriveFromTensors,
   eagerTensor,
   fromSafetensors,
+  httpRangeSource,
   memoryStateDict,
 } from './weights/safetensors.ts';
-export { cachedRangeSource } from './weights/cachedSource.ts';
+export type {
+  LazyStateDict,
+  LazyTensor,
+  MemoryStateDict,
+  QuantTensor,
+  RangeSource,
+} from './weights/safetensors.ts';
+export type { WeightCache } from './weights/cache.ts';
 export { createOpfsCache } from './weights/opfsCache.ts';
 export { foldBnIntoConv } from './weights/foldBn.ts';
 export {
   concatRows,
   dequantize,
   inTorchShape,
-  permuteRows,
   reshapeWeight,
   scaleWeight,
   splitCols,
   splitRows,
   transposeWeight,
 } from './weights/transforms.ts';
-export type {
-  RangeSource,
-  SafeDtype,
-  SafetensorsIndex,
-  SafeTensorInfo,
-  LazyStateDict,
-  LazyTensor,
-  MemoryStateDict,
-  QuantTensor,
-} from './weights/safetensors.ts';
-export { gpuUpload } from './nn/loadStateDict.ts';
-export type { LoadStateDictOpts, UploadFn } from './nn/loadStateDict.ts';
+
+// --- Errors ---
+export {
+  RUNNTIME_ERROR_CODES,
+  RunntimeError,
+  isRunntimeError,
+  type RunntimeErrorCode,
+} from './error.ts';

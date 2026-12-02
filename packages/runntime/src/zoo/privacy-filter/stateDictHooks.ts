@@ -16,7 +16,7 @@ import {
   splitCols,
   type LazyStateDict,
   type LazyTensor,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
 
 function take(sd: LazyStateDict, name: string): LazyTensor {

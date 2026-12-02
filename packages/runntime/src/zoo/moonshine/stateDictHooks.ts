@@ -5,7 +5,7 @@
  *  No rotary permutation is needed, since HF's convention already matches the
  *  kernel's. */
 
-import type { LazyStateDict, LazyTensor } from '../../core/index.ts';
+import type { LazyStateDict, LazyTensor } from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
 
 export const qualify = (prefix: string, name: string): string =>

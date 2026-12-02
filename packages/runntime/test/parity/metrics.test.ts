@@ -1,6 +1,18 @@
 /** The parity metrics on numbers worked out by hand. */
 import { describe, expect, it } from 'vitest';
-import { cosine, maxAbsError, missing, rankMismatches, summarize, topK } from './metrics.ts';
+import {
+  cosine,
+  editDistance,
+  maxAbsError,
+  missing,
+  rankingDifferences,
+  rankMismatches,
+  spanF1,
+  summarize,
+  topK,
+  wer,
+  words,
+} from './metrics.ts';
 
 describe('cosine', () => {
   it.each([
@@ -25,14 +37,23 @@ describe('maxAbsError', () => {
 });
 
 describe('summarize', () => {
-  it('gives the mean, the 99th percentile and the max', () => {
-    // 1..200: the 99th percentile is the 198th value.
-    const values = Array.from({ length: 200 }, (_, i) => 200 - i);
-    expect(summarize(values)).toEqual({ mean: 100.5, p99: 198, max: 200 });
-  });
-
-  it('takes the max as the 99th percentile of a short list', () => {
-    expect(summarize([3, 1, 2])).toEqual({ mean: 2, p99: 3, max: 3 });
+  const NAN = { mean: NaN, p99: NaN, max: NaN };
+  it.each([
+    {
+      // 1..200: the 99th percentile is the 198th value.
+      name: 'the mean, the 99th percentile and the max',
+      values: Array.from({ length: 200 }, (_, i) => 200 - i),
+      want: { mean: 100.5, p99: 198, max: 200 },
+    },
+    {
+      name: 'the max as the 99th percentile of a short list',
+      values: [3, 1, 2],
+      want: { mean: 2, p99: 3, max: 3 },
+    },
+    { name: 'NaN for a NaN in the middle', values: [1e-4, NaN, 2e-4], want: NAN },
+    { name: 'NaN for a NaN first', values: [NaN, 1e-4, 2e-4], want: NAN },
+  ])('gives $name', ({ values, want }) => {
+    expect(summarize(values)).toEqual(want);
   });
 });
 
@@ -98,5 +119,194 @@ describe('ranking differences', () => {
     const broken = [1, 0.75, 0.5, NaN];
     expect(rankMismatches([0, 1, 3], want, broken, 1)).toEqual({ count: 1, nearTies: 0 });
     expect(missing([0, 1, 3], want, broken, 1)).toEqual({ count: 1, nearTies: 0 });
+  });
+});
+
+describe('rankingDifferences', () => {
+  // Two asking vectors, each along one axis, so an item's score is its
+  // value on that axis. Reference scores: 1, 0.75, 0.5, 0.375 for the first,
+  // 0.375, 0.5, 0.75, 1 for the second.
+  const want = {
+    asking: [
+      [1, 0],
+      [0, 1],
+    ],
+    ranked: [
+      [1, 0.375],
+      [0.75, 0.5],
+      [0.5, 0.75],
+      [0.375, 1],
+    ],
+  };
+  const ranking = [0, 1, 2, 3, 2, 1];
+  const none = { count: 0, nearTies: 0 };
+
+  it('finds none between the same vectors', () => {
+    expect(rankingDifferences(want, want, ranking, 3, 0)).toEqual({ positions: none, items: none });
+  });
+
+  // The first asking vector now ranks 0, 1, 3: item 3 replaces item 2, which
+  // the reference scores 0.125 higher. The second ranks 3, 1, 2: items 1 and
+  // 2, 0.25 apart, swap places.
+  const got = {
+    asking: want.asking,
+    ranked: [
+      [1, 0.375],
+      [0.75, 0.75],
+      [0.25, 0.5],
+      [0.375, 1],
+    ],
+  };
+
+  it.each([
+    {
+      name: 'a margin below every gap',
+      margin: 0.0625,
+      positions: { count: 3, nearTies: 0 },
+      items: { count: 1, nearTies: 0 },
+    },
+    {
+      name: 'a margin at the smaller gap',
+      margin: 0.125,
+      positions: { count: 2, nearTies: 1 },
+      items: { count: 0, nearTies: 1 },
+    },
+    {
+      name: 'a margin at the larger gap',
+      margin: 0.25,
+      positions: { count: 0, nearTies: 3 },
+      items: { count: 0, nearTies: 1 },
+    },
+  ])('sums the differences of every asking vector with $name', ({ margin, positions, items }) => {
+    expect(rankingDifferences(got, want, ranking, 3, margin)).toEqual({ positions, items });
+  });
+
+  it('takes the gaps from the reference asking vectors', () => {
+    // Each asking vector reads the other axis, so its top 3 is the
+    // reference's reversed and misses the reference's best item. That item
+    // is 0.625 above the one in its place by the reference scores, and
+    // 0.625 below it by the scores of `got`.
+    const swapped = { asking: [want.asking[1]!, want.asking[0]!], ranked: want.ranked };
+    expect(rankingDifferences(swapped, want, ranking, 3, 0.5)).toEqual({
+      positions: { count: 2, nearTies: 4 },
+      items: { count: 2, nearTies: 0 },
+    });
+  });
+});
+
+describe('words', () => {
+  it('lowers the case, drops punctuation and keeps apostrophes', () => {
+    expect(words("Eleven o'clock had struck. It was fine, clear!")).toEqual([
+      'eleven',
+      "o'clock",
+      'had',
+      'struck',
+      'it',
+      'was',
+      'fine',
+      'clear',
+    ]);
+  });
+
+  it('splits a hyphenated word', () => {
+    expect(words('thirty-six  members')).toEqual(['thirty', 'six', 'members']);
+  });
+});
+
+describe('editDistance', () => {
+  it.each([
+    { name: 'equal lists', a: ['a', 'b', 'c'], b: ['a', 'b', 'c'], want: 0 },
+    { name: 'one substitution', a: ['a', 'x', 'c'], b: ['a', 'b', 'c'], want: 1 },
+    { name: 'one insertion', a: ['a', 'b', 'x', 'c'], b: ['a', 'b', 'c'], want: 1 },
+    { name: 'one deletion', a: ['a', 'c'], b: ['a', 'b', 'c'], want: 1 },
+    { name: 'an empty list', a: [], b: ['a', 'b', 'c'], want: 3 },
+    // kitten to sitting: two substitutions and one insertion.
+    { name: 'a mix', a: [...'kitten'], b: [...'sitting'], want: 3 },
+  ])('is $want for $name', ({ a, b, want }) => {
+    expect(editDistance(a, b)).toBe(want);
+  });
+});
+
+describe('wer', () => {
+  it('is 0 for the same words in another case and punctuation', () => {
+    expect(wer(['The cat sat.'], ['THE CAT SAT'])).toBe(0);
+  });
+
+  it('sums the edits and the reference words over the texts', () => {
+    // One substitution in four words, one deletion in six: 2 / 10.
+    expect(
+      wer(['the cat sat here', 'a dog ran to the'], ['the cat sat there', 'a dog ran to the park']),
+    ).toBe(0.2);
+  });
+
+  it('counts every reference word for an empty hypothesis', () => {
+    expect(wer([''], ['one two three'])).toBe(1);
+  });
+
+  it('throws for another number of hypotheses than references', () => {
+    expect(() => wer(['one'], ['one', 'two'])).toThrow('1 hypotheses for 2 references');
+  });
+
+  it('is NaN when neither side holds a word', () => {
+    expect(wer([''], [''])).toBeNaN();
+  });
+
+  it('is Infinity for words against references that hold none', () => {
+    expect(wer(['one'], [''])).toBe(Infinity);
+  });
+});
+
+describe('spanF1', () => {
+  const jane = { label: 'private_person', start: 8, end: 16 };
+  const mail = { label: 'private_email', start: 20, end: 40 };
+
+  it('is 1 for the same spans in another order', () => {
+    expect(spanF1([[mail, jane], []], [[jane, mail], []])).toBe(1);
+  });
+
+  it('misses a span with another label, start or end', () => {
+    const got = [
+      { ...jane, label: 'private_url' },
+      { ...jane, start: 7 },
+      { ...jane, end: 17 },
+    ];
+    expect(spanF1([got], [[jane]])).toBe(0);
+  });
+
+  it('sums the matches and the spans over the texts', () => {
+    // Text 1: both of two match. Text 2: neither of one and two does.
+    // 2 matches, 3 spans against 4: 2·2 / 7.
+    expect(
+      spanF1(
+        [[jane, mail], [jane]],
+        [
+          [jane, mail],
+          [mail, { ...mail, end: 41 }],
+        ],
+      ),
+    ).toBe(4 / 7);
+  });
+
+  it('matches a span as often as the reference holds it', () => {
+    // Two of the three found match the reference's two: 2·2 / 5.
+    expect(spanF1([[jane, jane, jane]], [[jane, jane]])).toBe(4 / 5);
+    // One of the reference's two is found: 2·1 / 3.
+    expect(spanF1([[jane]], [[jane, jane]])).toBe(2 / 3);
+  });
+
+  it('matches a span to a span of its own text only', () => {
+    expect(spanF1([[jane], []], [[], [jane]])).toBe(0);
+  });
+
+  it('is 0 for no span against a reference that holds one', () => {
+    expect(spanF1([[]], [[jane]])).toBe(0);
+  });
+
+  it('is NaN when neither side holds a span', () => {
+    expect(spanF1([[]], [[]])).toBeNaN();
+  });
+
+  it('throws for another number of texts than references', () => {
+    expect(() => spanF1([[jane]], [[jane], []])).toThrow('spans of 1 texts for 2 references');
   });
 });

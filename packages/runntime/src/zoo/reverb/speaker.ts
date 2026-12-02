@@ -17,7 +17,7 @@ import {
   toArray,
   type Value,
   type ValueMeta,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { ropeTables } from '../shared/rope.ts';
 import type { HiggsDecoder } from '../higgs/decoder.ts';
 import { COARSE_CODEBOOKS, MASK, type ReverbLanguage } from './config.ts';

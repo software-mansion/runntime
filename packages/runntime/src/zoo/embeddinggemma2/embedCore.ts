@@ -17,7 +17,7 @@ import {
   tensor,
   toArray,
   type Value,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { EMBEDDINGGEMMA2_MAX_TOKENS, type LayerType } from './config.ts';
 import type { EmbeddingGemma2Inputs, EmbeddingGemma2Model } from './model.ts';
 import { ropeTables } from '../shared/rope.ts';

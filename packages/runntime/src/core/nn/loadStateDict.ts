@@ -17,10 +17,13 @@ import {
 } from '../weights/safetensors.ts';
 import { CpuParameter, type AnyModule } from './module.ts';
 
+/** Turns one loaded tensor into the Value its parameter holds. `shape` is
+ *  the parameter's, and its dtype decides the buffer. */
 export type UploadFn = (data: Float32Array | Uint32Array | Uint16Array, shape: ValueMeta) => Value;
 
+/** Options of loadStateDict. */
 export interface LoadStateDictOpts {
-  /** The GPU to upload onto. */
+  /** The GPU to upload onto. Default: the initRunntime() device. */
   root?: TgpuRoot;
   /** Custom sink overriding the default GPU upload. */
   upload?: UploadFn;
@@ -101,6 +104,10 @@ async function materialize(name: string, t: FileTensor | DerivedTensor, want: Va
 const list = (names: string[]) =>
   names.slice(0, 8).join(', ') + (names.length > 8 ? ` … (+${names.length - 8})` : '');
 
+/** Binds every parameter of `model` from `sd`, one tensor at a time, after
+ *  running the model's state-dict hooks. `Module.loadStateDict` calls it.
+ *  @throws RunntimeError `CHECKPOINT_MISMATCH` when the file lacks a
+ *  parameter, and `EXECUTION_FAILED` on a GPU error during upload. */
 export async function loadLazyStateDict(
   model: AnyModule,
   sd: LazyStateDict,

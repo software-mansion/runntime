@@ -1,9 +1,10 @@
 /** GPU memory leak checks: each zoo model, built small with random weights,
  *  must free every GPU buffer it made on dispose, and must stop allocating
- *  once warm. */
+ *  once warm. The Privacy Filter, which takes any input length, must also hold
+ *  the buffers of one length only. */
 import type { TgpuRoot } from 'typegpu';
 import { describe, expect, it } from 'vitest';
-import { matrix, tensor3d, toArray } from '../../src/core/index.ts';
+import { matrix, tensor3d, toArray } from '../../src/core/internal.ts';
 import { tensor } from '../../src/core/gpu/buffers.ts';
 import { gpuExecutor } from '../../src/core/gpu/eval.ts';
 import { REVERB } from '../../src/zoo/reverb/config.ts';
@@ -17,6 +18,8 @@ import { MINILM_L6 } from '../../src/zoo/minilm/config.ts';
 import { createMinilmEmbedCore } from '../../src/zoo/minilm/embedCore.ts';
 import { MinilmModel } from '../../src/zoo/minilm/model.ts';
 import { MobileNetV4Model } from '../../src/zoo/mobilenetv4/model.ts';
+import { createLogitsRunner } from '../../src/zoo/privacy-filter/detector.ts';
+import { EagerModel as PrivacyFilterModel } from '../../src/zoo/privacy-filter/model.ts';
 import { buffersSince, gpu, liveBuffers, randomF32, repeated, requireFeature } from '../gpu.ts';
 import { CFG as HIGGS_ENCODER_CFG } from './higgs/encoderCheckpoint.ts';
 import { loadRandomWeights } from './randomWeights.ts';
@@ -90,6 +93,24 @@ const TINY_HIGGS_ENCODER = {
   ...HIGGS_ENCODER_CFG,
   acoustic: { ...HIGGS_ENCODER_CFG.acoustic, strides: [3, 4] },
 };
+
+/** The Privacy Filter with one block and four experts, called with `length`
+ *  tokens. The width stays 640, the network has it fixed. */
+function tinyPrivacyFilter(root: TgpuRoot) {
+  const model = new PrivacyFilterModel({
+    blocks: 1,
+    experts: 4,
+    vocab: 64,
+    logits: 33,
+    weightFormat: 'f32',
+  });
+  loadRandomWeights(model, root);
+  const runner = createLogitsRunner(model);
+  return {
+    call: (length = 5) => runner.logits(Array.from({ length }, (_, i) => i + 1)),
+    dispose: () => runner.dispose(),
+  };
+}
 
 /** The codec decoder Reverb's codes need: 8 codebooks of 1024. */
 const REVERB_CODEC = { ...TINY_HIGGS, codebooks: 8, codebookSize: 1024 };
@@ -224,6 +245,7 @@ const CASES: LeakCase[] = [
       };
     },
   },
+  { name: 'Privacy Filter', build: tinyPrivacyFilter },
 ];
 
 describe.for(CASES)('$name', ({ build, needs, leftOnDispose = [], leftPerCall = [] }) => {
@@ -256,4 +278,25 @@ describe.for(CASES)('$name', ({ build, needs, leftOnDispose = [], leftPerCall = 
       runner.dispose();
     }
   });
+});
+
+it('Privacy Filter keeps the buffers of the last length only', async () => {
+  const { root } = await gpu();
+  // By size: every call swaps its uploads for ones like them.
+  const liveSizes = () => [...liveBuffers()].map((b) => b.size).sort((x, y) => x - y);
+  // A throwaway run of every length first: the device keeps the dims
+  // uniforms of each for good.
+  const throwaway = tinyPrivacyFilter(root);
+  for (const length of [5, 9, 17]) await throwaway.call(length);
+  throwaway.dispose();
+
+  const runner = tinyPrivacyFilter(root);
+  try {
+    for (let i = 0; i < WARM_CALLS; i++) await runner.call(5);
+    const oneLength = liveSizes();
+    for (const length of [9, 17, 5]) await runner.call(length);
+    expect(liveSizes()).toEqual(oneLength);
+  } finally {
+    runner.dispose();
+  }
 });

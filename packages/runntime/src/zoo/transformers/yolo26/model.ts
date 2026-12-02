@@ -1,5 +1,5 @@
 import { PreTrainedModel, Tensor, type PretrainedConfig } from '@huggingface/transformers';
-import { defaultRoot, inGpuErrorScopes } from '../../../core/index.ts';
+import { defaultRoot, inGpuErrorScopes } from '../../../core/internal.ts';
 import type { DetectorOutput } from '../../yolo26/detector.ts';
 import { selectTopAnchors } from './output.ts';
 

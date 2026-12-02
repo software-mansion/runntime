@@ -174,6 +174,9 @@ interface Registry {
  *  `.forward` on it is a compile error. */
 export type AnyModule = Module<never[], unknown>;
 
+/** Base class of every layer and model, like torch's nn.Module. Fields that
+ *  hold a Parameter, a Buffer or a Module register under their name, which
+ *  is their key in the checkpoint. Subclasses implement `forward`. */
 export abstract class Module<In extends unknown[] = [Value], Out = Value> {
   /** @internal symbol-keyed so the Proxy trap skips it. */
   readonly [REGISTRY]: Registry = { params: new Map(), buffers: new Map(), modules: new Map() };
@@ -252,6 +255,7 @@ export abstract class Module<In extends unknown[] = [Value], Out = Value> {
     }
   }
 
+  /** Every declared Buffer under its dotted path. */
   *namedBuffers(prefix = ''): Generator<readonly [string, Buffer]> {
     const reg = this[REGISTRY];
     for (const [name, b] of reg.buffers) {

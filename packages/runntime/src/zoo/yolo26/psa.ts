@@ -14,8 +14,8 @@ import {
   toChw,
   toHwc4,
   transpose,
-} from '../../core/index.ts';
-import type { Value } from '../../core/index.ts';
+} from '../../core/internal.ts';
+import type { Value } from '../../core/internal.ts';
 import { ResidualBlock, ConvBlock } from './blocks.ts';
 
 const { Module, ModuleList } = nn;

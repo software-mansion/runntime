@@ -8,8 +8,8 @@
  *  for the pool and back in for conv_head (a 1×1 conv at 1×1 spatial), then
  *  leaves for the classifier matmul. */
 
-import { astype, mean, nn, reshape, toChw, toHwc4 } from '../../core/index.ts';
-import type { Value } from '../../core/index.ts';
+import { astype, mean, nn, reshape, toChw, toHwc4 } from '../../core/internal.ts';
+import type { Value } from '../../core/internal.ts';
 import type { TgpuRoot } from 'typegpu';
 import { ConvBnAct, UniversalInvertedResidual } from './blocks.ts';
 import { MOBILENETV4_CONV_S, type Mnv4Config } from './config.ts';
@@ -61,8 +61,8 @@ export class MobileNetV4Model extends Module {
     });
     this.norm_head = new BatchNorm2d(cfg.headHidden);
     this.classifier = new Linear(cfg.headHidden, cfg.numClasses);
-    // The trunk runs HWC4+f16: nn.Conv2d packs mat4 tiles at load, and
-    // half() flips the biases and the classifier to f16.
+    // The trunk runs HWC4+f16: half() makes the convs and the classifier
+    // f16, and nn.Conv2d packs mat4 tiles at load.
     this.half(opts.root);
   }
 

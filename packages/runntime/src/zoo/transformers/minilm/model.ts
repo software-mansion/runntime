@@ -5,7 +5,7 @@ import {
   inGpuErrorScopes,
   toArray,
   type ReplayCache,
-} from '../../../core/index.ts';
+} from '../../../core/internal.ts';
 import { MINILM_L6 } from '../../minilm/config.ts';
 import { fillBucketInputs, MINILM_BUCKETS } from '../../minilm/embedCore.ts';
 import { MinilmModel } from '../../minilm/model.ts';

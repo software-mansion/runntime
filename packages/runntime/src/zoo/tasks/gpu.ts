@@ -11,7 +11,7 @@ import {
   type TgpuCommandEncoder,
   type TgpuTexture,
 } from 'typegpu';
-import { defaultRoot, RunntimeError } from '../../core/index.ts';
+import { defaultRoot, RunntimeError } from '../../core/internal.ts';
 
 /** An image already on the GPU. A texel's [0, 1] value stands for a byte
  *  0–255, as in an ImageBuffer. */

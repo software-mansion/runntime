@@ -1,7 +1,7 @@
 /** EmbeddingGemma 2 image encoding: an image in, its token rows for the
  *  text model out, one eager forward of the vision tower per image. */
 
-import { tensor, toArray, type RunntimeExecutor } from '../../core/index.ts';
+import { tensor, toArray, type RunntimeExecutor } from '../../core/internal.ts';
 import { checkImageSize, type ImageBuffer } from '../tasks/cv/image.ts';
 import { resizeBicubic } from '../tasks/cv/utils/resizeBicubic.ts';
 import type { EmbeddingGemma2VisionInputs, EmbeddingGemma2VisionModel } from './visionModel.ts';

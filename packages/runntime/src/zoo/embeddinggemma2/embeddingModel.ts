@@ -1,7 +1,12 @@
 /** EmbeddingGemma 2 for createEmbedder: text, images, video and audio,
  *  task instructions, 768 values or fewer with `dims`. */
 
-import { createResourceScope, defaultRoot, gpuExecutor, RunntimeError } from '../../core/index.ts';
+import {
+  createResourceScope,
+  defaultRoot,
+  gpuExecutor,
+  RunntimeError,
+} from '../../core/internal.ts';
 import type {
   EmbedInput,
   EmbedPart,

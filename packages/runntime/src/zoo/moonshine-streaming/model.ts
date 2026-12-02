@@ -14,7 +14,7 @@ import {
   transpose,
   type LazyStateDict,
   type Value,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import type { MoonshineStreamingConfig } from './config.ts';
 import { StreamingDecoder } from './decoder.ts';
 import { StreamingEncoder } from './encoder.ts';

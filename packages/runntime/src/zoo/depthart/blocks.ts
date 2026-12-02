@@ -8,8 +8,8 @@
  *  The depthwise conv's own identity branch lives inside RepDW, so it is not
  *  a block-level residual. */
 
-import { add, derive, nn, type LazyStateDict } from '../../core/index.ts';
-import type { Value } from '../../core/index.ts';
+import { add, derive, nn, type LazyStateDict } from '../../core/internal.ts';
+import type { Value } from '../../core/internal.ts';
 import { requireTensor } from '../errors.ts';
 import { Conv2dBN, RepDW } from './layers.ts';
 import { SS2D, type SS2DConfig } from './ss2d.ts';

@@ -84,12 +84,20 @@ Failure: a bad header throws a `TypeError` instead of `CHECKPOINT_MISMATCH`.
 `dispose()` frees everything, even after a half-finished build
 (`createResourceScope`). Variable-length runners call `trim()`. User-facing
 throws are `RunntimeError` with a code. A new model has a parity manifest.
+A new model, size or precision in `models.ts` is listed in the
+`config.json` of its Hub repo (`sizes` or `towers`, `precisions`,
+`layout`). A new Hub repo is `software-mansion/runntime-<model>` with a
+`config.json` at its root, or `countDownloads` in `load.ts` counts
+nothing for it. That file lives on the Hub, not in this repo: the PR says
+it was uploaded, or asks someone with write access to the org to do it.
 Module and field names match the checkpoint's tensor names, so keys load
 as they are, with no renaming.
 Failure: two overlapping calls corrupt each other. A key-renaming map or
 `transformStateDict` that only exists because a module is named
 differently from the checkpoint. Buffers survive
 `dispose()`. A plain `Error` reaches the app. `coverage.test.ts` fails.
+A model's downloads don't show on the Hub: its repo has no `config.json`,
+or `HOSTED` in `load.ts` doesn't match its URL.
 
 **`test/`**: expected values come from the math or PyTorch, never from our
 own output. A bug fix adds a case that fails without it. Each route is
@@ -103,7 +111,7 @@ runs. Pages show only what users act on. A new error code goes in the
 error table.
 Failure: the docs build fails. A number that no run produced.
 
-**Repo-wide**: every export in `core` and `zoo` has a doc comment. A changed
+**Repo-wide**: every export in `core/index.ts` and `zoo` has a doc comment. A changed
 signature or default in either package says so in the PR and in the commit
 (`!` or `BREAKING CHANGE`). The lockfile follows dependency changes. The
 commit type and scope match the diff.
@@ -111,8 +119,9 @@ Failure: `--frozen-lockfile` fails in CI. A `fix` that also renames things.
 
 ## Walkthrough
 
-Before the findings, write the walkthrough. Treat `core` as a public
-package, just like `zoo`: an export a user can import is API.
+Before the findings, write the walkthrough. Treat `core/index.ts` as a
+public package, just like `zoo`: an export a user can import is API.
+`core/internal.ts` is not public.
 
 1. **What it introduces.** Two or three sentences in plain words: what a
    user or a model can do after this PR that they couldn't before.

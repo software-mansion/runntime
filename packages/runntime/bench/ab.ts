@@ -5,8 +5,8 @@
 import tgpu, { type TgpuRoot } from 'typegpu';
 import { afterAll, describe, inject, it } from 'vitest';
 import { commands } from 'vitest/browser';
-import * as libA from '@ab/a/core/index.ts';
-import * as libB from '@ab/b/core/index.ts';
+import * as libA from '@ab/a/core/internal.ts';
+import * as libB from '@ab/b/core/internal.ts';
 import { randomF32 } from '../test/gpu.ts';
 import { installProfiler, type Profiler } from './profiler.ts';
 import {
