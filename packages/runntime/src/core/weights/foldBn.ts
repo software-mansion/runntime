@@ -7,6 +7,11 @@
 import { RunntimeError } from '../error.ts';
 import { deriveFromTensors, type LazyStateDict, type LazyTensor } from './safetensors.ts';
 
+/** Replaces `${convPrefix}.weight` and `.bias` in `sd` with the folded ones
+ *  and deletes the BatchNorm's entries under `bnPrefix`. Does nothing when
+ *  the BatchNorm has no `running_mean`, as in an already fused checkpoint.
+ *  @throws RunntimeError `CHECKPOINT_MISMATCH` when the conv weight or one of
+ *  the BatchNorm's other tensors is missing. */
 export function foldBnIntoConv(
   sd: LazyStateDict,
   convPrefix: string,

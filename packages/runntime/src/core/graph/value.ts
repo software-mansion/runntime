@@ -4,6 +4,8 @@
 import type { F16Buffer, F32Buffer, U32Buffer } from '../kernels/common.ts';
 import type { MatmulOpts } from './ops.ts';
 
+/** How a Value's buffer stores its elements: f32 or f16 floats, or quantW,
+ *  int4 or int8 weights packed into u32 words. */
 export type EagerDtype = 'f32' | 'f16' | 'quantW';
 
 /** Bytes per element of `dtype`; quantW counts u32 words, not values. The one
@@ -41,6 +43,7 @@ export function matrix(rows: number, cols: number): ValueMeta {
   return { elems: rows * cols, dtype: 'f32', dims: [rows, cols] };
 }
 
+/** Build a row-major f32 [C, H, W] shape. */
 export function tensor3d(c: number, h: number, w: number): ValueMeta {
   const chw = c * h * w;
   return { elems: chw, dtype: 'f32', dims: [c, h, w] };

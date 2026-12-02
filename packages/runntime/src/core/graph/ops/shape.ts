@@ -4,6 +4,8 @@
 import { hwc4Meta, pending, Value } from '../value.ts';
 import { FLOAT_DTYPES, isHwc4, normDim, want2d, want3d, wantHwc4F16 } from './shared.ts';
 
+/** Same elements under new dims, like torch's reshape. No copy. Throws when
+ *  the element count changes or the input is stored hwc4. */
 export function reshape(x: Value, newDims: number[]): Value {
   if (x.shape.layout !== undefined) {
     throw new Error(`reshape: input is stored '${x.shape.layout}' — convert with toChw() first`);
