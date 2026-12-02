@@ -367,6 +367,9 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
       if (capturing) capturing.push(...handles);
       handles.length = 0;
     },
+    dropQueued: () => {
+      handles.length = 0;
+    },
     /** Copies one concat input the driver could not elide; hwc4 needs a
      *  strided copy. */
     copyInto: (src, dst, srcShape, dstShape, dstBase) => {
