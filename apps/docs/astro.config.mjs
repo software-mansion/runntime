@@ -180,10 +180,11 @@ export default defineConfig({
             {
               id: 'core',
               label: 'Core',
-              link: '/core/exporting-weights/',
+              link: '/core/getting-started/',
               icon: 'puzzle',
               badge: { text: 'Beta', variant: 'default' },
               items: [
+                { label: 'Getting started', slug: 'core/getting-started' },
                 {
                   label: 'Guides',
                   items: [{ label: 'Exporting weights', slug: 'core/exporting-weights' }],

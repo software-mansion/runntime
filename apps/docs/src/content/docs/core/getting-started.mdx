@@ -3,13 +3,7 @@ title: Getting started
 description: Build your own model from the engine's ops, modules and weight loader.
 ---
 
-import { Aside } from '@astrojs/starlight/components';
-
-<Aside type="caution" title="Experimental">
-  `runntime/core` is experimental. Its exports, names and signatures can change in any release,
-  minor or patch, without a deprecation period. Pin an exact version of `runntime` if you depend on
-  it.
-</Aside>
+_The core API is a beta preview and may change between minor versions._
 
 `runntime/core` is the engine the zoo is built on: graph ops (`matmul`,
 `sdpa`, `rope`, `rmsNorm`, …), PyTorch-style `nn` modules and a safetensors
@@ -39,3 +33,6 @@ The zoo and core share one engine, so `initRunntime()` from either entry
 point sets up both. The source of every zoo model, in
 [`src/zoo`](https://github.com/software-mansion/runntime/tree/main/packages/runntime/src/zoo),
 shows how to compose ops into a model and map a checkpoint onto it.
+
+To load your own fine-tune or a quantized checkpoint, see
+[Exporting weights](/core/exporting-weights/).
