@@ -5,11 +5,8 @@ description: Run your own weights in ruNNtime, as float or quantized to int8 or 
 
 import WeightsPath from '../../../components/WeightsPath.astro';
 import QuantFile from '../../../components/QuantFile.astro';
-import { Aside } from '@astrojs/starlight/components';
 
-<Aside type="caution" title="Beta preview">
-  The core API is a beta preview and may change between minor versions.
-</Aside>
+_The core API is a beta preview and may change between minor versions._
 
 Every model in the zoo loads its weights from one `.safetensors` file. Your
 own fine-tune or a quantized copy loads the same way as the hosted file.

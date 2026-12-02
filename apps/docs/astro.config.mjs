@@ -182,7 +182,7 @@ export default defineConfig({
               label: 'Core',
               link: '/core/exporting-weights/',
               icon: 'puzzle',
-              badge: { text: 'Beta preview', variant: 'caution' },
+              badge: { text: 'Beta preview', variant: 'default' },
               items: [
                 {
                   label: 'Guides',
