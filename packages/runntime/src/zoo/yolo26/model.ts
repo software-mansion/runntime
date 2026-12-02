@@ -1,8 +1,8 @@
 /** The 24-layer yolo26 graph as one flat ModuleList so parameter names match the
  *  checkpoint; parameterless layers hold their index. `task` picks layer 23. */
 
-import { astype, cat, nn, toChw, toHwc4, upsample2d } from '../../core/index.ts';
-import type { Value } from '../../core/index.ts';
+import { astype, cat, nn, toChw, toHwc4, upsample2d } from '../../core/internal.ts';
+import type { Value } from '../../core/internal.ts';
 import type { TgpuRoot } from 'typegpu';
 import { SplitFuseStage, ConvBlock, PyramidPool } from './blocks.ts';
 import { SplitAttnStage, SplitFuseAttnStage } from './psa.ts';
@@ -100,8 +100,8 @@ export class Yolo26Model<T extends Yolo26Task = 'detect'> extends Module<[Value]
           : new DetectHead(numClasses, YOLO26_CONFIG.regMax, [ch(256), ch(512), ch(1024)]), // 23
     ];
     this.model = new ModuleList(layers);
-    // HWC4 + f16 throughout: Conv2d packs mat4 tiles at load, half() flips the
-    // biases and every row-major island.
+    // HWC4 + f16 throughout: half() makes the convs and every row-major
+    // island f16, and Conv2d packs mat4 tiles at load.
     this.half(opts.root);
   }
 

@@ -1,5 +1,5 @@
 import { PreTrainedModel, Tensor, type PretrainedConfig } from '@huggingface/transformers';
-import { defaultRoot, inGpuErrorScopes } from '../../../core/index.ts';
+import { defaultRoot, inGpuErrorScopes } from '../../../core/internal.ts';
 import type { Classifier } from '../../mobilenetv4/classifier.ts';
 
 export class RunntimeMobileNetV4ForImageClassification extends PreTrainedModel {

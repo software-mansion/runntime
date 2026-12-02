@@ -11,7 +11,7 @@ import {
   defaultRoot,
   RunntimeError,
   supportsF16,
-} from '../../../core/index.ts';
+} from '../../../core/internal.ts';
 import { openWeights, throwIfAborted, type LoadOptions, type ModelPath } from '../../load.ts';
 import { asLoadError, rethrowRunError } from '../../errors.ts';
 import { createClassifier } from '../../mobilenetv4/classifier.ts';

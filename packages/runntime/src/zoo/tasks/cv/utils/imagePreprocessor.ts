@@ -2,7 +2,7 @@
  *  out. Resizes (stretch / letterbox / crop), converts the pixel format,
  *  moves channels first and normalizes, all in one pass over the output. */
 
-import { RunntimeError, type ImageToChwArgs } from '../../../../core/index.ts';
+import { RunntimeError, type ImageToChwArgs } from '../../../../core/internal.ts';
 import {
   checkImageBuffer,
   checkImageSize,
@@ -154,7 +154,7 @@ export function createImagePreprocessor(
     const t = resizeTransform(scaleOptions(input));
 
     // Same size, nothing moved: plain byte to float conversion.
-    if (t.scaleX === 1 && t.scaleY === 1 && t.offsetX === 0 && t.offsetY === 0) {
+    if (input.width === width && input.height === height && t.offsetX === 0 && t.offsetY === 0) {
       for (let i = 0; i < hw; i++) {
         const p = i * ch;
         out[i] = data[p + ri]! * ar + br;

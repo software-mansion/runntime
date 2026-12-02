@@ -14,4 +14,21 @@ describe('EmbeddingGemma2AudioModel', () => {
       ),
     );
   });
+
+  it('keeps the subsample convs and their norms f32 after half()', () => {
+    const model = new EmbeddingGemma2AudioModel(AUDIO).half();
+    const dtypes = Object.fromEntries(
+      [...model.namedParameters()].map(([name, p]) => [name, p.shape.dtype]),
+    );
+    const sub = 'audio_tower.subsample_conv_projection';
+    expect(dtypes).toMatchObject({
+      [`${sub}.layer0.conv.weight`]: 'f32',
+      [`${sub}.layer0.norm.weight`]: 'f32',
+      [`${sub}.layer1.conv.weight`]: 'f32',
+      [`${sub}.layer1.norm.weight`]: 'f32',
+      [`${sub}.input_proj_linear.weight`]: 'f16',
+      'audio_tower.layers.0.lconv1d.depthwise_conv1d.weight': 'f16',
+      'audio_tower.output_proj.weight': 'f16',
+    });
+  });
 });

@@ -5,9 +5,9 @@
  *  Field names mirror the checkpoint. Every interpolation is linear with
  *  align_corners, which is resizeBilinear2d's default. */
 
-import { add, clamp, nn, resizeBilinear2d } from '../../core/index.ts';
+import { add, clamp, nn, resizeBilinear2d } from '../../core/internal.ts';
 import { Act } from './layers.ts';
-import type { Value } from '../../core/index.ts';
+import type { Value } from '../../core/internal.ts';
 
 const { Conv2d, Module } = nn;
 

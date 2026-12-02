@@ -5,6 +5,7 @@ import wordmarkSource from '../assets/logo-mono.svg?raw';
 import Labs from '../assets/swm-ai-labs-dark.svg';
 import { monoTheme } from '../landing/monoTheme';
 import { socialLinks } from '../landing/socialLinks';
+import coreSampleSource from '../landing/samples/core.ts?raw';
 import zooSampleSource from '../landing/samples/zoo.ts?raw';
 import '../styles/fonts.css';
 import '../styles/tokens.css';
@@ -67,29 +68,8 @@ const npm = 'https://www.npmjs.com/package/runntime';
 const huggingFace = 'https://huggingface.co/software-mansion';
 const labs = 'https://ai.swmansion.com/?utm_source=runntime&utm_medium=landing';
 
-/** runntime/core is not exported yet, so this sample cannot be type-checked
- *  against the package. It declares everything it uses. */
-const coreSample = `import { nn, tensor, toArray, type Value } from 'runntime/core';
-
-class Block extends nn.Module {
-  fc1 = new nn.Linear(384, 1536, { activation: 'gelu' });
-  fc2 = new nn.Linear(1536, 384);
-
-  forward(x: Value) {
-    return this.fc2.forward(this.fc1.forward(x), { addend: x });
-  }
-}
-
-// 1. Weights load by name, straight from the PyTorch checkpoint.
-const block = new Block();
-await block.loadStateDict('/block.safetensors');
-
-// 2. forward() only records the graph. toArray() submits it once.
-const tokens = 16;
-const x = tensor(new Float32Array(tokens * 384), [tokens, 384]);
-const y = await toArray(block.forward(x));`;
-
-/** The zoo sample is type-checked in its own file; the page shows what follows the cut. */
+/** The samples are type-checked in their own files; the page shows what follows the cut. */
+const coreSample = coreSampleSource.split('// ---cut---\n')[1]!.trim();
 const zooSample = zooSampleSource.split('// ---cut---\n')[1]!.trim();
 
 /** The task table from the README's "Supported models", with each task's docs page. */
@@ -277,7 +257,7 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
         <section class="part" aria-labelledby="core-title">
           <div class="part-text">
             <h2 id="core-title">runntime/core</h2>
-            <p class="status">Not public yet, coming soon.</p>
+            <p class="status">Beta preview. The API may change between minor versions.</p>
             <p class="part-lead">
               The building blocks behind the zoo, for composing your own models with PyTorch-like
               semantics.

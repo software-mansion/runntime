@@ -14,9 +14,9 @@
  *  The last block of each stage is an SSM block, and stage 3 has a second at
  *  index 5. Everything else is a conv block. */
 
-import { materialized, mul, nn, tensor3d, toChw, toHwc4, uploadF32 } from '../../core/index.ts';
-import type { Value } from '../../core/index.ts';
-import { defaultRoot } from '../../core/index.ts';
+import { materialized, mul, nn, tensor3d, toChw, toHwc4, uploadF32 } from '../../core/internal.ts';
+import type { Value } from '../../core/internal.ts';
+import { defaultRoot } from '../../core/internal.ts';
 import { Act, BatchNormC, Conv2dBN } from './layers.ts';
 import { ConvBlock, SSMBlock } from './blocks.ts';
 import { SCAN_SIDE } from './ss2d.ts';
@@ -158,6 +158,9 @@ export class DepthartModel extends Module {
     }
     this.pretrained = new Backbone(cfg);
     this.depth_head = new DepthHead(cfg.dims, cfg.features);
+    // The convs run hwc4 in f16. The norm tables and the scan parameters are
+    // pinned f32.
+    this.half();
   }
   forward(img: Value): Value {
     const raw = this.depth_head.forward(this.pretrained.forward(img), this.cfg.inputSize);

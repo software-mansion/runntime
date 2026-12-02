@@ -7,7 +7,7 @@
  *  independent (they agree only for tiny), and the attention inner dim
  *  heads·headDim matches hidden_size only for tiny — never assume square. */
 
-import type { LazyStateDict } from '../../core/index.ts';
+import type { LazyStateDict } from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
 
 export interface StreamingEncoderConfig {

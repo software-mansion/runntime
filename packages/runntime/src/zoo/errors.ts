@@ -7,7 +7,7 @@ import {
   RunntimeError,
   type LazyStateDict,
   type LazyTensor,
-} from '../core/index.ts';
+} from '../core/internal.ts';
 
 export const isAbort = (err: unknown): boolean =>
   (err as { name?: unknown } | null)?.name === 'AbortError';

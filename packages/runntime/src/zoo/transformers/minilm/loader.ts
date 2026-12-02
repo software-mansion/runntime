@@ -3,7 +3,7 @@ import {
   inGpuErrorScopes,
   supportsF16,
   withAsyncCompile,
-} from '../../../core/index.ts';
+} from '../../../core/internal.ts';
 import { MINILM_L6 } from '../../minilm/config.ts';
 import { MinilmModel } from '../../minilm/model.ts';
 import { models } from '../../models.ts';

@@ -9,7 +9,7 @@
  *  Derived byteLengths carry the source file bytes, so load progress counts
  *  every byte the model reads. */
 
-import { derive, type LazyStateDict, type LazyTensor } from '../../core/index.ts';
+import { derive, type LazyStateDict, type LazyTensor } from '../../core/internal.ts';
 import { qualify, take, transformDecoder } from '../moonshine/stateDictHooks.ts';
 import type { MoonshineStreamingConfig } from './config.ts';
 

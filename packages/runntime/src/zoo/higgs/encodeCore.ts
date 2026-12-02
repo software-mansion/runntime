@@ -2,7 +2,7 @@
  *  function from 24 kHz mono samples to codes [codebooks, frames] out. */
 
 import type { TgpuRoot } from 'typegpu';
-import { gpuExecutor, matrix, tensor, toArray, type Value } from '../../core/index.ts';
+import { gpuExecutor, matrix, tensor, toArray, type Value } from '../../core/internal.ts';
 import type { HiggsEncoder } from './encoder.ts';
 
 export interface HiggsEncodeCore {

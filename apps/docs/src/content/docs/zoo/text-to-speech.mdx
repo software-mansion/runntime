@@ -209,7 +209,8 @@ await createTextToSpeech({
 
 - **modelPath** - the Reverb weights, a `model.safetensors` file: a hosted
   int4, int8, f16 or f32 file, or your own copy of one. The weight format
-  is read from the file.
+  is read from the file. To make an int8 or int4 file, see
+  [Exporting weights](/core/exporting-weights/#quantization-optional).
 - **codecPath** - the codec weights, a `model.safetensors` file: the hosted
   one or the Higgs Audio v2 tokenizer's from the Hub. `createTextToSpeech` reads
   its decoder, `createVoiceMaker` its encoder.

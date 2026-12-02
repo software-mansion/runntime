@@ -348,8 +348,13 @@ export interface QuantTensor extends LazyTensorBase {
   scales(): Promise<Float32Array | Uint16Array>;
 }
 
+/** One tensor of a LazyStateDict: read from the file, computed by a
+ *  transform, or quantized ints with their scales. */
 export type LazyTensor = FileTensor | DerivedTensor | QuantTensor;
 
+/** A checkpoint's tensors by name, none of them read yet. loadStateDict
+ *  reads each one as it binds it, and a transformStateDict hook adds,
+ *  replaces or deletes entries before that. */
 export interface LazyStateDict {
   metadata: Record<string, string>;
   tensors: Map<string, LazyTensor>;
@@ -538,6 +543,8 @@ function fileQuantTensor(
   });
 }
 
+/** Wraps data already in memory as a tensor of `shape`, for a state-dict
+ *  entry computed on the CPU. */
 export function eagerTensor(data: Float32Array | Uint32Array, shape: number[]): DerivedTensor {
   return derive(shape, [], () => data, data.byteLength);
 }
@@ -630,6 +637,7 @@ export type MemoryStateDict = Record<
   | { data: Float32Array | Uint32Array | Uint16Array; shape: number[] }
 >;
 
+/** Builds a LazyStateDict from arrays already in memory. */
 export function memoryStateDict(entries: MemoryStateDict): LazyStateDict {
   const tensors = new Map<string, LazyTensor>();
   for (const [name, entry] of Object.entries(entries)) {
@@ -710,6 +718,12 @@ function quantConfigOf(metadata: Record<string, string>): QuantConfig | undefine
   return { bits, groupSize };
 }
 
+/** Opens a safetensors file as a LazyStateDict. Reads only the header: each
+ *  tensor's bytes are fetched when it is loaded, in chunks of `chunkBytes`
+ *  (8 MiB by default). `src` is a URL, read with HTTP range requests, or a
+ *  RangeSource. For a URL, `onBytes` gets the byte count of each response.
+ *  @throws RunntimeError `INVALID_ARGUMENT` for a `cache` with a RangeSource
+ *  and no `cacheId`. */
 export async function fromSafetensors(
   src: string | RangeSource,
   opts: {

@@ -177,6 +177,20 @@ export default defineConfig({
                 },
               ],
             },
+            {
+              id: 'core',
+              label: 'Core',
+              link: '/core/getting-started/',
+              icon: 'puzzle',
+              badge: { text: 'Beta', variant: 'default' },
+              items: [
+                { label: 'Getting started', slug: 'core/getting-started' },
+                {
+                  label: 'Guides',
+                  items: [{ label: 'Exporting weights', slug: 'core/exporting-weights' }],
+                },
+              ],
+            },
           ],
           {
             // The splash landing page belongs to no topic, and the core pages stay

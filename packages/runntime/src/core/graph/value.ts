@@ -4,6 +4,8 @@
 import type { F16Buffer, F32Buffer, U32Buffer } from '../kernels/common.ts';
 import type { MatmulOpts } from './ops.ts';
 
+/** How a Value's buffer stores its elements: f32 or f16 floats, or quantW,
+ *  int4 or int8 weights packed into u32 words. */
 export type EagerDtype = 'f32' | 'f16' | 'quantW';
 
 /** Bytes per element of `dtype`; quantW counts u32 words, not values. The one
@@ -31,9 +33,9 @@ export function c4of(c: number): number {
   return Math.ceil(c / 4);
 }
 
-/** Meta for an hwc4-stored [C, H, W] f16 image tensor. */
-export function hwc4Meta(c: number, h: number, w: number): ValueMeta {
-  return { elems: h * w * c4of(c) * 4, dtype: 'f16', dims: [c, h, w], layout: 'hwc4' };
+/** Meta for an hwc4-stored [C, H, W] image tensor, f16 by default. */
+export function hwc4Meta(c: number, h: number, w: number, dtype: 'f32' | 'f16' = 'f16'): ValueMeta {
+  return { elems: h * w * c4of(c) * 4, dtype, dims: [c, h, w], layout: 'hwc4' };
 }
 
 /** Build a row-major f32 matrix shape. */
@@ -41,6 +43,7 @@ export function matrix(rows: number, cols: number): ValueMeta {
   return { elems: rows * cols, dtype: 'f32', dims: [rows, cols] };
 }
 
+/** Build a row-major f32 [C, H, W] shape. */
 export function tensor3d(c: number, h: number, w: number): ValueMeta {
   const chw = c * h * w;
   return { elems: chw, dtype: 'f32', dims: [c, h, w] };
@@ -82,6 +85,7 @@ export type OpName =
   // conv
   | 'conv1d'
   | 'gluConv1d'
+  | 'depthwiseConv1d'
   | 'convTranspose2d'
   | 'conv2dHwc4'
   | 'maxPool2dHwc4'

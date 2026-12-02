@@ -69,6 +69,9 @@ export interface TrimExecutor {
   trim(): void;
 }
 
+/** The executor gpuExecutor() and initRunntime() return: it evaluates and
+ *  reads back Values, frees their buffers, and can capture a frame to replay
+ *  it. */
 export type RunntimeExecutor = Executor &
   Readback &
   Releaser &
@@ -365,6 +368,9 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
         submitBatch(handles);
       }
       if (capturing) capturing.push(...handles);
+      handles.length = 0;
+    },
+    dropQueued: () => {
       handles.length = 0;
     },
     /** Copies one concat input the driver could not elide; hwc4 needs a

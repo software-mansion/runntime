@@ -15,7 +15,7 @@ import {
   transpose,
   type LazyStateDict,
   type Value,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import type { MoonshineConfig } from './config.ts';
 import { MoonshineEncoder } from './encoder.ts';
 import { MoonshineDecoder } from './decoder.ts';

@@ -1,6 +1,7 @@
 /** An error with a `code`. Apps check the code, not the message. The
  *  message is for people and can change between versions. */
 
+/** Every code a RunntimeError can carry. */
 export const RUNNTIME_ERROR_CODES = [
   /** Weights, a tokenizer or a config could not be fetched, read or uploaded. */
   'LOAD_FAILED',
@@ -20,8 +21,11 @@ export const RUNNTIME_ERROR_CODES = [
   'NOT_INITIALIZED',
 ] as const;
 
+/** One of RUNNTIME_ERROR_CODES. */
 export type RunntimeErrorCode = (typeof RUNNTIME_ERROR_CODES)[number];
 
+/** The error the library throws for a failure an app can handle. `code` says
+ *  what failed. */
 export class RunntimeError<C extends RunntimeErrorCode = RunntimeErrorCode> extends Error {
   readonly code: C;
 

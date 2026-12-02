@@ -8,7 +8,7 @@
  *  Two polish passes fill the rest: codebooks 2–3 from the first, 4–7 from
  *  the second guided against the first. */
 
-import { COARSE_CODEBOOKS, MASK } from './config.ts';
+import { COARSE_CODEBOOKS, FIRST_POLISH_BOOKS, MASK } from './config.ts';
 
 /** Warps the commit schedule: few commits early, most in the last passes. */
 const T_SHIFT = 0.1;
@@ -20,8 +20,6 @@ const POSITION_TEMPERATURE = 5;
 const REMASK_RATIO = 0.25;
 /** Codebooks 4–7: weight of (second polish pass − first). */
 export const POLISH_GUIDANCE = 0.5;
-/** Fine codebooks (2–7) the first polish pass fills: 2 and 3. */
-const FIRST_POLISH_BOOKS = 2;
 /** Attention bias towards the reference frames in the polish passes. */
 export const POLISH_BIAS = 1;
 

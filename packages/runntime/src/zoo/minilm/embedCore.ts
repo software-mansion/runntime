@@ -6,7 +6,7 @@
  *
  *  Pooling is a matmul against a row of 1/L over the real tokens. */
 
-import { createReplayCache, matmul, tensor, toArray, type Value } from '../../core/index.ts';
+import { createReplayCache, matmul, tensor, toArray, type Value } from '../../core/internal.ts';
 import { MinilmModel } from './model.ts';
 
 /** Token counts a single text pads up to; 512 is the model's position limit. */

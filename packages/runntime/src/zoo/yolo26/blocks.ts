@@ -1,8 +1,8 @@
 /** YOLO26 building blocks. Module and parameter field names (`conv`, `cv1`,
  *  `m`, ...) are checkpoint state-dict keys and cannot be renamed. */
 
-import { add, cat, chunk, maxPool2d, mul, nn, sigmoid } from '../../core/index.ts';
-import type { Value } from '../../core/index.ts';
+import { add, cat, chunk, maxPool2d, mul, nn, sigmoid } from '../../core/internal.ts';
+import type { Value } from '../../core/internal.ts';
 
 const { BatchNorm2d, Conv2d, Module, ModuleList } = nn;
 

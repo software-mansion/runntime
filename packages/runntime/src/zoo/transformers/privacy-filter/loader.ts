@@ -1,4 +1,4 @@
-import { defaultRoot } from '../../../core/index.ts';
+import { defaultRoot } from '../../../core/internal.ts';
 import type { PretrainedConfig } from '@huggingface/transformers';
 import { V2_NER_CLASS_NAMES } from '../../privacy-filter/config.ts';
 import { loadPrivacyFilterModel } from '../../privacy-filter/detector.ts';
@@ -54,8 +54,8 @@ export function privacyFilterLoader(
         weightsUrl,
         `range/privacy-filter-v1/${cacheKey(weightsUrl)}`,
       );
-      const { model } = await loadPrivacyFilterModel(sd, { onProgress: opts.onProgress });
-      return new RunntimePrivacyFilterForTokenClassification(config, model);
+      const runner = await loadPrivacyFilterModel(sd, { onProgress: opts.onProgress });
+      return new RunntimePrivacyFilterForTokenClassification(config, runner);
     },
   };
 }

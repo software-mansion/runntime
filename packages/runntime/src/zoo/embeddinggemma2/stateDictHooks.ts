@@ -14,14 +14,12 @@ import {
   derive,
   f32ArrayToF16Bits,
   inTorchShape,
-  permuteRows,
   reshapeWeight,
   scaleWeight,
   splitRows,
-  transposeWeight,
   type LazyStateDict,
   type LazyTensor,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
 import { ropeOrder } from '../shared/rope.ts';
 import type {
@@ -45,27 +43,12 @@ function take(sd: LazyStateDict, what: string, name: string): LazyTensor {
 const ones = (n: number) =>
   derive([n], [], () => f32ArrayToF16Bits(new Float32Array(n).fill(1)).data);
 
-/** A q or k projection with its rows moved from the checkpoint's half-split
- *  rope layout to the kernel's interleaved pairs, per `block` rows. */
-const interleaved = (w: LazyTensor, block: number): LazyTensor =>
-  permuteRows(w, ropeOrder(w.shape[0]!, block));
-
-/** q_norm and k_norm tiled over their heads and interleaved like the q and
- *  k projections, ones for v. */
-function fusedQkvNorm(
-  nq: LazyTensor,
-  nk: LazyTensor,
-  heads: number,
-  kvHeads: number,
-  block: number,
-): LazyTensor {
+/** q_norm and k_norm tiled over their heads, ones for v. */
+function fusedQkvNorm(nq: LazyTensor, nk: LazyTensor, heads: number, kvHeads: number): LazyTensor {
   const d = nq.shape[0]!;
-  const order = ropeOrder(d, block);
-  const qn = permuteRows(nq, order);
-  const kn = permuteRows(nk, order);
   const tiled = concatRows([
-    ...Array<LazyTensor>(heads).fill(qn),
-    ...Array<LazyTensor>(kvHeads).fill(kn),
+    ...Array<LazyTensor>(heads).fill(nq),
+    ...Array<LazyTensor>(kvHeads).fill(nk),
     ones(kvHeads * d),
   ]);
   // concatRows reads a part listed several times once, so each norm is
@@ -85,14 +68,11 @@ export function transformEmbeddingGemma2StateDict(
 
   for (const [i, type] of cfg.layerTypes.entries()) {
     const L = `layers.${i}`;
-    const { headDim: d, kvHeads } = cfg.attention[type];
+    const { kvHeads } = cfg.attention[type];
     const attn = (n: string) => take(sd, what, q(`${L}.self_attn.${n}.weight`));
-    for (const n of ['q_proj', 'k_proj']) {
-      put(`${L}.self_attn.${n}.weight`, interleaved(attn(n), d));
-    }
     put(
       `${L}.self_attn.qkv_norm`,
-      fusedQkvNorm(attn('q_norm'), attn('k_norm'), cfg.heads, kvHeads, d),
+      fusedQkvNorm(attn('q_norm'), attn('k_norm'), cfg.heads, kvHeads),
     );
     const s = take(sd, what, q(`${L}.layer_scalar`));
     // Derived, so the CPU parameter binds f32 rather than raw bf16 bits.
@@ -105,9 +85,7 @@ export function transformEmbeddingGemma2StateDict(
   put(ple, scaleWeight(take(sd, what, q(ple)), cfg.hidden ** -0.5));
 }
 
-/** The vision tower's mapping. Its 2D rope turns each half head on its
- *  own, so q and k interleave per half head. The position table splits
- *  into x and y. */
+/** The vision tower's mapping. The position table splits into x and y. */
 export function transformEmbeddingGemma2VisionStateDict(
   sd: LazyStateDict,
   prefix: string,
@@ -116,7 +94,7 @@ export function transformEmbeddingGemma2VisionStateDict(
   const what = 'embeddinggemma2 vision state dict';
   const q = (name: string) => qualify(prefix, `vision_tower.${name}`);
   const put = (name: string, t: LazyTensor) => sd.tensors.set(q(name), t);
-  const { hidden, heads, headDim: d, positions } = cfg;
+  const { hidden, heads, positions } = cfg;
 
   // [2, positions, hidden]: the x table, then the y table.
   const table = take(sd, what, q('patch_embedder.position_embedding_table'));
@@ -127,17 +105,12 @@ export function transformEmbeddingGemma2VisionStateDict(
   for (let i = 0; i < cfg.layers; i++) {
     const A = `encoder.layers.${i}.self_attn`;
     const attn = (n: string) => take(sd, what, q(`${A}.${n}.weight`));
-    for (const n of ['q_proj', 'k_proj']) {
-      const name = `${A}.${n}.linear.weight`;
-      put(name, interleaved(take(sd, what, q(name)), d / 2));
-    }
-    put(`${A}.qkv_norm`, fusedQkvNorm(attn('q_norm'), attn('k_norm'), heads, heads, d / 2));
+    put(`${A}.qkv_norm`, fusedQkvNorm(attn('q_norm'), attn('k_norm'), heads, heads));
   }
 }
 
-/** The audio tower's mapping. The two conv weights take the taps-major
- *  layout the convs read as matmuls. q, k and v run as one matmul, so they
- *  must share their bounds. Each layer's distance bias rows and q column scales
+/** The audio tower's mapping. q, k and v run as one matmul, so they must
+ *  share their bounds. Each layer's distance bias rows and q column scales
  *  are computed here, and the feed-forward residual weight folds into its
  *  post norm. */
 export function transformEmbeddingGemma2AudioStateDict(
@@ -148,8 +121,7 @@ export function transformEmbeddingGemma2AudioStateDict(
   const what = 'embeddinggemma2 audio state dict';
   const q = (name: string) => qualify(prefix, `audio_tower.${name}`);
   const put = (name: string, t: LazyTensor) => sd.tensors.set(q(name), t);
-  const { hidden, headDim, convKernel: K, window } = cfg;
-  const [c0, c1] = cfg.convChannels;
+  const { hidden, headDim, window } = cfg;
   const BOUNDS = ['input_min', 'input_max', 'output_min', 'output_max'];
   /** Rebuilds a clipped linear's bounds as f32: the CPU parameters they bind
    *  to would hold a BF16 bound as raw bits. */
@@ -162,20 +134,6 @@ export function transformEmbeddingGemma2AudioStateDict(
       );
     }
   };
-
-  // The first conv has one input channel: [c0, 9] as a linear over 3×3
-  // taps. The second reads its taps (row, column, channel) major, so each
-  // output's [c0, 9] block becomes [9, c0], one element at a time.
-  const sub = 'subsample_conv_projection.';
-  const conv0 = `${sub}layer0.conv.weight`;
-  put(conv0, reshapeWeight(take(sd, what, q(conv0)), [c0, 9]));
-  const tapsMajor = Array.from({ length: c1 * 9 * c0 }, (_, j) => {
-    const [o, k, c] = [Math.floor(j / (9 * c0)), Math.floor(j / c0) % 9, j % c0];
-    return (o * c0 + c) * 9 + k;
-  });
-  const conv1 = `${sub}layer1.conv.weight`;
-  const taps = reshapeWeight(inTorchShape(take(sd, what, q(conv1)), [c1, c0, 3, 3]), [c1 * c0 * 9]);
-  put(conv1, reshapeWeight(permuteRows(taps, tapsMajor), [c1, 9 * c0]));
 
   // Sinusoidal rows for distances 0 … window − 1: sines, then cosines.
   const half = hidden / 2;
@@ -248,10 +206,6 @@ export function transformEmbeddingGemma2AudioStateDict(
       ),
     );
 
-    // [hidden, 1, K] → [K, hidden].
-    const conv = `${L}.lconv1d.depthwise_conv1d.weight`;
-    const depthwise = inTorchShape(take(sd, what, q(conv)), [hidden, 1, K]);
-    put(conv, transposeWeight(reshapeWeight(depthwise, [hidden, K])));
     f32Bounds(`${L}.lconv1d.linear_start`);
     f32Bounds(`${L}.lconv1d.linear_end`);
   }

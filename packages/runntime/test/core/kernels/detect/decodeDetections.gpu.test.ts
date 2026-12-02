@@ -10,7 +10,7 @@ import {
   type DecodeTask,
 } from '../../../../src/core/kernels/detect/decodeDetections.ts';
 import type { FitMode } from '../../../../src/core/kernels/image/imageToChw.ts';
-import { expectClose, gpu, randomF32 } from '../../../gpu.ts';
+import { expectClose, gpu, letterboxRef, randomF32 } from '../../../gpu.ts';
 
 const { root } = await gpu();
 
@@ -55,10 +55,12 @@ function decodeRef(c: Case, levels: Float32Array[], proto: Float32Array | undefi
   const [w, h] = c.image;
   let sx = size / w;
   let sy = size / h;
-  if (mode === 'letterbox') sx = sy = Math.min(sx, sy);
   if (mode === 'crop') sx = sy = size / (Math.min(w, h) * (c.cropFraction ?? 1));
-  const ox = (size - w * sx) / 2;
-  const oy = (size - h * sy) / 2;
+  let ox = (size - w * sx) / 2;
+  let oy = (size - h * sy) / 2;
+  if (mode === 'letterbox') {
+    ({ scaleX: sx, scaleY: sy, offsetX: ox, offsetY: oy } = letterboxRef(w, h, size, size));
+  }
   const toImage = (x: number, y: number) => [(x - ox) / sx, (y - oy) / sy] as const;
   const clamp = (v: number, hi: number) => Math.min(hi, Math.max(0, v));
 

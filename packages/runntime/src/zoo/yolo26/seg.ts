@@ -1,8 +1,8 @@
 /** YOLO26 segmentation head: the detection head plus per-level mask-coefficient
  *  towers and one shared prototype generator, combined in the pipeline. */
 
-import { add, nn, toChw, toHwc4, upsample2d } from '../../core/index.ts';
-import type { Value } from '../../core/index.ts';
+import { add, nn, toChw, toHwc4, upsample2d } from '../../core/internal.ts';
+import type { Value } from '../../core/internal.ts';
 import { ConvBlock } from './blocks.ts';
 import { catHeads, DetectHead, plainConv1x1 } from './head.ts';
 
