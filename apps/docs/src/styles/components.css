@@ -136,6 +136,11 @@ header.header {
   color: var(--text-primary);
 }
 
+/* A gap between a topic's label and its badge. */
+.sidebar-content .starlight-sidebar-topics-badge {
+  margin-inline-start: 0.5rem;
+}
+
 /* ── Table of contents ──────────────────────────────────────────────── */
 
 starlight-toc nav {
