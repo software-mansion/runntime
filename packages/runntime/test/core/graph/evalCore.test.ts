@@ -303,3 +303,20 @@ describe('concat elision', () => {
     expect(log).toEqual(['a → #0', 'b → #1', 'c → #2', 'release #0', 'release #1', 'submit']);
   });
 });
+
+describe('an eval that throws partway', () => {
+  it('gives back the buffers it acquired and marks a materialized target released', () => {
+    const a = add(materializedInput([2, 3]), 1);
+    const b = sigmoid(a);
+    const { ex, held } = recorder({ a, b });
+    const dispatch = ex.dispatch;
+    ex.dispatch = (node, ...rest) => {
+      if (node === b) throw new Error('injected');
+      dispatch(node, ...rest);
+    };
+    expect(() => evalValues([a, b], ex)).toThrow('injected');
+    expect(held()).toEqual([]);
+    // A caller that releases its targets in a finally must not release `a` again.
+    expect(a.state).toBe('released');
+  });
+});

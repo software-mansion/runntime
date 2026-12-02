@@ -1,7 +1,8 @@
 /** gpuExecutor's buffer lifetimes: intermediates go back to its pool, a warm
  *  graph allocates nothing, dispose() frees every buffer it made, and trim()
- *  drops what the last call did not use. And its submits in a warm-up, which
- *  wait for an async pipeline compile and keep their order. */
+ *  drops what the last call did not use, and an eval that throws leaves
+ *  nothing queued or held. And its submits in a warm-up, which wait for an
+ *  async pipeline compile and keep their order. */
 import tgpu from 'typegpu';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { setAsyncCompile, withAsyncCompile } from '../../../src/core/gpu/asyncCompile.ts';
@@ -325,6 +326,41 @@ describe('gpuExecutor trim', () => {
     replay();
     expect(await root.device.popErrorScope()).toBeNull();
     expectClose(await got, ref(next, rows));
+  });
+});
+
+describe('gpuExecutor after an eval that throws', () => {
+  it('runs the next eval and holds no extra buffer', async () => {
+    const ex = freshExecutor();
+    const rows = 4;
+    const data = randomF32(rows * K, 30);
+    const x = upload(root, data, matrix(rows, K));
+    const weights = [upload(root, a, matrix(K, K)), upload(root, b, matrix(K, K))] as const;
+    const wide = upload(root, randomF32(K * 4 * K, 31), matrix(K, 4 * K));
+    const run = async () => {
+      const y = matmul(matmul(x, weights[0]), weights[1]);
+      const got = await toArray(y, ex);
+      ex.releaseValues([y]);
+      return got;
+    };
+    for (let i = 0; i < WARM_RUNS; i++) await run();
+    const before = liveBuffers();
+
+    // A limit between the [rows, K] intermediate and the [rows, 4K] output:
+    // the eval throws with the first matmul queued and its output acquired.
+    const limits = new Proxy(root.device.limits, {
+      get: (target, key) =>
+        key === 'maxStorageBufferBindingSize' ? rows * K * 8 : Reflect.get(target, key, target),
+    });
+    Object.defineProperty(root.device, 'limits', { value: limits, configurable: true });
+    onTestFinished(() => void Reflect.deleteProperty(root.device, 'limits'));
+    expect(() => evalValues([matmul(matmul(x, weights[0]), wide)], ex)).toThrow(
+      'maxStorageBufferBindingSize',
+    );
+    Reflect.deleteProperty(root.device, 'limits');
+
+    expectClose(await run(), ref(data, rows));
+    expect(buffersSince(before)).toEqual([]);
   });
 });
 
