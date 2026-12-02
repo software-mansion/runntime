@@ -177,11 +177,23 @@ export default defineConfig({
                 },
               ],
             },
+            {
+              id: 'core',
+              label: 'Core',
+              link: '/core/exporting-weights/',
+              icon: 'puzzle',
+              badge: { text: 'Beta', variant: 'caution' },
+              items: [
+                {
+                  label: 'Guides',
+                  items: [{ label: 'Exporting weights', slug: 'core/exporting-weights' }],
+                },
+              ],
+            },
           ],
           {
-            // The splash landing page belongs to no topic, and the core pages stay
-            // unlisted until runntime core is published.
-            exclude: ['/', '/core/**'],
+            // The splash landing page belongs to no topic.
+            exclude: ['/'],
             // The generated index pages sit outside the sidebar groups.
             topics: { zoo: ['/api/**'] },
           },
