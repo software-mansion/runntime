@@ -37,14 +37,23 @@ describe('maxAbsError', () => {
 });
 
 describe('summarize', () => {
-  it('gives the mean, the 99th percentile and the max', () => {
-    // 1..200: the 99th percentile is the 198th value.
-    const values = Array.from({ length: 200 }, (_, i) => 200 - i);
-    expect(summarize(values)).toEqual({ mean: 100.5, p99: 198, max: 200 });
-  });
-
-  it('takes the max as the 99th percentile of a short list', () => {
-    expect(summarize([3, 1, 2])).toEqual({ mean: 2, p99: 3, max: 3 });
+  const NAN = { mean: NaN, p99: NaN, max: NaN };
+  it.each([
+    {
+      // 1..200: the 99th percentile is the 198th value.
+      name: 'the mean, the 99th percentile and the max',
+      values: Array.from({ length: 200 }, (_, i) => 200 - i),
+      want: { mean: 100.5, p99: 198, max: 200 },
+    },
+    {
+      name: 'the max as the 99th percentile of a short list',
+      values: [3, 1, 2],
+      want: { mean: 2, p99: 3, max: 3 },
+    },
+    { name: 'NaN for a NaN in the middle', values: [1e-4, NaN, 2e-4], want: NAN },
+    { name: 'NaN for a NaN first', values: [NaN, 1e-4, 2e-4], want: NAN },
+  ])('gives $name', ({ values, want }) => {
+    expect(summarize(values)).toEqual(want);
   });
 });
 

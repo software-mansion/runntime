@@ -29,8 +29,10 @@ export interface Summary {
   readonly max: number;
 }
 
-/** Mean, 99th percentile and max of a non-empty list. */
+/** Mean, 99th percentile and max of a non-empty list. Any NaN in the list
+ *  makes all three NaN, which no gate passes. */
 export function summarize(values: readonly number[]): Summary {
+  if (values.some(Number.isNaN)) return { mean: NaN, p99: NaN, max: NaN };
   const sorted = [...values].sort((a, b) => a - b);
   return {
     mean: sorted.reduce((sum, v) => sum + v, 0) / sorted.length,
