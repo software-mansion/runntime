@@ -30,7 +30,7 @@ import {
   type LazyStateDict,
   type LazyTensor,
   type Value,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { checkpointMismatch, requireTensor } from '../errors.ts';
 import { HIGGS_ENCODER, type HiggsEncoderConfig } from './config.ts';
 import { ResidualUnit } from './decoder.ts';

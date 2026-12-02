@@ -19,7 +19,7 @@ import {
   type LazyStateDict,
   type LazyTensor,
   type Value,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { checkpointMismatch, requireTensor } from '../errors.ts';
 import { HIGGS_DECODER, type HiggsDecoderConfig } from './config.ts';
 

@@ -7,7 +7,7 @@ import {
   RunntimeError,
   supportsF16,
   warmUp,
-} from '../../../core/index.ts';
+} from '../../../core/internal.ts';
 import {
   fetchJson,
   openWeights,

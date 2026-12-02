@@ -13,7 +13,7 @@
  *  This block folds the residual add in, which is why the composing block in
  *  model.ts adds nothing of its own. */
 
-import { add, nn, sdpa, slice, type Value } from '../../core/index.ts';
+import { add, nn, sdpa, slice, type Value } from '../../core/internal.ts';
 import { applyRope } from './rope.ts';
 
 const HIDDEN = 640;

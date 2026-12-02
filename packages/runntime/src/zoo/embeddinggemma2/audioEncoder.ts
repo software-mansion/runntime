@@ -1,7 +1,7 @@
 /** EmbeddingGemma 2 audio encoding: 16 kHz samples in, their token rows for
  *  the text model out, one eager forward of the audio tower per clip. */
 
-import { RunntimeError, tensor, toArray, type RunntimeExecutor } from '../../core/index.ts';
+import { RunntimeError, tensor, toArray, type RunntimeExecutor } from '../../core/internal.ts';
 import type { EmbeddingGemma2AudioModel } from './audioModel.ts';
 import { SPEECH_SAMPLE_RATE } from '../tasks/audio/audioInput.ts';
 

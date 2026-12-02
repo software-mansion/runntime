@@ -4,7 +4,7 @@
  *  otherwise, each with and without subgroups. The rest pick no route; the
  *  cases vary dtype, row count and row width. */
 import { abSuite, type AbCase, type Version } from '../ab.ts';
-import type { Value } from '../../src/core/index.ts';
+import type { Value } from '../../src/core/internal.ts';
 import { mat, randMat } from './inputs.ts';
 
 type Float = 'f32' | 'f16';

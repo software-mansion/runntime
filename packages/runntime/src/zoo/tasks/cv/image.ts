@@ -1,6 +1,6 @@
 /** Raw CPU image types shared by every vision task. */
 
-import { RunntimeError } from '../../../core/index.ts';
+import { RunntimeError } from '../../../core/internal.ts';
 
 /** Pixel formats an ImageBuffer can carry: which channels, in what order. */
 export type ImageFormat = 'rgb' | 'rgba' | 'bgr' | 'bgra' | 'gray';

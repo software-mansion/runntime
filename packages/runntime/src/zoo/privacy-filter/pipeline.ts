@@ -1,4 +1,4 @@
-import { inGpuErrorScopes, RunntimeError } from '../../core/index.ts';
+import { inGpuErrorScopes, RunntimeError } from '../../core/internal.ts';
 import type { LabelInfo } from './config.ts';
 import { detectedSpansFromLabels, type DetectedSpan } from './spans.ts';
 import type { Tokenizer } from './tokenizer.ts';

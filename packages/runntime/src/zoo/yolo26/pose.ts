@@ -1,8 +1,8 @@
 /** YOLO26 pose head: the detection head (one class, person) plus a per-level
  *  keypoint branch of [x, y, visibility-logit] channels per keypoint. */
 
-import { nn } from '../../core/index.ts';
-import type { Value } from '../../core/index.ts';
+import { nn } from '../../core/internal.ts';
+import type { Value } from '../../core/internal.ts';
 import { ConvBlock } from './blocks.ts';
 import { catHeads, DetectHead, plainConv1x1 } from './head.ts';
 

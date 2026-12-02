@@ -1,6 +1,6 @@
 /** Bounding boxes in three formats, plus scaling back onto the original image. */
 
-import { RunntimeError } from '../../../../core/index.ts';
+import { RunntimeError } from '../../../../core/internal.ts';
 import { resizeTransform, scalePoint, type ScalePointOptions } from './point.ts';
 
 /** Each box format and the fields it carries. */

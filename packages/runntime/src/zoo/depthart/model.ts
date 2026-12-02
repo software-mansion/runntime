@@ -14,9 +14,9 @@
  *  The last block of each stage is an SSM block, and stage 3 has a second at
  *  index 5. Everything else is a conv block. */
 
-import { materialized, mul, nn, tensor3d, toChw, toHwc4, uploadF32 } from '../../core/index.ts';
-import type { Value } from '../../core/index.ts';
-import { defaultRoot } from '../../core/index.ts';
+import { materialized, mul, nn, tensor3d, toChw, toHwc4, uploadF32 } from '../../core/internal.ts';
+import type { Value } from '../../core/internal.ts';
+import { defaultRoot } from '../../core/internal.ts';
 import { Act, BatchNormC, Conv2dBN } from './layers.ts';
 import { ConvBlock, SSMBlock } from './blocks.ts';
 import { SCAN_SIDE } from './ss2d.ts';

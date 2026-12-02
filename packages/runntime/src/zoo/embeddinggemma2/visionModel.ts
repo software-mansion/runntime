@@ -23,7 +23,7 @@ import {
   transpose,
   type LazyStateDict,
   type Value,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import {
   EMBEDDINGGEMMA2_TEXT,
   EMBEDDINGGEMMA2_VISION,

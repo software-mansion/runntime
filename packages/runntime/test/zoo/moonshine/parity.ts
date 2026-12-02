@@ -8,7 +8,7 @@ import {
   tensor,
   type defaultRoot,
   type Value,
-} from '../../../src/core/index.ts';
+} from '../../../src/core/internal.ts';
 import type { SpeechToText } from '../../../src/zoo/index.ts';
 import type { MoonshineConfig } from '../../../src/zoo/moonshine/config.ts';
 import type { MoonshineDecoder, SelfKV } from '../../../src/zoo/moonshine/decoder.ts';

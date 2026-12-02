@@ -6,7 +6,7 @@ import {
   objectDetection,
   RunntimeError,
   type DetectionList,
-} from '../../../core/index.ts';
+} from '../../../core/internal.ts';
 import { openWeights, throwIfAborted, type LoadOptions, type ModelPath } from '../../load.ts';
 import { asLoadError, rethrowRunError } from '../../errors.ts';
 import type { Yolo26Variant } from '../../yolo26/config.ts';

@@ -18,7 +18,7 @@ import {
   type LazyStateDict,
   type RunntimeExecutor,
   type Value,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
 import { DEPTHART_B_448, DEPTHART_S_448, DepthartModel, type DepthartConfig } from './model.ts';
 import type { ModelLoadOptions } from '../load.ts';

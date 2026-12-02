@@ -37,9 +37,9 @@ import {
   transpose,
   upsample2d,
   type ConvAct,
-} from '../../core/index.ts';
-import type { Value } from '../../core/index.ts';
-import { derive, type LazyStateDict } from '../../core/index.ts';
+} from '../../core/internal.ts';
+import type { Value } from '../../core/internal.ts';
+import { derive, type LazyStateDict } from '../../core/internal.ts';
 import { requireTensor } from '../errors.ts';
 import { Conv2dBN, RepDW } from './layers.ts';
 

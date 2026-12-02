@@ -1,7 +1,7 @@
 /** all-MiniLM-L6-v2 for createEmbedder: English text only, no instructions,
  *  384 values. */
 
-import { createResourceScope, RunntimeError } from '../../core/index.ts';
+import { createResourceScope, RunntimeError } from '../../core/internal.ts';
 import type { EmbeddingModel, EmbeddingModelLoad } from '../tasks/multimodal/embedding.ts';
 import { EMBEDDING_DIM, MINILM_L6 } from './config.ts';
 import { createMinilmEmbedCore } from './embedCore.ts';

@@ -2,7 +2,7 @@
  *  out. Resizes (stretch / letterbox / crop), converts the pixel format,
  *  moves channels first and normalizes, all in one pass over the output. */
 
-import { RunntimeError, type ImageToChwArgs } from '../../../../core/index.ts';
+import { RunntimeError, type ImageToChwArgs } from '../../../../core/internal.ts';
 import {
   checkImageBuffer,
   checkImageSize,

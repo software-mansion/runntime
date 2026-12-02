@@ -19,7 +19,7 @@ import {
   splitRows,
   type LazyStateDict,
   type LazyTensor,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
 import type {
   EmbeddingGemma2AudioConfig,

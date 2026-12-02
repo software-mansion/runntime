@@ -5,7 +5,7 @@
  *  checkpoint keys first. Never trust class defaults — the documented
  *  max_position_embeddings disagrees with the checkpoints. */
 
-import type { LazyStateDict } from '../../core/index.ts';
+import type { LazyStateDict } from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
 
 export interface MoonshineConfig {

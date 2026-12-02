@@ -8,7 +8,7 @@ import {
   type LazyStateDict,
   type RangeSource,
   type WeightCache,
-} from '../core/index.ts';
+} from '../core/internal.ts';
 import { asLoadError, isAbort, messageOf } from './errors.ts';
 
 /** Where the weights come from: a URL, or any byte-range reader. */

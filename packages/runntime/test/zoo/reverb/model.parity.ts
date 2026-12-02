@@ -7,7 +7,7 @@
  *  reference's clip length. The codec row compares runntime's int8 codec with
  *  the reference's f32 one on the reference's codes, and is not gated. */
 import { Verbalizer } from 'verbalis';
-import { defaultRoot, supportsF16 } from '../../../src/core/index.ts';
+import { defaultRoot, supportsF16 } from '../../../src/core/internal.ts';
 import { HiggsDecoder } from '../../../src/zoo/higgs/decoder.ts';
 import { createTextToSpeech, type TextToSpeech } from '../../../src/zoo/index.ts';
 import { fetchJson, openWeights, type ModelPath } from '../../../src/zoo/load.ts';

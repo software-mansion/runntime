@@ -5,8 +5,8 @@
  *  every conv here runs as Conv2d(+bias) with ReLU fused into the conv
  *  kernel epilogue where timm applies one. */
 
-import { add, nn } from '../../core/index.ts';
-import type { Value } from '../../core/index.ts';
+import { add, nn } from '../../core/internal.ts';
+import type { Value } from '../../core/internal.ts';
 import type { UirBlockSpec } from './config.ts';
 
 const { BatchNorm2d, Conv2d, Module } = nn;

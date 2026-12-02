@@ -1,5 +1,5 @@
 import { PreTrainedModel, Tensor, type PretrainedConfig } from '@huggingface/transformers';
-import { defaultRoot, inGpuErrorScopes } from '../../../core/index.ts';
+import { defaultRoot, inGpuErrorScopes } from '../../../core/internal.ts';
 import { V2_NER_CLASS_NAMES } from '../../privacy-filter/config.ts';
 import type { LogitsRunner } from '../../privacy-filter/detector.ts';
 

@@ -15,7 +15,7 @@ import {
   writeF32,
   type F32Buffer,
   type LazyStateDict,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
 import { MOBILENETV4_CONV_S, type Mnv4Config } from './config.ts';
 import { MobileNetV4Model } from './model.ts';

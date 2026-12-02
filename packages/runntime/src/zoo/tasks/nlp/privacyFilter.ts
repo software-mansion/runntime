@@ -1,7 +1,7 @@
 /** Privacy filter task: text in, the personal data it contains out, as
  *  labeled spans. Runs OpenAI's privacy-filter on the initRunntime() device. */
 
-import { createResourceScope, RunntimeError } from '../../../core/index.ts';
+import { createResourceScope, RunntimeError } from '../../../core/internal.ts';
 import { openWeights, throwIfAborted, type LoadOptions, type ModelPath } from '../../load.ts';
 import { asLoadError, rethrowRunError } from '../../errors.ts';
 import { models } from '../../models.ts';

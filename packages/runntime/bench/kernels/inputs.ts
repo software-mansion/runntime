@@ -8,7 +8,7 @@ import {
   type EagerDtype,
   type Value,
   type ValueMeta,
-} from '../../src/core/index.ts';
+} from '../../src/core/internal.ts';
 
 type Float = 'f32' | 'f16';
 

@@ -1,7 +1,7 @@
 /** The elementwise kernels: add, sub and mul in all four broadcast modes,
  *  the scalar and unary kernels, swiglu, snake, and hwc4 inputs. */
 import { abSuite, type AbCase, type Version } from '../ab.ts';
-import type { Value } from '../../src/core/index.ts';
+import type { Value } from '../../src/core/internal.ts';
 import { mat, randHwc4, randMat } from './inputs.ts';
 
 type Float = 'f32' | 'f16';

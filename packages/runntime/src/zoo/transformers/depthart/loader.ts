@@ -1,4 +1,4 @@
-import { defaultRoot, fromSafetensors, inGpuErrorScopes } from '../../../core/index.ts';
+import { defaultRoot, fromSafetensors, inGpuErrorScopes } from '../../../core/internal.ts';
 import { createEstimator } from '../../depthart/estimator.ts';
 import { models } from '../../models.ts';
 import { RunntimeDepthartForDepthEstimation } from './model.ts';

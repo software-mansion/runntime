@@ -12,7 +12,7 @@ import {
   toArray,
   warmUp,
   type LazyStateDict,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { checkpointMismatch, messageOf } from '../errors.ts';
 import { buildLabelInfo, V2_NER_CLASS_NAMES, ZERO_BIASES, type ViterbiBiases } from './config.ts';
 import { createTokenizer } from './tokenizer.ts';

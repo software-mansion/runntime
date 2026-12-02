@@ -1,7 +1,7 @@
 /** 2D points, and the math that maps model-input coordinates back onto the
  *  original image. */
 
-import { letterboxSide } from '../../../../core/index.ts';
+import { letterboxSide } from '../../../../core/internal.ts';
 import type { ResizeMode } from '../image.ts';
 
 export interface Point {

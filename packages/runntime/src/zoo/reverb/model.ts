@@ -20,7 +20,7 @@ import {
   writeRows,
   type LazyStateDict,
   type Value,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { COARSE_CODEBOOKS, REVERB, type ReverbConfig } from './config.ts';
 import { headRows, transformReverbStateDict } from './stateDictHooks.ts';
 

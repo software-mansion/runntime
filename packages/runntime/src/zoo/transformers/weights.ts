@@ -5,7 +5,7 @@ import {
   httpRangeSource,
   isRunntimeError,
   type RangeSource,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { countDownloads, countOnFirstBytes } from '../load.ts';
 
 /** The cache key of a weights URL: the whole path without the scheme, so
