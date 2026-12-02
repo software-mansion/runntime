@@ -41,9 +41,6 @@ const K_SCALE = Math.log1p(Math.E) / Math.LN2;
 /** A bound of a clipped linear, read on the CPU. */
 const bound = () => new nn.CpuParameter({ elems: 1, dtype: 'f32', dims: [1] });
 
-/** A bound of a clipped linear, read on the CPU. */
-const bound = () => new nn.CpuParameter({ elems: 1, dtype: 'f32', dims: [1] });
-
 /** A linear that clamps its input and output to the checkpoint's bounds. */
 class ClippedLinear extends nn.Module {
   readonly linear: nn.Linear;

@@ -21,7 +21,6 @@ import {
   type LazyTensor,
 } from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
-import { ropeOrder } from '../shared/rope.ts';
 import type {
   EmbeddingGemma2AudioConfig,
   EmbeddingGemma2Config,

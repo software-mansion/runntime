@@ -18,11 +18,6 @@ import {
   matmulQuantTiledLayout,
 } from '../../kernels/matmul/matmulQuantTiled.ts';
 import {
-  createMatmulQuantTiledPipeline,
-  matmulQuantTiledHandle,
-  matmulQuantTiledLayout,
-} from '../../kernels/matmul/matmulQuantTiled.ts';
-import {
   createMatmulTiledVec4Pipeline,
   matmulTiledVec4Eligible,
   matmulTiledVec4Handle,
