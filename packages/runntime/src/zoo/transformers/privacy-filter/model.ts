@@ -1,7 +1,7 @@
 import { PreTrainedModel, Tensor, type PretrainedConfig } from '@huggingface/transformers';
-import { defaultRoot, inGpuErrorScopes, toArray } from '../../../core/index.ts';
+import { defaultRoot, inGpuErrorScopes } from '../../../core/index.ts';
 import { V2_NER_CLASS_NAMES } from '../../privacy-filter/config.ts';
-import type { EagerModel } from '../../privacy-filter/model.ts';
+import type { LogitsRunner } from '../../privacy-filter/detector.ts';
 
 /** Labels per token: 'O' plus 8 span types × 4 boundary tags. */
 export const PRIVACY_FILTER_LABELS = V2_NER_CLASS_NAMES.length;
@@ -9,13 +9,14 @@ export const PRIVACY_FILTER_LABELS = V2_NER_CLASS_NAMES.length;
 export class RunntimePrivacyFilterForTokenClassification extends PreTrainedModel {
   constructor(
     config: PretrainedConfig,
-    private readonly runntime: Pick<EagerModel, 'forward' | 'dispose'>,
+    private readonly runntime: LogitsRunner,
   ) {
     super(config, {}, {});
   }
 
   /** transformers.js's release hook (`await model.dispose()`): frees the
-   *  GPU weights. The ONNX-session array it normally returns is empty here. */
+   *  GPU weights and the executor's buffers. The ONNX-session array it
+   *  normally returns is empty here. */
   override async dispose(): Promise<unknown[]> {
     this.runntime.dispose();
     return [];
@@ -45,7 +46,7 @@ export class RunntimePrivacyFilterForTokenClassification extends PreTrainedModel
           }
         }
         if (row.length === 0) continue;
-        const logits = await toArray(this.runntime.forward(row));
+        const logits = await this.runntime.logits(row);
         checkLogits(logits);
         for (const [k, t] of slots.entries()) {
           out.set(logits.subarray(k * L, (k + 1) * L), (b * seqLen + t) * L);

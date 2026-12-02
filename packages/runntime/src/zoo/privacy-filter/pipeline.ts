@@ -1,6 +1,5 @@
-import { inGpuErrorScopes, RunntimeError, toArray } from '../../core/index.ts';
+import { inGpuErrorScopes, RunntimeError } from '../../core/index.ts';
 import type { LabelInfo } from './config.ts';
-import type { EagerModel } from './model.ts';
 import { detectedSpansFromLabels, type DetectedSpan } from './spans.ts';
 import type { Tokenizer } from './tokenizer.ts';
 import { logSoftmaxRows, ViterbiDecoder } from './viterbi.ts';
@@ -23,9 +22,10 @@ export function assembleDetect(deps: {
   tokenizer: Tokenizer;
   info: LabelInfo;
   decoder: ViterbiDecoder;
-  model: EagerModel;
+  /** One forward pass: the logits of every token, [T · 33]. */
+  logits(tokenIds: readonly number[]): Promise<Float32Array>;
 }): (text: string) => Promise<DetectResult> {
-  const { device, tokenizer, info, decoder, model } = deps;
+  const { device, tokenizer, info, decoder } = deps;
   return async function detect(text: string): Promise<DetectResult> {
     const t0 = performance.now();
     const tokenIds = tokenizer.encode(text);
@@ -33,9 +33,7 @@ export function assembleDetect(deps: {
     if (tokenIds.length === 0) {
       return { spans: [], text, timings: { tokenizeMs: t1 - t0, gpuMs: 0, decodeMs: 0 } };
     }
-    const logits = await inGpuErrorScopes(device, 'inference', () =>
-      toArray(model.forward(tokenIds)),
-    );
+    const logits = await inGpuErrorScopes(device, 'inference', () => deps.logits(tokenIds));
     // Last-resort sanity check: error scopes can't see zeros produced without a
     // reported error (e.g. robust-access clamping). Real logits are never
     // all-zero (33 biased classes) and never non-finite.

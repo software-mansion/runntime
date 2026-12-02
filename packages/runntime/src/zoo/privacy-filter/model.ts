@@ -40,7 +40,16 @@ export interface ModelDims {
   groupSize?: number;
 }
 
-export class EagerModel extends nn.Module<[readonly number[]], Value> {
+/** The uploads of one forward, made by EagerModel.inputs(). */
+export interface ModelInputs {
+  /** The embedded tokens, [T, hidden]. */
+  x: Value;
+  /** The rope tables, [T, head] each. */
+  cos: Value;
+  sin: Value;
+}
+
+export class EagerModel extends nn.Module<[ModelInputs], Value> {
   readonly embedding: nn.Embedding;
   readonly block: nn.ModuleList<EagerBlock>;
   readonly norm = new nn.RMSNorm(HIDDEN, RMS_EPS);
@@ -64,12 +73,20 @@ export class EagerModel extends nn.Module<[readonly number[]], Value> {
     this.unembedding = new nn.Linear(HIDDEN, dims.logits, { bias: false });
   }
 
-  override forward(tokenIds: readonly number[]): Value {
+  /** Uploads what one forward reads: the embedded rows and the rope tables
+   *  for this many tokens. The caller destroys all three after the forward. */
+  inputs(tokenIds: readonly number[]): ModelInputs {
     const T = tokenIds.length;
     const { cosE, sinE } = ropeConstants(T);
-    const cos = tensor(cosE, [T, HEAD]);
-    const sin = tensor(sinE, [T, HEAD]);
-    let x = this.embedding.forward(tokenIds);
+    return {
+      x: this.embedding.forward(tokenIds),
+      cos: tensor(cosE, [T, HEAD]),
+      sin: tensor(sinE, [T, HEAD]),
+    };
+  }
+
+  /** The logits of every token, [T, logits]. */
+  override forward({ x, cos, sin }: ModelInputs): Value {
     for (const b of this.block.items) x = b.forward(x, cos, sin);
     return this.unembedding.forward(this.norm.forward(x));
   }

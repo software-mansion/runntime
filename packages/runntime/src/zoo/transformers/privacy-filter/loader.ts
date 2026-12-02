@@ -54,8 +54,8 @@ export function privacyFilterLoader(
         weightsUrl,
         `range/privacy-filter-v1/${cacheKey(weightsUrl)}`,
       );
-      const { model } = await loadPrivacyFilterModel(sd, { onProgress: opts.onProgress });
-      return new RunntimePrivacyFilterForTokenClassification(config, model);
+      const runner = await loadPrivacyFilterModel(sd, { onProgress: opts.onProgress });
+      return new RunntimePrivacyFilterForTokenClassification(config, runner);
     },
   };
 }

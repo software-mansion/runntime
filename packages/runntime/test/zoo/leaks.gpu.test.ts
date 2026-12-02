@@ -18,6 +18,7 @@ import { MINILM_L6 } from '../../src/zoo/minilm/config.ts';
 import { createMinilmEmbedCore } from '../../src/zoo/minilm/embedCore.ts';
 import { MinilmModel } from '../../src/zoo/minilm/model.ts';
 import { MobileNetV4Model } from '../../src/zoo/mobilenetv4/model.ts';
+import { createLogitsRunner } from '../../src/zoo/privacy-filter/detector.ts';
 import { EagerModel as PrivacyFilterModel } from '../../src/zoo/privacy-filter/model.ts';
 import { buffersSince, gpu, liveBuffers, randomF32, repeated, requireFeature } from '../gpu.ts';
 import { CFG as HIGGS_ENCODER_CFG } from './higgs/encoderCheckpoint.ts';
@@ -244,9 +245,10 @@ const CASES: LeakCase[] = [
     build(root) {
       const model = new PrivacyFilterModel(TINY_PRIVACY_FILTER);
       loadRandomWeights(model, root);
+      const runner = createLogitsRunner(model);
       return {
-        call: (length = 5) => toArray(model.forward(Array.from({ length }, (_, i) => i + 1))),
-        dispose: () => model.dispose(),
+        call: (length = 5) => runner.logits(Array.from({ length }, (_, i) => i + 1)),
+        dispose: () => runner.dispose(),
       };
     },
     lengths: [5, 9, 17],
