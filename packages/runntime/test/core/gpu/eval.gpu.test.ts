@@ -354,11 +354,15 @@ describe('gpuExecutor after an eval that throws', () => {
     });
     Object.defineProperty(root.device, 'limits', { value: limits, configurable: true });
     onTestFinished(() => void Reflect.deleteProperty(root.device, 'limits'));
-    expect(() => evalValues([matmul(matmul(x, weights[0]), wide)], ex)).toThrow(
+    const input = tensor(root, data, matrix(rows, K));
+    expect(() => evalValues([matmul(matmul(input, weights[0]), wide)], ex)).toThrow(
       'maxStorageBufferBindingSize',
     );
     Reflect.deleteProperty(root.device, 'limits');
 
+    // A dispatch still queued would read the destroyed input on the next
+    // submit, and TypeGPU throws on a destroyed buffer.
+    input.buffer.destroy();
     expectClose(await run(), ref(data, rows));
     expect(buffersSince(before)).toEqual([]);
   });
