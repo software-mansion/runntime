@@ -3,11 +3,12 @@
  *  the hosted file's weights, level B the spans createPrivacyFilter finds in
  *  the text with opf's on the upstream weights. */
 import { describe, expect, it } from 'vitest';
-import { toArray } from '../../../src/core/index.ts';
 import { createPrivacyFilter, type PrivacyFilter } from '../../../src/zoo/index.ts';
 import { openWeights } from '../../../src/zoo/load.ts';
-import { loadPrivacyFilterModel } from '../../../src/zoo/privacy-filter/detector.ts';
-import type { EagerModel } from '../../../src/zoo/privacy-filter/model.ts';
+import {
+  loadPrivacyFilterModel,
+  type LogitsRunner,
+} from '../../../src/zoo/privacy-filter/detector.ts';
 import { createTokenizer } from '../../../src/zoo/privacy-filter/tokenizer.ts';
 import { gpu } from '../../gpu.ts';
 import {
@@ -38,7 +39,7 @@ const logits = (name: string) =>
 const wantLogits = logits('logits_hosted');
 const upstreamLogits = logits('logits');
 
-async function measure({ model, runner }: Loaded<EagerModel, PrivacyFilter>): Promise<Measured> {
+async function measure({ model, runner }: Loaded<LogitsRunner, PrivacyFilter>): Promise<Measured> {
   const errors: number[] = [];
   const upstreamErrors: number[] = [];
   const cosineDistances: number[] = [];
@@ -46,7 +47,7 @@ async function measure({ model, runner }: Loaded<EagerModel, PrivacyFilter>): Pr
   const spans: Span[][] = [];
   for (const [i, text] of texts.entries()) {
     const want = wantLogits[i]!;
-    const got = rows(await toArray(model.forward(ids[i]!)), want.length);
+    const got = rows(await model.logits(ids[i]!), want.length);
     const error = (from: readonly Float32Array[]) =>
       Math.max(...got.map((row, t) => maxAbsError(row, from[t]!)));
     errors.push(error(want));
@@ -91,7 +92,7 @@ await runParity({
   manifest: PRIVACY_FILTER_PARITY,
   load: (_config, modelPath) =>
     loadBoth(
-      async () => (await loadPrivacyFilterModel(await openWeights(modelPath))).model,
+      async () => loadPrivacyFilterModel(await openWeights(modelPath)),
       () => createPrivacyFilter({ modelPath }),
     ),
   measure,
