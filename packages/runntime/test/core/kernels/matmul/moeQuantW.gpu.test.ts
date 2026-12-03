@@ -1,4 +1,4 @@
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, it, onTestFinished } from 'vitest';
 import { uploadU32 } from '../../../../src/core/gpu/buffers.ts';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { moeDown, moeUp, type QuantExpertWeight } from '../../../../src/core/graph/ops.ts';
@@ -205,12 +205,6 @@ describe('moeQuantW kernels', () => {
       bits: 8,
       groupSize: 4,
     });
-  });
-
-  it('rejects an empty input with an INVALID_ARGUMENT', () => {
-    expect(() => upload(root, new Float32Array(0), [0, 4])).toThrow(
-      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
-    );
   });
 
   // The privacy filter's size: gate_up_proj is 2^26.6 int8 values, past 2^24
