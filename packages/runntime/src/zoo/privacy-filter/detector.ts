@@ -66,6 +66,14 @@ export async function loadPrivacyFilterModel(
   sd: LazyStateDict,
   opts: ModelLoadOptions = {},
 ): Promise<LoadedPrivacyFilterModel> {
+  // runntime's own export before base/int8g128 named a layer's tensors
+  // `block.N.` and stored the experts in another layout.
+  if ([...sd.tensors.keys()].some((name) => name.startsWith('block.'))) {
+    throw mismatch(
+      "the file has `block.N` tensor names: it is runntime's old export (base/int8g640), " +
+        "which this version does not load. Use base/int8g128, the default, or OpenAI's checkpoint",
+    );
+  }
   const device = defaultRoot().device;
   // The checkpoint's score.bias is all zero and the head has no bias.
   sd.tensors.delete('score.bias');
