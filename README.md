@@ -24,19 +24,19 @@ It ships as one package, `runntime`, with two entry points:
 
 ## Supported models
 
-The zoo package currently supports 19 models across 9 tasks, each loaded with one function call.
+The zoo package currently supports 20 models across 9 tasks, each loaded with one function call.
 
-| Task                  | Factory                   | Models                                |
-| --------------------- | ------------------------- | ------------------------------------- |
-| Embedding             | `createEmbedder`          | EmbeddingGemma 2, all-MiniLM-L6-v2    |
-| Privacy filter        | `createPrivacyFilter`     | OpenAI privacy-filter (int8)          |
-| Speech to text        | `createSpeechToText`      | Moonshine tiny / base, streaming tiny |
-| Text to speech        | `createTextToSpeech`      | Reverb-TTS                            |
-| Object detection      | `createObjectDetector`    | YOLO26 n / s / m                      |
-| Instance segmentation | `createInstanceSegmenter` | YOLO26-seg n / s / m                  |
-| Pose & keypoints      | `createKeypointDetector`  | YOLO26-pose n / s / m                 |
-| Depth estimation      | `createDepthEstimator`    | DepthART s / b                        |
-| Image classification  | `createImageClassifier`   | MobileNetV4 small                     |
+| Task                  | Factory                   | Models                                               |
+| --------------------- | ------------------------- | ---------------------------------------------------- |
+| Embedding             | `createEmbedder`          | EmbeddingGemma 2, all-MiniLM-L6-v2                   |
+| Privacy filter        | `createPrivacyFilter`     | OpenAI privacy-filter (int8)                         |
+| Speech to text        | `createSpeechToText`      | Moonshine tiny / base, streaming tiny, Whisper small |
+| Text to speech        | `createTextToSpeech`      | Reverb-TTS                                           |
+| Object detection      | `createObjectDetector`    | YOLO26 n / s / m                                     |
+| Instance segmentation | `createInstanceSegmenter` | YOLO26-seg n / s / m                                 |
+| Pose & keypoints      | `createKeypointDetector`  | YOLO26-pose n / s / m                                |
+| Depth estimation      | `createDepthEstimator`    | DepthART s / b                                       |
+| Image classification  | `createImageClassifier`   | MobileNetV4 small                                    |
 
 ## Performance
 

@@ -6,7 +6,9 @@
  *  and one entry per hosted precision or size. The files live in the
  *  software-mansion `runntime-*` repos, one per model, laid out as
  *  `<size>/<precision>/model.safetensors` with `tokenizer.json` at the
- *  root where the model has one. Reverb loads from its own repo. */
+ *  root where the model has one. Reverb loads from its own repo. Whisper's
+ *  DEFAULT needs shader-f16, or a device created with a higher
+ *  maxStorageBufferBindingSize. */
 
 import type { SpeechToTextModel } from './tasks/audio/speechToText.ts';
 import type { TextToSpeechModel } from './tasks/audio/textToSpeech.ts';
@@ -68,12 +70,11 @@ const MOONSHINE_STREAMING_TINY = precisions('moonshine-streaming', 'tiny', {
   tokenizerPath: tokenizer('moonshine-streaming'),
 } satisfies SpeechToTextModel);
 
-/** Whisper is hosted on its own repo, with int8 and f16 files. */
-const WHISPER_HUB = 'https://huggingface.co/chmjkb/runntime-whisper/resolve/main';
+/** Whisper ships int8 and f16 files. */
 const whisperSmall = (precision: string) => ({
   arch: 'whisper' as const,
-  modelPath: `${WHISPER_HUB}/small/${precision}/model.safetensors`,
-  tokenizerPath: `${WHISPER_HUB}/tokenizer.json`,
+  modelPath: weights('whisper', 'small', precision),
+  tokenizerPath: tokenizer('whisper'),
 });
 const WHISPER_SMALL = {
   DEFAULT: whisperSmall('int8'),
@@ -160,8 +161,7 @@ export const models = {
     /** OpenAI's Whisper: English, German, French, Spanish, Italian, Polish
      *  and Portuguese. */
     WHISPER: {
-      /** 244M parameters. DEFAULT is the int8 file, 298 MB; F16 is 484 MB
-       *  and matches the upstream model's transcripts exactly. */
+      /** 244M parameters. DEFAULT is the int8 file, 296 MB; F16 is 484 MB. */
       SMALL: WHISPER_SMALL,
     },
   },

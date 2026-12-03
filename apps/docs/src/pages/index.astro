@@ -79,7 +79,7 @@ const tasks = [
   [
     'Speech to text',
     'createSpeechToText',
-    'Moonshine tiny / base, streaming tiny',
+    'Moonshine tiny / base, streaming tiny, Whisper small',
     'zoo/speech-to-text/',
   ],
   ['Text to speech', 'createTextToSpeech', 'Reverb-TTS', 'zoo/text-to-speech/'],
@@ -309,7 +309,7 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
           <div class="part-text">
             <h2 id="models-title">Supported models</h2>
             <p class="part-lead">
-              The zoo package currently supports 19 models across 9 tasks, each loaded with one
+              The zoo package currently supports 20 models across 9 tasks, each loaded with one
               function call.
             </p>
           </div>
