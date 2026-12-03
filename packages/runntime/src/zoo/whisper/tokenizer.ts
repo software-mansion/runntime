@@ -6,6 +6,7 @@ import { Tokenizer } from '@huggingface/tokenizers';
 import { checkpointMismatch } from '../errors.ts';
 import { END_OF_TEXT, START_OF_TRANSCRIPT } from './config.ts';
 
+/** Whisper's tokenizer, ids to text. */
 export interface WhisperTokenizer {
   /** Text of the ids, special ids skipped. */
   decode(ids: number[]): string;

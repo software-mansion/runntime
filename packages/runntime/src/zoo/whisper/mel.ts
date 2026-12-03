@@ -5,22 +5,28 @@
  *  then (x + 4) / 4).
  *
  *  Frames that hold only padding have zero power, so they are not
- *  transformed: a 5 s clip runs a sixth of the FFTs. */
+ *  transformed. */
 
 /** Samples per window the model takes, 30 s at 16 kHz. */
 export const WINDOW_SAMPLES = 480_000;
 /** Mel frames per window: one every HOP samples, the last STFT frame dropped. */
 export const MEL_FRAMES = 3000;
+/** Mel bands per frame. */
 export const MEL_BINS = 80;
+/** Samples per second the model takes. */
 const SAMPLE_RATE = 16_000;
+/** Samples per STFT frame, 25 ms. */
 const N_FFT = 400;
+/** Samples between two STFT frames, 10 ms. */
 const HOP = 160;
+/** Frequency bins of one frame's power spectrum. */
 const FREQ_BINS = N_FFT / 2 + 1;
 /** Power floor before log10, HF's mel_floor. */
 const MEL_FLOOR = 1e-10;
 /** The log spectrum is clamped to this many decades below its maximum. */
 const DYNAMIC_RANGE = 8;
 
+/** Points of the complex FFT one real frame packs into. */
 const HALF = N_FFT / 2;
 /** Prime factors of HALF, the size of the complex FFT the real one packs into. */
 const FACTORS = [2, 2, 2, 5, 5];
@@ -37,7 +43,7 @@ function melToHz(mel: number): number {
 }
 
 /** Slaney-normalized triangular filters, [MEL_BINS, FREQ_BINS] row-major. */
-export function melFilters(): Float64Array {
+function melFilters(): Float64Array {
   const melMax = hzToMel(SAMPLE_RATE / 2);
   const edges = Array.from({ length: MEL_BINS + 2 }, (_, i) =>
     melToHz((melMax * i) / (MEL_BINS + 1)),

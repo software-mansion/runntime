@@ -1,17 +1,17 @@
-/** Whisper encoder: a two-conv stem over the log-mel frames, learned
+/** Whisper encoder: a two-conv stem over the log-mel frames,
  *  sinusoidal positions, then pre-norm transformer layers and a final LN.
  *
  *      conv1 k=3 p=1 → gelu → conv2 k=3 s=2 p=1 → gelu → + positions
  *      LN → bidirectional MHA → residual, LN → GELU MLP → residual
  *
  *  Input is always one 30 s window, [3000, 80] mel frames to [1500, d], so
- *  every shape is fixed. The 1/√headDim score scale is folded into q at
- *  load. Module fields are named like the checkpoint. */
+ *  every shape is fixed. Module fields are named like the checkpoint. */
 
-import { add, nn, type Value } from '../../core/index.ts';
+import { add, nn, type Value } from '../../core/internal.ts';
 import type { WhisperConfig } from './config.ts';
 import { WhisperSelfAttention } from './attention.ts';
 
+/** One pre-norm encoder layer: self-attention, then the GELU MLP. */
 export class WhisperEncoderLayer extends nn.Module<[Value], Value> {
   readonly self_attn_layer_norm: nn.LayerNorm;
   readonly self_attn: WhisperSelfAttention;
@@ -32,6 +32,7 @@ export class WhisperEncoderLayer extends nn.Module<[Value], Value> {
   }
 }
 
+/** The conv stem, the positions and the encoder layers, as HF's WhisperEncoder. */
 export class WhisperEncoder extends nn.Module<[Value], Value> {
   readonly conv1: nn.Conv1d;
   readonly conv2: nn.Conv1d;

@@ -7,10 +7,11 @@
  *  step costs the same at every position. Module fields are named like the
  *  checkpoint. */
 
-import { add, argmaxDot, gatherRowsFrom, nn, slice, type Value } from '../../core/index.ts';
+import { add, argmaxDot, gatherRowsFrom, nn, slice, type Value } from '../../core/internal.ts';
 import type { WhisperConfig } from './config.ts';
 import { WhisperCrossAttention, WhisperSelfAttention, type KVCache } from './attention.ts';
 
+/** One pre-norm decoder layer, run on one token against the caches. */
 export class WhisperDecoderLayer extends nn.Module<[Value, KVCache, KVCache, number], Value> {
   readonly self_attn_layer_norm: nn.LayerNorm;
   readonly self_attn: WhisperSelfAttention;
@@ -36,6 +37,7 @@ export class WhisperDecoderLayer extends nn.Module<[Value, KVCache, KVCache, num
   }
 }
 
+/** The embeddings and the decoder layers, as HF's WhisperDecoder. */
 export class WhisperDecoder extends nn.Module<
   [Value, number, readonly KVCache[], readonly KVCache[]],
   Value
@@ -57,13 +59,9 @@ export class WhisperDecoder extends nn.Module<
   precomputeCross(encoded: Value): KVCache[] {
     return this.layers.items.map((layer) => layer.encoder_attn.precompute(encoded));
   }
-  /** The embedded token `id`, a CPU id or a [1, 1] f32 id on the GPU, at
-   *  position `t`. */
-  embed(id: number | Value, t: number): Value {
-    const token =
-      typeof id === 'number'
-        ? this.embed_tokens.forward([id])
-        : gatherRowsFrom(this.embed_tokens.weight.value, id);
+  /** The embedded token `id`, a [1, 1] f32 id on the GPU, at position `t`. */
+  embed(id: Value, t: number): Value {
+    const token = gatherRowsFrom(this.embed_tokens.weight.value, id);
     return add(token, slice(this.embed_positions.weight.value, 0, t, t + 1));
   }
   /** Hidden state [1, d] of the token `x1` at position `t`. */

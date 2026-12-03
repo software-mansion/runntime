@@ -8,6 +8,7 @@ import {
   RunntimeError,
   supportsF16,
   warmUp,
+  type LazyStateDict,
 } from '../../../core/internal.ts';
 import {
   fetchJson,
@@ -31,7 +32,7 @@ import { SPEECH_SAMPLE_RATE } from './audioInput.ts';
 const TICK_SAMPLES = SPEECH_SAMPLE_RATE / 2;
 /** Speech this long commits even without a pause. */
 const MAX_SEGMENT_SECONDS = 15;
-/** Decode budget of a preview, 1.5x the transcriber's default. A preview
+/** Decode budget of a preview, 1.5x Moonshine's default. A preview
  *  often ends mid-word, so the default cuts good text before its EOS. */
 const PREVIEW_TOKENS_PER_SECOND = 10;
 
@@ -75,8 +76,9 @@ export interface SpeechStreamUpdate {
 
 export interface SpeechToText {
   /** Mono samples at 16 kHz in, the spoken text out. Long clips are split
-   *  on quiet moments. Clips shorter than one model frame give ''. Throws
-   *  INVALID_ARGUMENT for a language the model does not speak. */
+   *  on quiet moments. On Moonshine, a clip shorter than one model frame
+   *  gives ''. Throws INVALID_ARGUMENT for a language the model does not
+   *  speak. */
   transcribe(audio: Float32Array, options?: SpeechOptions): Promise<string>;
   /** Starts live transcription: feed samples with streamInsert, read the
    *  updates here. An update comes when the text changes; the iterator
@@ -117,20 +119,18 @@ interface Transcriber {
   dispose(): void;
 }
 
-/** Shortest clip Whisper takes, 10 ms. Its window pads anything shorter. */
-const WHISPER_MIN_SAMPLES = 160;
-
 /** Loads the weights and the tokenizer of `arch`. */
 async function loadTranscriber(
   arch: SpeechToTextArch,
-  sd: Awaited<ReturnType<typeof openWeights>>,
+  sd: LazyStateDict,
   tokenizerJson: unknown,
   opts: { weightDtype: 'f32' | 'f16'; onProgress: LoadOptions['onProgress'] },
 ): Promise<Transcriber> {
   if (arch === 'whisper') {
     const whisper = await createWhisperTranscriber(sd, createWhisperTokenizer(tokenizerJson), opts);
     return {
-      minSamples: WHISPER_MIN_SAMPLES,
+      // The 30 s window pads a clip of any length.
+      minSamples: 0,
       eosId: END_OF_TEXT,
       transcribe: (audio, language, tokensPerSecond) =>
         whisper.transcribe(audio, language, tokensPerSecond),
@@ -321,8 +321,14 @@ export async function createSpeechToText(
   }
 }
 
-/** The checked language of a call. */
-function languageOf(call: string, arch: SpeechToTextArch, options: SpeechOptions): SpeechLanguage {
+/** The language of a call to `call` on a model of `arch`, `en` when the
+ *  options name none. Throws INVALID_ARGUMENT for a language the runner does
+ *  not know or the model does not speak. */
+export function languageOf(
+  call: string,
+  arch: SpeechToTextArch,
+  options: SpeechOptions,
+): SpeechLanguage {
   const { language = 'en' } = options;
   if (!Object.hasOwn(LANGUAGE_TOKENS, language)) {
     throw new RunntimeError('INVALID_ARGUMENT', `${call}: unknown language '${language}'`);

@@ -2,9 +2,10 @@
  *  and the suppression lists use, as in openai/whisper-small's config.json
  *  and generation_config.json. */
 
-import type { LazyStateDict } from '../../core/index.ts';
+import type { LazyStateDict } from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
 
+/** The sizes of one Whisper checkpoint. */
 export interface WhisperConfig {
   readonly dModel: number;
   readonly ffn: number;
@@ -20,6 +21,7 @@ export interface WhisperConfig {
   readonly vocab: number;
 }
 
+/** openai/whisper-small. */
 export const WHISPER_SMALL: WhisperConfig = Object.freeze({
   dModel: 768,
   ffn: 3072,
@@ -33,9 +35,13 @@ export const WHISPER_SMALL: WhisperConfig = Object.freeze({
   vocab: 51865,
 });
 
+/** <|startoftranscript|>, the first token of the decoder prompt. */
 export const START_OF_TRANSCRIPT = 50258;
+/** <|endoftext|>, which ends a transcript. */
 export const END_OF_TEXT = 50257;
+/** <|transcribe|>, the task token. */
 export const TRANSCRIBE = 50359;
+/** <|notimestamps|>: the decoder emits text tokens only. */
 export const NO_TIMESTAMPS = 50363;
 
 /** Language tokens of the languages the task takes. */
@@ -49,6 +55,7 @@ export const LANGUAGE_TOKENS = {
   it: 50274,
 } as const;
 
+/** A language the task takes, as its ISO 639-1 code. */
 export type WhisperLanguage = keyof typeof LANGUAGE_TOKENS;
 
 /** Ids the model never emits, generation_config's suppress_tokens. */

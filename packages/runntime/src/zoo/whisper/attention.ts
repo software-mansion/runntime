@@ -1,11 +1,12 @@
-/** Whisper attention blocks. q carries the 1/√headDim score scale, folded
- *  into its weight and bias at load, so the kernels take none. k has no bias
- *  in the checkpoint; its share of a fused bias is zero. */
+/** Whisper attention blocks. The projections are the checkpoint's fields,
+ *  run as one fused matmul. k has no bias in the checkpoint. */
 
-import { chunk, nn, slice, writeRows, type Value } from '../../core/index.ts';
+import { chunk, nn, slice, writeRows, type Value } from '../../core/internal.ts';
 import type { WhisperConfig } from './config.ts';
 
-/** One decoder layer's self-attention cache, [decPositions, d] each. */
+/** The k and v rows one attention reads: a decoder layer's self-attention
+ *  cache, [decPositions, d] each, or its cross-attention over the encoder
+ *  states, [encPositions, d] each. */
 export interface KVCache {
   k: Value;
   v: Value;
@@ -13,8 +14,10 @@ export interface KVCache {
 
 /** Self-attention, bidirectional in the encoder and causal in the decoder. */
 export class WhisperSelfAttention extends nn.Module<[Value, Value?], Value> {
-  /** q | k | v rows, fused at load, q scaled. */
-  readonly qkv: nn.Linear;
+  readonly q_proj: nn.Linear;
+  readonly k_proj: nn.Linear;
+  readonly v_proj: nn.Linear;
+  readonly qkv: nn.FusedLinear;
   readonly mha: nn.MultiHeadAttention;
   readonly out_proj: nn.Linear;
   private readonly dModel: number;
@@ -22,7 +25,10 @@ export class WhisperSelfAttention extends nn.Module<[Value, Value?], Value> {
     super();
     const { dModel, heads, headDim } = cfg;
     this.dModel = dModel;
-    this.qkv = new nn.Linear(dModel, 3 * dModel);
+    this.q_proj = new nn.Linear(dModel, dModel);
+    this.k_proj = new nn.Linear(dModel, dModel, { bias: false });
+    this.v_proj = new nn.Linear(dModel, dModel);
+    this.qkv = new nn.FusedLinear([this.q_proj, this.k_proj, this.v_proj]);
     this.mha = new nn.MultiHeadAttention({
       qHeads: heads,
       kvHeads: heads,
@@ -50,15 +56,18 @@ export class WhisperSelfAttention extends nn.Module<[Value, Value?], Value> {
 /** Decoder cross-attention over the encoder states. */
 export class WhisperCrossAttention extends nn.Module<[Value, KVCache, Value], Value> {
   readonly q_proj: nn.Linear;
-  /** k | v rows, fused at load. */
-  readonly kv: nn.Linear;
+  readonly k_proj: nn.Linear;
+  readonly v_proj: nn.Linear;
+  readonly kv: nn.FusedLinear;
   readonly mha: nn.MultiHeadAttention;
   readonly out_proj: nn.Linear;
   constructor(cfg: WhisperConfig) {
     super();
     const { dModel, heads, headDim } = cfg;
     this.q_proj = new nn.Linear(dModel, dModel);
-    this.kv = new nn.Linear(dModel, 2 * dModel);
+    this.k_proj = new nn.Linear(dModel, dModel, { bias: false });
+    this.v_proj = new nn.Linear(dModel, dModel);
+    this.kv = new nn.FusedLinear([this.k_proj, this.v_proj]);
     this.mha = new nn.MultiHeadAttention({
       qHeads: heads,
       kvHeads: heads,
