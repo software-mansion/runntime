@@ -118,6 +118,15 @@ abSuite('matmul', [
     bias: true,
     act: 'gelu',
   }),
+  mm('gemvVec4 + tanh [1,288]×[288,288]', 1, 288, 288, { act: 'tanh' }),
+  mm('gemvVec4 + gelu, MiniLM fc1 on one token [1,384]×[384,1536]', 1, 384, 1536, {
+    act: 'gelu',
+  }),
+  mm('gemvVec4 f16 + bias + gelu, MiniLM fc1 on one token [1,384]×[384,1536]', 1, 384, 1536, {
+    dtype: 'f16',
+    bias: true,
+    act: 'gelu',
+  }),
   mm('gemvVec4 f16 + bias, MobileNetV4 classifier [1,1280]×[1280,1000]', 1, 1280, 1000, {
     dtype: 'f16',
     bias: true,
