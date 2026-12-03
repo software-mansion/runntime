@@ -81,18 +81,17 @@ export async function loadPrivacyFilterModel(
   const model = new EagerModel({ blocks: BLOCKS, experts: EXPERTS, vocab, logits: LOGITS });
   // Float experts run in half precision: the checkpoint is F16 on disk, so
   // this is the zero-copy load path and half the GPU memory. Quantized
-  // experts run on f32 activations, so a model with any stays f32.
-  const quantized = [...sd.tensors].find(
-    ([name, t]) => name.includes('.mlp.experts.') && t.kind === 'quant',
-  )?.[1];
+  // experts run on f32 activations, so the model stays f32. `runntime
+  // quantize` picks tensors by name, so layer 0 tells for every layer.
+  const experts = sd.tensors.get('model.layers.0.mlp.experts.gate_up_proj');
+  const quantized = experts?.kind === 'quant' ? experts : undefined;
   const halved = !quantized && supportsF16();
   if (halved) model.half();
-  const formatLabel =
-    quantized?.kind === 'quant'
-      ? `int${quantized.bits}/g${quantized.groupSize}`
-      : halved
-        ? 'f16'
-        : 'f32';
+  const formatLabel = quantized
+    ? `int${quantized.bits}/g${quantized.groupSize}`
+    : halved
+      ? 'f16'
+      : 'f32';
   const runner = createLogitsRunner(model);
   try {
     await model.loadStateDict(sd, { onProgress: opts.onProgress });
