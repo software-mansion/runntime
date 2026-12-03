@@ -26,7 +26,11 @@ const MAX_DECODE_HEAD_DIM = 128;
  *
  *  `scale` multiplies q·k before the softmax: 1/√headDim by default, as in
  *  PyTorch's `scaled_dot_product_attention`. Pass the model's own scale (1
- *  for q and k that are already normed or scaled). Sinks are not scaled.
+ *  for q and k that are already normed or scaled).
+ *
+ *  Optional `sinks` holds one natural-log logit per query head, as PyTorch
+ *  checkpoints store them. A sink adds exp(sink) to the softmax denominator
+ *  of its head and is not scaled.
  *
  *  Optional `keyBias` adds `value` to the scores of keys [start, end) in every
  *  row and head, after the scale. */
@@ -151,7 +155,8 @@ export function sdpa(
 
 /** sdpa over one fused qkv tensor read in place, with q, k and v as column
  *  blocks, so the three slice copies never run. Self-attention only, and no
- *  qLen = 1 route. `scale` is sdpa's: 1/√headDim by default. */
+ *  qLen = 1 route. `scale` and `sinks` are sdpa's: 1/√headDim by default, and
+ *  natural-log logits. */
 export function sdpaPacked(
   qkv: Value,
   opts: {
