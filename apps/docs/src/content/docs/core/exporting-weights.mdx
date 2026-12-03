@@ -199,6 +199,12 @@ uv run --no-dev runntime quantize model.safetensors model.int8.safetensors --bit
 - `--drop GLOB`: tensors to leave out of the file, like a pooler the model
   never reads.
 
+`--include` can be given more than once, and replaces the default. The
+expert weights of the [privacy filter](/zoo/privacy-filter/) are not named
+`*.weight`, so they take
+`--include '*.experts.gate_up_proj' --include '*.experts.down_proj'`, with
+a `--group-size` that is a multiple of 4 and divides 640.
+
 The tool prints one line per tensor with its error against the float
 weights, or why it was skipped.
 
