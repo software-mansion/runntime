@@ -1,6 +1,7 @@
 /** The numbers a parity test compares: how far an output is from its
  *  reference, how a ranking differs from the reference ranking, and how
- *  texts and the spans found in them differ from the reference's. */
+ *  texts, the spans found in them, and the boxes, masks and keypoints found
+ *  in images differ from the reference's. */
 
 /** Cosine similarity of two vectors of the same length. */
 export function cosine(a: ArrayLike<number>, b: ArrayLike<number>): number {
@@ -218,4 +219,102 @@ export function spanF1(
     total += got[i]!.length + spans.length;
   });
   return (2 * matches) / total;
+}
+
+/** A box with sides along the axes, corner to corner. */
+export interface Box {
+  readonly xmin: number;
+  readonly ymin: number;
+  readonly xmax: number;
+  readonly ymax: number;
+}
+
+/** Intersection over union of two boxes. 0 when they share no area, as
+ *  when one of them has none. */
+export function iou(a: Box, b: Box): number {
+  const width = Math.min(a.xmax, b.xmax) - Math.max(a.xmin, b.xmin);
+  const height = Math.min(a.ymax, b.ymax) - Math.max(a.ymin, b.ymin);
+  if (!(width > 0 && height > 0)) return 0;
+  const area = (box: Box) => (box.xmax - box.xmin) * (box.ymax - box.ymin);
+  const shared = width * height;
+  return shared / (area(a) + area(b) - shared);
+}
+
+/** Boxes of two lists paired up, by their indices, and the indices left
+ *  without a pair. */
+export interface BoxMatches {
+  readonly pairs: readonly (readonly [got: number, want: number])[];
+  readonly unmatchedGot: readonly number[];
+  readonly unmatchedWant: readonly number[];
+}
+
+/** Pairs each box of `want`, in the order given, with the box of `got` of
+ *  the same class that overlaps it most, when their IoU is at least
+ *  `minIou`. Each box pairs once; of equal overlaps the first in `got`
+ *  wins. */
+export function matchBoxes(
+  got: readonly (Box & { readonly classId: number })[],
+  want: readonly (Box & { readonly classId: number })[],
+  minIou: number,
+): BoxMatches {
+  const free = new Set(got.keys());
+  const pairs: [number, number][] = [];
+  const unmatchedWant: number[] = [];
+  want.forEach((box, w) => {
+    let best = -1;
+    let overlap = -Infinity;
+    for (const g of free) {
+      if (got[g]!.classId !== box.classId) continue;
+      const value = iou(got[g]!, box);
+      if (value >= minIou && value > overlap) [best, overlap] = [g, value];
+    }
+    if (best < 0) {
+      unmatchedWant.push(w);
+      return;
+    }
+    free.delete(best);
+    pairs.push([best, w]);
+  });
+  return { pairs, unmatchedGot: [...free], unmatchedWant };
+}
+
+/** Intersection over union of two masks of the same size, a pixel set
+ *  where its value is not 0. NaN when neither has a pixel set. */
+export function maskIou(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  if (a.length !== b.length)
+    throw new Error(`maskIou: masks of ${a.length} and ${b.length} pixels`);
+  let shared = 0;
+  let either = 0;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] && b[i]) shared++;
+    if (a[i] || b[i]) either++;
+  }
+  return shared / either;
+}
+
+/** The spread COCO gives each of its 17 body keypoints, nose to ankles. */
+const COCO_SIGMAS = [
+  0.026, 0.025, 0.025, 0.035, 0.035, 0.079, 0.079, 0.072, 0.072, 0.062, 0.062, 0.107, 0.107, 0.087,
+  0.087, 0.089, 0.089,
+];
+
+/** COCO's object keypoint similarity of the 17 keypoints `got` to `want`,
+ *  for an object of `area` square pixels: the mean of
+ *  exp(−d² / (2 · area · (2σ)²)) over the keypoints set in `visible`, d the
+ *  distance between the two. NaN when none is visible. */
+export function oks(
+  got: readonly { readonly x: number; readonly y: number }[],
+  want: readonly { readonly x: number; readonly y: number }[],
+  visible: readonly boolean[],
+  area: number,
+): number {
+  let sum = 0;
+  let count = 0;
+  COCO_SIGMAS.forEach((sigma, k) => {
+    if (!visible[k]) return;
+    const squared = (got[k]!.x - want[k]!.x) ** 2 + (got[k]!.y - want[k]!.y) ** 2;
+    sum += Math.exp(-squared / (2 * area * (2 * sigma) ** 2));
+    count++;
+  });
+  return sum / count;
 }
