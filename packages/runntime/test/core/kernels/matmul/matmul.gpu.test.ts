@@ -60,7 +60,8 @@ describe('matmul kernel: plain and tiled routes', () => {
       { route: 'tiledVec4', m: 70, k: 132, n: 68, dtype: 'f32' },
       { route: 'tiledVec4', m: 70, k: 132, n: 68, dtype: 'f16' },
     ].flatMap((shape) => EPILOGUES.map((e) => ({ ...shape, ...e }))),
-    // plain: m = 1 with an activation skips gemv, which has no activation slot
+    // plain: m = 1 with an activation and n % 4 != 0. gemv has no activation
+    // slot, and gemvVec4, which has one, needs n % 4 == 0
     ...['f32', 'f16'].flatMap((dtype) =>
       EPILOGUES.filter((e) => e.epilogue.activation).map((e) => ({
         route: 'plain',
