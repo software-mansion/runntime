@@ -272,113 +272,102 @@ describe('matmulGather', () => {
   });
 });
 
-// 3 tokens routed over 2 experts, int8 weights in groups of 4. route is
-// topk's [T, 8]: 4 expert ids, then 4 gate weights.
+// 3 tokens routed over 2 experts, int8 weights in groups of 4 columns. route
+// is topk's [T, 8]: 4 expert ids, then 4 gate weights.
 const moe = { bits: 8 as const, groupSize: 4 };
 const route = input([3, 8]);
 
-/** One routed layer for 2 experts of [K, N]. */
-const experts = (k: number, n: number, bits: 8 | 4 = 8) => ({
-  w: quantWeight(2 * k, n, bits),
-  scales: input([(2 * k) / moe.groupSize, n]),
-  bias: input([2, n]),
+/** One routed layer for 2 experts of [K, cols]. */
+const experts = (k: number, cols: number, bits: 8 | 4 = 8) => ({
+  w: quantWeight(2 * k, cols, bits),
+  scales: input([(2 * cols) / moe.groupSize, k]),
+  bias: input([2, cols]),
 });
 
 describe('moeUp', () => {
-  // K=8 in, N=16 out per slot
+  // K=8 in, N=16 out per slot, from a weight of 2N columns
   const x = input([3, 8]);
-  const glu = experts(8, 16);
-  const lin = experts(8, 16);
+  const gateUp = experts(8, 32);
 
-  it('gives one row per (token, slot) and passes the expert count', () => {
-    const c = moeUp(x, route, glu, lin, moe);
+  it('gives one row per (token, slot) of half the weight columns', () => {
+    const c = moeUp(x, route, gateUp, moe);
     expect(c.shape).toEqual(meta([12, 16]));
     expect(c.pending?.op).toBe('moeUp');
-    // attrs: bits, groupSize, experts
-    expect(c.pending?.attrs).toEqual([8, 4, 2]);
-  });
-
-  it('joins the glu and lin biases into one [2E, N] input', () => {
-    const c = moeUp(x, route, glu, lin, moe);
-    expect(c.pending?.inputs.slice(0, 6)).toEqual([x, route, glu.w, glu.scales, lin.w, lin.scales]);
-    const bias = c.pending?.inputs[6];
-    expect(bias?.shape).toEqual(meta([4, 16]));
-    expect(bias?.pending?.inputs).toEqual([glu.bias, lin.bias]);
+    expect(c.pending?.inputs).toEqual([x, route, gateUp.w, gateUp.scales, gateUp.bias]);
+    // attrs: bits, groupSize
+    expect(c.pending?.attrs).toEqual([8, 4]);
   });
 
   it('takes int4 weights', () => {
-    const c = moeUp(x, route, experts(8, 16, 4), experts(8, 16, 4), { ...moe, bits: 4 });
-    expect(c.pending?.attrs).toEqual([4, 4, 2]);
+    const c = moeUp(x, route, experts(8, 32, 4), { ...moe, bits: 4 });
+    expect(c.pending?.attrs).toEqual([4, 4]);
   });
 
   it.each([
     { name: 'f16 activations', x: input([3, 8], 'f16'), error: /expected a 2D f32 tensor/ },
     {
       name: 'a float weight',
-      glu: { ...glu, w: input([16, 16]) },
-      error: /w must be a quantW \[E·8, N\] weight/,
+      gateUp: { ...gateUp, w: input([16, 32]) },
+      error: /w must be a quantW \[E·8, C\] weight/,
     },
     {
       name: 'weight rows not a multiple of K',
-      glu: { ...glu, w: quantWeight(12, 16, 8) },
-      error: /w must be a quantW \[E·8, N\] weight/,
+      gateUp: { ...gateUp, w: quantWeight(12, 32, 8) },
+      error: /w must be a quantW \[E·8, C\] weight/,
     },
     {
       name: 'a weight whose word count does not match bits',
-      glu: { ...glu, w: quantWeight(16, 16, 4) },
-      error: /elems 32 != rows·cols·8\/32/,
+      gateUp: { ...gateUp, w: quantWeight(16, 32, 4) },
+      error: /elems 64 != rows·cols·8\/32/,
+    },
+    {
+      name: 'int4 rows that are not whole words',
+      gateUp: experts(8, 12, 4),
+      opts: { bits: 4 as const },
+      error: /the weight's 12 columns of 8/,
     },
     {
       name: 'N not a multiple of 4',
-      glu: experts(8, 6),
-      lin: experts(8, 6),
-      error: /K 8 and N 6 must be multiples of 4/,
+      gateUp: experts(8, 12),
+      error: /the weight's 12 columns must be 2N, N a multiple of 4/,
     },
     {
-      name: 'a group size that does not divide K',
-      opts: { groupSize: 3 },
-      error: /groupSize 3 must be a multiple of 4 that divides K 8/,
+      name: 'a group size that does not divide the columns',
+      opts: { groupSize: 12 },
+      error: /groupSize 12 must be a multiple of 4 that divides the weight's 32 columns/,
     },
     {
       name: 'scales of the wrong shape',
-      glu: { ...glu, scales: input([2, 16]) },
-      error: /scales must be f32 \[4, 16\]/,
+      gateUp: { ...gateUp, scales: input([8, 8]) },
+      error: /scales must be f32 \[16, 8\]/,
     },
     {
       name: 'a bias of the wrong shape',
-      glu: { ...glu, bias: input([16]) },
-      error: /bias must be f32 \[2, 16\]/,
+      gateUp: { ...gateUp, bias: input([2, 16]) },
+      error: /bias must be f32 \[2, 32\]/,
     },
     {
       name: 'a route that is not topk-shaped',
       route: input([3, 4]),
       error: /route must be topk's f32 \[3, 8\] output/,
     },
-    {
-      name: 'glu and lin of different widths',
-      lin: experts(8, 8),
-      error: /glu and lin weights must have the same shape/,
-    },
-  ])(
-    'rejects $name',
-    ({ x: xIn = x, route: r = route, glu: g = glu, lin: l = lin, opts, error }) => {
-      expect(() => moeUp(xIn, r, g, l, { ...moe, ...opts })).toThrow(error);
-    },
-  );
+  ])('rejects $name', ({ x: xIn = x, route: r = route, gateUp: g = gateUp, opts, error }) => {
+    expect(() => moeUp(xIn, r, g, { ...moe, ...opts })).toThrow(error);
+  });
 });
 
 describe('moeDown', () => {
   // moeUp's [T·4, K=16] in, N=8 out per token
   const act = input([12, 16]);
-  const out = experts(16, 8);
+  const down = experts(16, 8);
   const residual = input([3, 8]);
 
-  it('gives one row per token and passes the expert count', () => {
-    const c = moeDown(act, route, out, residual, moe);
+  it('gives one row per token', () => {
+    const c = moeDown(act, route, down, residual, moe);
     expect(c.shape).toEqual(meta([3, 8]));
-    expect(c.pending?.inputs).toEqual([act, route, out.w, out.scales, out.bias, residual]);
-    // attrs: bits, groupSize, experts
-    expect(c.pending?.attrs).toEqual([8, 4, 2]);
+    expect(c.pending?.inputs).toEqual([act, route, down.w, down.scales, down.bias, residual]);
+    // attrs: bits, groupSize
+    expect(c.pending?.attrs).toEqual([8, 4]);
   });
 
   it.each([
@@ -399,12 +388,12 @@ describe('moeDown', () => {
     },
     {
       name: 'a bias of the wrong shape',
-      out: { ...out, bias: input([3, 8]) },
+      down: { ...down, bias: input([3, 8]) },
       error: /bias must be f32 \[2, 8\]/,
     },
   ])(
     'rejects $name',
-    ({ act: a = act, route: r = route, out: o = out, residual: res = residual, error }) => {
+    ({ act: a = act, route: r = route, down: o = down, residual: res = residual, error }) => {
       expect(() => moeDown(a, r, o, res, moe)).toThrow(error);
     },
   );

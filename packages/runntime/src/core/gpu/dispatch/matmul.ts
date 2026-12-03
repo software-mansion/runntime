@@ -50,6 +50,7 @@ import {
   matmulTiledVec4Eligible,
   matmulTiledVec4Handle,
 } from '../../kernels/matmul/matmulTiledVec4.ts';
+import type { PendingOp, Value } from '../../graph/value.ts';
 import { defineSpec, narrow, narrowFloat } from './spec.ts';
 
 type MatmulRoute = 'plain' | 'gemv' | 'gemvVec4' | 'smallm' | 'tiled' | 'tiledVec4';
@@ -229,18 +230,22 @@ export const matmulQuantWSpec = defineSpec({
   },
 });
 
+const moeAttrs = (p: PendingOp) => {
+  const [bits, groupSize] = p.attrs as [number, number];
+  return { bits, groupSize };
+};
+
+/** k and n from the activations, the weight's columns from the weight. */
+const moeCfg = (node: Value, attrs: ReturnType<typeof moeAttrs>) => ({
+  k: node.pending!.inputs[0]!.shape.dims![1]!,
+  n: node.shape.dims![1]!,
+  cols: node.pending!.inputs[2]!.shape.dims![1]!,
+  ...attrs,
+});
+
 export const moeUpSpec = defineSpec({
-  attrs: (p) => {
-    const [bits, groupSize, experts] = p.attrs as [number, number, number];
-    return { bits, groupSize, experts };
-  },
-  cfg: (node, attrs) => ({
-    k: node.pending!.inputs[0]!.shape.dims![1]!,
-    n: node.shape.dims![1]!,
-    bits: attrs.bits,
-    groupSize: attrs.groupSize,
-    experts: attrs.experts,
-  }),
+  attrs: moeAttrs,
+  cfg: moeCfg,
   pipeline: (root, _dtype, cfg) => createMoeUpPipeline(root, cfg),
   encode: ({ node, cfg, pipeline, inputs, out, ctx }) => [
     moeUpHandle(
@@ -250,11 +255,9 @@ export const moeUpSpec = defineSpec({
       {
         x: narrow(inputs[0]!, 'f32'),
         route: narrow(inputs[1]!, 'f32'),
-        gluW: narrow(inputs[2]!, 'u32'),
-        gluScales: narrow(inputs[3]!, 'f32'),
-        linW: narrow(inputs[4]!, 'u32'),
-        linScales: narrow(inputs[5]!, 'f32'),
-        bias: narrow(inputs[6]!, 'f32'),
+        w: narrow(inputs[2]!, 'u32'),
+        scales: narrow(inputs[3]!, 'f32'),
+        bias: narrow(inputs[4]!, 'f32'),
         out: narrow(out, 'f32'),
       },
     ),
@@ -262,17 +265,8 @@ export const moeUpSpec = defineSpec({
 });
 
 export const moeDownSpec = defineSpec({
-  attrs: (p) => {
-    const [bits, groupSize, experts] = p.attrs as [number, number, number];
-    return { bits, groupSize, experts };
-  },
-  cfg: (node, attrs) => ({
-    k: node.pending!.inputs[0]!.shape.dims![1]!,
-    n: node.shape.dims![1]!,
-    bits: attrs.bits,
-    groupSize: attrs.groupSize,
-    experts: attrs.experts,
-  }),
+  attrs: moeAttrs,
+  cfg: moeCfg,
   pipeline: (root, _dtype, cfg) => createMoeDownPipeline(root, cfg),
   encode: ({ node, cfg, pipeline, inputs, out, ctx }) => [
     moeDownHandle(

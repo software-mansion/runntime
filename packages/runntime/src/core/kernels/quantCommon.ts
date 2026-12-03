@@ -1,9 +1,10 @@
 import { d, std } from 'typegpu';
 import type { F32Buffer, FloatBuffer, U32Buffer } from './common.ts';
 
-/** The physical layout contract for quantW weight buffers, shared by the
- *  packer and the matmulQuantW, moeQuantW and matmulQuantTiled kernels.
- *  Change it in one place or not at all.
+/** The physical layout contract for the quantW weight buffers of matmul,
+ *  shared by the packer and the matmulQuantW and matmulQuantTiled kernels.
+ *  Change it in one place or not at all. moeQuantW reads another layout, the
+ *  checkpoint's, described in its file.
  *
  *  The logical [E·K, N] weight is stored as 16-value tiles, one per (expert,
  *  4-column unit, 4-row chunk). Within a tile values are column-major and

@@ -38,8 +38,6 @@ export interface ModelDims {
   experts: number;
   vocab: number;
   logits: number;
-  weightFormat: MoeDims['weightFormat'];
-  groupSize?: number;
 }
 
 /** The uploads of one forward, made by EagerModel.inputs(). */
@@ -63,13 +61,7 @@ class Backbone extends nn.Module {
     this.layers = new nn.ModuleList(
       Array.from(
         { length: dims.blocks },
-        () =>
-          new EagerBlock({
-            experts: dims.experts,
-            hidden: HIDDEN,
-            weightFormat: dims.weightFormat,
-            groupSize: dims.groupSize,
-          }),
+        () => new EagerBlock({ experts: dims.experts, hidden: HIDDEN }),
       ),
     );
   }

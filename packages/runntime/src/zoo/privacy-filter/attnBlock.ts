@@ -22,9 +22,9 @@ const Q_HEADS = 14;
 const KV_HEADS = 2;
 export const HEAD = 64;
 /** Columns of q in the qkv row: 14 heads of 64. The k sections start here. */
-export const Q_WIDTH = Q_HEADS * HEAD;
+const Q_WIDTH = Q_HEADS * HEAD;
 /** Columns of k, and of v: 2 heads of 64. */
-export const KV_WIDTH = KV_HEADS * HEAD;
+const KV_WIDTH = KV_HEADS * HEAD;
 const WINDOW = 128; // bidirectional: attend within |i−j| ≤ 128
 const V_OFF = Q_WIDTH + KV_WIDTH; // 1024: the v sections start here
 
