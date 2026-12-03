@@ -19,7 +19,7 @@ import { createTokenizer } from './tokenizer.ts';
 import { ViterbiDecoder } from './viterbi.ts';
 import { assembleDetect, type Detector } from './pipeline.ts';
 import { EagerModel } from './model.ts';
-import { renameExportedNormScales, transformHfPrivacyFilterStateDict } from './stateDictHooks.ts';
+import { renameExportedTensors, transformHfPrivacyFilterStateDict } from './stateDictHooks.ts';
 import type { ModelLoadOptions } from '../load.ts';
 
 const BLOCKS = 8;
@@ -69,20 +69,18 @@ export async function loadPrivacyFilterModel(
   opts: ModelLoadOptions = {},
 ): Promise<LoadedPrivacyFilterModel> {
   const device = defaultRoot().device;
-  // The Hub file has no model metadata and transformers tensor names, so
-  // map them. Exported files carry the metadata and our names already.
-  if (sd.metadata['model'] === undefined) {
-    try {
-      transformHfPrivacyFilterStateDict(sd);
-    } catch (err) {
-      if (isRunntimeError(err)) throw err;
-      throw mismatch(messageOf(err));
-    }
-  } else {
-    renameExportedNormScales(sd);
+  // The official file has no model metadata and the names the model reads.
+  // Exported files carry the metadata and names of their own.
+  const exportedFor = sd.metadata['model'];
+  if (exportedFor !== undefined && exportedFor !== 'privacy-filter') {
+    throw mismatch(`file is for model '${exportedFor}', expected 'privacy-filter'`);
   }
-  if (sd.metadata['model'] !== 'privacy-filter') {
-    throw mismatch(`file is for model '${sd.metadata['model']}', expected 'privacy-filter'`);
+  try {
+    if (exportedFor === undefined) transformHfPrivacyFilterStateDict(sd);
+    else renameExportedTensors(sd);
+  } catch (err) {
+    if (isRunntimeError(err)) throw err;
+    throw mismatch(messageOf(err));
   }
   let quantization: { bits: 8 | 4; groupSize: number } | undefined;
   if (sd.metadata['quantization']) {
@@ -102,13 +100,13 @@ export async function loadPrivacyFilterModel(
       ? 'quantInt4'
       : 'quantInt8'
     : 'f32';
-  // Vocab comes from the checkpoint: embedding.weight is [vocab, hidden].
-  const embedding = sd.tensors.get('embedding.weight');
-  if (!embedding) throw mismatch("missing 'embedding.weight' tensor");
+  // Vocab comes from the checkpoint: the embedding is [vocab, hidden].
+  const embedding = sd.tensors.get('model.embed_tokens.weight');
+  if (!embedding) throw mismatch("missing 'model.embed_tokens.weight' tensor");
   const vocab = embedding.shape[0];
   if (embedding.shape.length !== 2 || vocab === undefined || vocab <= 0) {
     throw mismatch(
-      `embedding.weight has shape ${JSON.stringify(embedding.shape)}, expected [vocab, hidden]`,
+      `model.embed_tokens.weight has shape ${JSON.stringify(embedding.shape)}, expected [vocab, hidden]`,
     );
   }
   const model = new EagerModel({

@@ -7,8 +7,8 @@
  *
  *  A layer is RMSNorm, attention, residual, RMSNorm, SwiGLU MLP, residual.
  *  Attention RMS-norms q and k per head and ropes them. Residuals ride the o
- *  and down matmuls. The modules are named like the checkpoint; the fused
- *  and centered weights are built at load (stateDictHooks). */
+ *  and down matmuls. The modules are named like the checkpoint; the tiled
+ *  norms and centered heads are built at load (stateDictHooks). */
 
 import {
   gatherRowsFrom,
@@ -49,10 +49,12 @@ export interface ReverbCall {
   written?: Value[];
 }
 
-/** The attention projections, q and k fused at load. */
+/** The attention projections, q and k as one matmul. */
 class Attention extends nn.Module {
+  readonly q_proj: nn.Linear;
+  readonly k_proj: nn.Linear;
   /** q heads then k heads. */
-  readonly qk: nn.Linear;
+  readonly qk: nn.FusedLinear;
   /** q_norm tiled over the q heads, then k_norm over the kv heads. */
   readonly qk_norm: nn.Parameter;
   readonly v_proj: nn.Linear;
@@ -60,21 +62,27 @@ class Attention extends nn.Module {
   constructor({ hidden, heads, kvHeads, headDim: d }: ReverbConfig) {
     super();
     const qkWidth = (heads + kvHeads) * d;
-    this.qk = projection(hidden, qkWidth);
+    this.q_proj = projection(hidden, heads * d);
+    this.k_proj = projection(hidden, kvHeads * d);
+    this.qk = new nn.FusedLinear([this.q_proj, this.k_proj]);
     this.qk_norm = new nn.Parameter({ elems: qkWidth, dtype: 'f32', dims: [qkWidth] });
     this.v_proj = projection(hidden, kvHeads * d);
     this.o_proj = projection(heads * d, hidden);
   }
 }
 
-/** SwiGLU MLP, up and gate fused at load. */
+/** SwiGLU MLP, up and gate as one matmul. */
 class Mlp extends nn.Module {
-  /** up then gate. */
-  readonly up_gate: nn.Linear;
+  readonly up_proj: nn.Linear;
+  readonly gate_proj: nn.Linear;
+  /** up then gate, the halves swigluChunk reads. */
+  readonly up_gate: nn.FusedLinear;
   readonly down_proj: nn.Linear;
   constructor({ hidden, ffn }: ReverbConfig) {
     super();
-    this.up_gate = projection(hidden, 2 * ffn);
+    this.up_proj = projection(hidden, ffn);
+    this.gate_proj = projection(hidden, ffn);
+    this.up_gate = new nn.FusedLinear([this.up_proj, this.gate_proj]);
     this.down_proj = projection(ffn, hidden);
   }
 }

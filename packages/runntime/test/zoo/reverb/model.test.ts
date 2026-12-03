@@ -7,6 +7,7 @@ import { input, materializedInput } from '../../core/graph/values.ts';
 import { attentionScales, standInWeights } from '../attentionScales.ts';
 import { chunksFetched, onceInFileOrder, zeroCheckpoint } from '../chunkedLoad.ts';
 import { ropeLayouts } from '../ropeLayouts.ts';
+import { stackedParts } from '../stackedParts.ts';
 
 const cfg: ReverbConfig = {
   ...REVERB,
@@ -21,7 +22,7 @@ const cfg: ReverbConfig = {
   codebooks: 3,
   codes: 5,
 };
-const { hidden, ffn, heads, kvHeads, headDim: d, codebooks, codes } = cfg;
+const { hidden, kvHeads, headDim: d, codebooks, codes } = cfg;
 const layers = Array.from({ length: cfg.layers }, (_, i) => `llm.layers.${i}`);
 
 /** A zero checkpoint with the tensor names of a Reverb release file,
@@ -32,23 +33,15 @@ const hostedFile = (extra: Record<string, number[]> = {}) =>
     [
       'audio_heads.coarse.weight',
       'audio_heads.fine.weight',
-      ...layers.flatMap((L) => [
-        `${L}.self_attn.qk.weight`,
-        `${L}.self_attn.qk_norm`,
-        `${L}.mlp.up_gate.weight`,
-      ]),
+      ...layers.map((L) => `${L}.self_attn.qk_norm`),
     ],
     {
       codebook_layer_offsets: [codebooks],
       'audio_heads.weight': [codebooks * codes, hidden],
       ...Object.fromEntries(
         layers.flatMap((L) => [
-          [`${L}.self_attn.q_proj.weight`, [heads * d, hidden]],
-          [`${L}.self_attn.k_proj.weight`, [kvHeads * d, hidden]],
           [`${L}.self_attn.q_norm.weight`, [d]],
           [`${L}.self_attn.k_norm.weight`, [d]],
-          [`${L}.mlp.up_proj.weight`, [ffn, hidden]],
-          [`${L}.mlp.gate_proj.weight`, [ffn, hidden]],
         ]),
       ),
       ...extra,
@@ -58,9 +51,9 @@ const hostedFile = (extra: Record<string, number[]> = {}) =>
 describe('ReverbModel', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  // The hook fuses q/k and up/gate in every layer and splits the audio heads
-  // in two. Each must bind where the file holds its sources, or the loader
-  // fetches an evicted chunk again.
+  // Every layer stacks q with k and up with gate, and the hook tiles the
+  // norms and splits the audio heads in two. Each must bind where the file
+  // holds its sources, or the loader fetches an evicted chunk again.
   it('fetches each chunk of its checkpoint once, in file order', async () => {
     // A [32, 32] projection is 4 KB: two to a chunk, and the file spans far
     // more chunks than the 4 the source keeps.
@@ -73,6 +66,19 @@ describe('ReverbModel', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await chunksFetched(new ReverbModel(cfg), hostedFile(), 8192);
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  // The rope and sdpa read q's columns first, and swigluChunk reads the
+  // hidden (up) half first, as HF's act(gate) · up needs.
+  it('stacks q then k, and up then gate', async () => {
+    expect(await stackedParts(new ReverbModel(cfg), hostedFile())).toEqual(
+      Object.fromEntries(
+        layers.flatMap((L) => [
+          [`${L}.self_attn.qk`, ['q_proj', 'k_proj']],
+          [`${L}.mlp.up_gate`, ['up_proj', 'gate_proj']],
+        ]),
+      ),
+    );
   });
 
   it('warns about a tensor it does not know', async () => {

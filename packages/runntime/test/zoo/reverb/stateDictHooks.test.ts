@@ -11,7 +11,6 @@ import { transformReverbStateDict } from '../../../src/zoo/reverb/stateDictHooks
 import {
   checkpoint,
   contents,
-  quantContents,
   quantFile,
   quantizeWeight,
   type Entry,
@@ -47,10 +46,6 @@ const grid = (base: number, rows: number, cols: number): Entry => ({
   ),
   shape: [rows, cols],
 });
-
-/** The rows of `grid(base, …, cols)` listed in `order`. */
-const gridRows = (base: number, order: number[], cols: number) =>
-  order.flatMap((r) => Array.from({ length: cols }, (_, c) => base + 10 * r + c));
 
 const vector = (values: number[]): Entry => ({ values, shape: [values.length] });
 
@@ -92,8 +87,9 @@ function quantRelease(bits: 4 | 8, groupSize: number, cfg = CFG) {
       quant[name] = quantizeWeight(data, shape as [number, number], bits, groupSize);
     } else floats[name] = { data, shape };
   }
-  const file = quantFile(bits, groupSize, quant, floats);
-  return { quant, sd: () => fromSafetensors(bufferSource(file), { chunkBytes: 0 }) };
+  return fromSafetensors(bufferSource(quantFile(bits, groupSize, quant, floats)), {
+    chunkBytes: 0,
+  });
 }
 
 /** Tensors that bind under their release name, untouched by the hook. */
@@ -104,17 +100,19 @@ const KEPT = [
   'llm.norm.weight',
   'llm.layers.0.input_layernorm.weight',
   'llm.layers.0.post_attention_layernorm.weight',
+  'llm.layers.0.self_attn.q_proj.weight',
+  'llm.layers.0.self_attn.k_proj.weight',
   'llm.layers.0.self_attn.v_proj.weight',
   'llm.layers.0.self_attn.o_proj.weight',
+  'llm.layers.0.mlp.up_proj.weight',
+  'llm.layers.0.mlp.gate_proj.weight',
   'llm.layers.0.mlp.down_proj.weight',
 ];
 
 const MAPPED = [
   'audio_heads.coarse.weight',
   'audio_heads.fine.weight',
-  'llm.layers.0.self_attn.qk.weight',
   'llm.layers.0.self_attn.qk_norm',
-  'llm.layers.0.mlp.up_gate.weight',
 ];
 
 /** Each head row of grid(0, 9, 4) minus its codebook's mean row: −10, 0, 10. */
@@ -134,59 +132,24 @@ describe('transformReverbStateDict', () => {
     for (const name of KEPT) expect(sd.tensors.get(name)).toBe(before.get(name));
     const get = (name: string) => contents(sd.tensors.get(name)!);
 
-    expect(await get('llm.layers.0.self_attn.qk.weight')).toEqual({
-      type,
-      values: [...gridRows(100, [0, 1, 2, 3, 4, 5, 6, 7], 4), ...gridRows(200, [0, 1, 2, 3], 4)],
-    });
     expect(await get('llm.layers.0.self_attn.qk_norm')).toEqual({
       type,
       values: [1, 2, 3, 4, 1, 2, 3, 4, 5, 6, 7, 8],
-    });
-    expect(await get('llm.layers.0.mlp.up_gate.weight')).toEqual({
-      type,
-      values: [...gridRows(500, [0, 1], 4), ...gridRows(600, [0, 1], 4)],
     });
     // Two coarse codebooks: 6 rows padded to 8. One fine: 3 padded to 4.
     expect(await get('audio_heads.coarse.weight')).toEqual({ type: 'f32', values: centered(2, 2) });
     expect(await get('audio_heads.fine.weight')).toEqual({ type: 'f32', values: centered(1, 1) });
   });
 
-  it.each([8, 4] as const)('maps an int%i release checkpoint', async (bits) => {
-    const groupSize = 2;
-    const S = 'llm.layers.0';
-    const { quant, sd: load } = quantRelease(bits, groupSize);
-    const sd = await load();
+  it.each([8, 4] as const)('leaves the Linears of an int%i checkpoint as stored', async (bits) => {
+    const sd = await quantRelease(bits, 2);
     const before = new Map(sd.tensors);
     transformReverbStateDict(sd, '', CFG);
     for (const name of KEPT) expect(sd.tensors.get(name)).toBe(before.get(name));
-
-    /** The ints and scales of `entry`'s rows in `order`. */
-    const rows = ({ ints, scales, shape }: QuantEntry, order: number[]) => {
-      const groups = shape[1] / groupSize;
-      return {
-        ints: order.flatMap((r) => ints.slice(r * shape[1], (r + 1) * shape[1])),
-        scales: order.flatMap((r) => scales.slice(r * groups, (r + 1) * groups)),
-      };
-    };
-    const joined = (...parts: { ints: number[]; scales: number[] }[]) => ({
-      ints: parts.flatMap((p) => p.ints),
-      scaleType: 'f16',
-      scales: parts.flatMap((p) => p.scales),
-    });
-    const q = quant[`${S}.self_attn.q_proj.weight`]!;
-    const k = quant[`${S}.self_attn.k_proj.weight`]!;
-    expect(await quantContents(sd.tensors.get('llm.layers.0.self_attn.qk.weight')!)).toEqual(
-      joined(rows(q, [0, 1, 2, 3, 4, 5, 6, 7]), rows(k, [0, 1, 2, 3])),
-    );
-    const up = quant[`${S}.mlp.up_proj.weight`]!;
-    const gate = quant[`${S}.mlp.gate_proj.weight`]!;
-    expect(await quantContents(sd.tensors.get('llm.layers.0.mlp.up_gate.weight')!)).toEqual(
-      joined(rows(up, [0, 1]), rows(gate, [0, 1])),
-    );
   });
 
   it.each<[string, (sd: LazyStateDict) => void]>([
-    ['a missing tensor', (sd) => sd.tensors.delete('llm.layers.0.mlp.up_proj.weight')],
+    ['a missing tensor', (sd) => sd.tensors.delete('llm.layers.0.self_attn.k_norm.weight')],
     [
       'audio heads of another shape',
       (sd) => {
@@ -220,10 +183,12 @@ describe('ReverbModel', () => {
     'binds every Linear under llm.layers from an int%i checkpoint',
     async (bits) => {
       const model = new ReverbModel(WIDE);
-      await model.loadStateDict(await quantRelease(bits, 4, WIDE).sd(), {
+      await model.loadStateDict(await quantRelease(bits, 4, WIDE), {
         upload: (_data, shape: ValueMeta) => pending(shape, 'reshape', []),
       });
-      const scales = [...model.namedParameters()]
+      // q and k, and up and gate, are stored as the one weight of the
+      // FusedLinear over them.
+      const scales = [...model.storageParameters()]
         .map(([name]) => name)
         .filter((name) => name.endsWith('weightScale'));
       expect(scales).toEqual(
