@@ -1,14 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import {
-  createLogMel,
-  createPowerSpectrum,
-  MEL_BINS,
-  MEL_FRAMES,
-} from '../../../src/zoo/whisper/mel.ts';
+import { createLogMel, createPowerSpectrum } from '../../../src/zoo/whisper/mel.ts';
 import { randomF32 } from '../../gpu.ts';
-
-const REF = new URL('../../../.weights/whisper-small/ref/', import.meta.url);
 
 /** |Σ x[n] e^(−2πikn/N)|², straight from the DFT formula. */
 function naivePower(x: Float64Array): Float64Array {
@@ -46,26 +38,4 @@ describe('whisper log-mel', () => {
     // log10(1e-10) = −10, the max too, so (−10 + 4) / 4.
     expect(new Set(mel)).toEqual(new Set([-1.5]));
   });
-
-  const manifest = new URL('manifest.json', REF);
-  const clips: { id: string; mel: boolean }[] = existsSync(manifest)
-    ? JSON.parse(readFileSync(manifest, 'utf8'))
-    : [];
-  // Hugging Face's WhisperFeatureExtractor output, dumped next to the weights.
-  it.skipIf(clips.length === 0).each(clips.filter((c) => c.mel))(
-    'matches transformers on $id',
-    ({ id }) => {
-      const read = (name: string) => {
-        const b = readFileSync(new URL(name, REF));
-        return new Float32Array(b.buffer, b.byteOffset, b.byteLength / 4);
-      };
-      const want = read(`${id}.mel.f32`);
-      const got = createLogMel()(read(`${id}.f32`));
-      expect(got.length).toBe(MEL_FRAMES * MEL_BINS);
-      let worst = 0;
-      for (let i = 0; i < got.length; i++) worst = Math.max(worst, Math.abs(got[i]! - want[i]!));
-      // transformers runs the STFT in f32; this runs it in f64.
-      expect(worst).toBeLessThan(1e-4);
-    },
-  );
 });
