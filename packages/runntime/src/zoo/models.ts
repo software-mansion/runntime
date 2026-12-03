@@ -69,7 +69,7 @@ const MOONSHINE_STREAMING_TINY = precisions('moonshine-streaming', 'tiny', {
 } satisfies SpeechToTextModel);
 
 const PRIVACY_FILTER_INT8 = {
-  modelPath: weights('privacy-filter', 'base', 'int8g640'),
+  modelPath: weights('privacy-filter', 'base', 'int8g128'),
 } satisfies PrivacyFilterModel;
 
 const YOLO26_N = { modelPath: weights('yolo26', 'n', 'f16') } satisfies ObjectDetectorModel;
@@ -128,7 +128,7 @@ export const models = {
   },
   privacyFilter: {
     /** OpenAI's privacy-filter: 1.5B parameters, 50M active per token,
-     *  int8 weights in groups of 640. The one hosted format. */
+     *  the expert weights in int8, in groups of 128. The one hosted format. */
     PRIVACY_FILTER: { DEFAULT: PRIVACY_FILTER_INT8 },
   },
   speechToText: {
