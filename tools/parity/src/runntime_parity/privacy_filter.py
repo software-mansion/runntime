@@ -38,8 +38,8 @@ CHECKPOINT_SHA256 = {
 # The file runntime hosts: the upstream weights with the experts' in int8.
 HOSTED_REPO = "software-mansion/runntime-privacy-filter"
 HOSTED_REVISION = "74a8a921d1841f3e8890d640cb5e5ee73775185f"
-HOSTED_FILE = "base/int8g640/model.safetensors"
-HOSTED_SHA256 = "1dbd74f7bd7d01269cf19ede73e9ac8a104abd47b03360735b29d7624621045f"
+HOSTED_FILE = "base/int8g128/model.safetensors"
+HOSTED_SHA256 = "cd3712c5b7c1a2212154d96b80b0f53e6810f17f6beebcc62cdcb27814a1db52"
 
 # Settings of opf that change its math or its code path.
 REFUSED_SETTINGS = ("OPF_ATTN_LOW_PRECISION", "OPF_TORCH_COMPILE")
@@ -116,45 +116,29 @@ def checkpoint() -> Path:
     return root
 
 
-def dequantized(words: torch.Tensor, scales: torch.Tensor, experts: int) -> torch.Tensor:
-    """The f32 weight [experts, inputs, outputs] of int8 values packed in
-    `words`, as runntime's format lays them out: little-endian in tiles of
-    16, one per expert, 4 outputs and 4 inputs, tiles by expert, outputs,
-    then inputs, the values of a tile by output, then input. `scales` holds
-    one scale per expert, group of inputs and output, [experts · groups,
-    outputs]."""
-    outputs = scales.shape[1]
-    inputs = words.numel() * 4 // (experts * outputs)
-    tiles = torch.from_numpy(words.numpy().view(np.int8)).reshape(experts, outputs // 4, inputs // 4, 4, 4)
-    ints = tiles.permute(0, 2, 4, 1, 3).reshape(experts, inputs, outputs)
-    groups = scales.reshape(experts, -1, outputs)
-    return ints.float() * groups.repeat_interleave(inputs // groups.shape[1], dim=1)
+def dequantized(ints: torch.Tensor, scales: torch.Tensor, shape: torch.Size) -> torch.Tensor:
+    """The f32 weight of `shape` that `runntime quantize` stored as int8 rows
+    `ints`, [experts, everything else], with one scale per group of
+    consecutive values of a row in `scales`, [experts, groups]."""
+    group = ints.shape[1] // scales.shape[1]
+    return (ints.float() * scales.float().repeat_interleave(group, dim=1)).reshape(shape)
 
 
 def load_hosted(model: torch.nn.Module) -> None:
-    """Gives `model` the weights of the hosted file, all in f32."""
+    """Gives `model` the experts' weights of the hosted file, in f32. Every
+    other tensor of that file is the upstream one, which the model has."""
     path = hf_hub_download(HOSTED_REPO, HOSTED_FILE, revision=HOSTED_REVISION)
     file = load_tensors(checked(path, Path(path).read_bytes(), HOSTED_SHA256))
-    experts = file["block.0.mlp.gate.bias"].shape[0]
-
-    def weight(name: str) -> torch.Tensor:
-        return dequantized(file[f"{name}Weight"], file[f"{name}Scales"], experts)
-
     for name, parameter in model.named_parameters():
-        block = name.rsplit(".", 1)[0]
+        # block.3.mlp.mlp1_weight is model.layers.3.mlp.experts.gate_up_proj.
+        layer = name.split(".")[1]
         if name.endswith("mlp1_weight"):
-            value = torch.cat([weight(f"{block}.glu"), weight(f"{block}.lin")], dim=-1)
-        elif name.endswith("mlp1_bias"):
-            value = torch.cat([file[f"{block}.gluBias"], file[f"{block}.linBias"]], dim=-1)
+            hosted = f"model.layers.{layer}.mlp.experts.gate_up_proj"
         elif name.endswith("mlp2_weight"):
-            value = weight(f"{block}.out")
-        elif name.endswith("mlp2_bias"):
-            value = file[f"{block}.outBias"]
+            hosted = f"model.layers.{layer}.mlp.experts.down_proj"
         else:
-            value = file[name]
-        if value.shape != parameter.shape:
-            raise RuntimeError(f"{name} is {tuple(value.shape)} in the hosted file, {tuple(parameter.shape)} in opf")
-        parameter.data = value.float()
+            continue
+        parameter.data = dequantized(file[hosted], file[f"{hosted}_scale"], parameter.shape)
 
 
 def logits(model: torch.nn.Module, ids: list[int]) -> NDArray:
