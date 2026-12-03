@@ -21,7 +21,6 @@ import { type Elem, F32_ELEM } from '../elem.ts';
  *  bitwise. q is read again for every key, so the scale multiplies each
  *  score, as in attn.ts's batch kernel. */
 
-const LN2 = Math.LN2;
 const MAX_HEAD_DIM = 128;
 const NEG_SEED = -1e30;
 const TILE = 32;
@@ -42,7 +41,7 @@ const makeDecodeLayout = (elem: Elem) =>
     q: { storage: d.arrayOf(elem.scalar), access: 'readonly' }, // [qLen, qHeads·headDim]
     k: { storage: d.arrayOf(elem.scalar), access: 'readonly' }, // [kvLen, kvHeads·headDim]
     v: { storage: d.arrayOf(elem.scalar), access: 'readonly' }, // [kvLen, kvHeads·headDim]
-    sinks: { storage: d.arrayOf(d.f32), access: 'readonly' }, // [qHeads], log2-space; dead when hasSinks=0
+    sinks: { storage: d.arrayOf(d.f32), access: 'readonly' }, // [qHeads], natural-log logits; dead when hasSinks=0
     out: { storage: d.arrayOf(elem.scalar), access: 'mutable' }, // [qLen, qHeads·headDim]
     dims: { uniform: Dims },
   });
@@ -116,7 +115,7 @@ function makeAttnDecodeKernel(cfg: AttnDecodeCfg, elem: Elem) {
     let l = d.f32(0);
     if (hasSinks > 0) {
       if (tid === 0) {
-        m = layout.$.sinks[h]! * LN2;
+        m = layout.$.sinks[h]!;
         l = d.f32(1);
       }
     }
@@ -298,7 +297,7 @@ function makeAttnDecodeSplitKernel(cfg: AttnDecodeCfg, elem: Elem) {
     if (hasSinks > 0) {
       if (chunk === 0) {
         if (tid === 0) {
-          m = layout.$.sinks[h]! * LN2;
+          m = layout.$.sinks[h]!;
           l = d.f32(1);
         }
       }

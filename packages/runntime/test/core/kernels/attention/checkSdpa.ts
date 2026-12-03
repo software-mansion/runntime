@@ -60,9 +60,9 @@ export const SDPA_OPTIONS: readonly { name: string; opts: Partial<SdpaCase> }[] 
 ];
 
 /** softmax(scale · q·kᵀ) v per query row and head, in f64, over the keys the
- *  window and the row's segment leave visible. A sink adds exp(sink · ln 2)
- *  to the denominator alone. The key bias adds its value to the scaled
- *  scores of its keys. A row that sees no key comes out 0. */
+ *  window and the row's segment leave visible. A sink adds exp(sink) to the
+ *  denominator alone. The key bias adds its value to the scaled scores of
+ *  its keys. A row that sees no key comes out 0. */
 export function sdpaRef(
   q: Float32Array,
   k: Float32Array,
@@ -100,7 +100,7 @@ export function sdpaRef(
         if (c.keyBias && j >= c.keyBias.start && j < c.keyBias.end) s += c.keyBias.value;
         scores.push(s);
       }
-      const sink = c.sinks ? c.sinks[h]! * Math.LN2 : -Infinity;
+      const sink = c.sinks ? c.sinks[h]! : -Infinity;
       const max = Math.max(sink, ...scores);
       if (max === -Infinity) continue;
       let sum = Math.exp(sink - max);
