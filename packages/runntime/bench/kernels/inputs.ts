@@ -102,6 +102,49 @@ export function quantWeight(
   return { w, scales };
 }
 
+/** One routed layer of moeUp or moeDown for E experts, in the layout
+ *  `runntime quantize` writes: the ints of [E·K, cols] row-major at `bits`
+ *  each, lowest bits first, f32 scales [E·cols/groupSize, K] and a bias
+ *  [E, cols]. */
+export function expertWeight(
+  version: Version,
+  e: number,
+  k: number,
+  cols: number,
+  bits: 8 | 4,
+  groupSize: number,
+): { w: Value; scales: Value; bias: Value } {
+  const half = 2 ** (bits - 1);
+  const words = new Uint32Array((e * k * cols * bits) / 32);
+  for (let i = 0; i < e * k * cols; i++) {
+    const int = ((i * 37 + 11) % (2 * half)) - half;
+    const bit = i * bits;
+    words[bit >> 5] = words[bit >> 5]! | ((int & (2 * half - 1)) << (bit & 31));
+  }
+  const w = version.freeAfterCase(
+    version.lib.materialized(
+      { elems: words.length, dtype: 'quantW', dims: [e * k, cols] },
+      version.lib.uploadU32(version.root, words),
+    ),
+  );
+  const raw = version.rand((e * k * cols) / groupSize).map((x) => Math.abs(x) * 0.01 + 1e-3);
+  const scales = version.upload(raw, mat((e * cols) / groupSize, k));
+  return { w, scales, bias: randMat(version, e, cols) };
+}
+
+/** topk's packed [tokens, 8] output over `experts` experts: 4 expert ids,
+ *  then 4 gate weights. */
+export function expertRoute(tokens: number, experts: number): Float32Array {
+  const route = new Float32Array(tokens * 8);
+  for (let t = 0; t < tokens; t++) {
+    for (let slot = 0; slot < 4; slot++) {
+      route[t * 8 + slot] = (t * 7919 + slot * 31) % experts;
+      route[t * 8 + 4 + slot] = 0.25;
+    }
+  }
+  return route;
+}
+
 /** Integer ids in [0, n) as f32, the form gatherRowsFrom and matmulGather take. */
 export function ids(count: number, n: number): Float32Array {
   return Float32Array.from({ length: count }, (_, i) => (i * 7919) % n);
