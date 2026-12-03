@@ -24,55 +24,62 @@ interface Shape {
   experts: number;
   bits: 4 | 8;
   groupSize: number;
+  /** The experts the route cycles through. Default: all of them. */
+  expertIds?: readonly number[];
 }
 
 /** topk's packed [T, 8] output: 4 expert ids, then 4 gate weights summing
  *  to 1. Ids cycle through the experts and repeat when there are fewer than 4.
  *  Gates rotate per token, so reading another token's gates fails. */
-function routeFor(tokens: number, experts: number): Float32Array {
+function routeFor({ tokens, experts, expertIds }: Shape): Float32Array {
   const route = new Float32Array(tokens * 2 * MOE_SLOTS);
   for (let t = 0; t < tokens; t++) {
     for (let s = 0; s < MOE_SLOTS; s++) {
-      route[t * 2 * MOE_SLOTS + s] = (t * 3 + s * 5) % experts;
+      const id = t * 3 + s * 5;
+      route[t * 2 * MOE_SLOTS + s] = expertIds ? expertIds[id % expertIds.length]! : id % experts;
       route[t * 2 * MOE_SLOTS + MOE_SLOTS + s] = [0.4, 0.3, 0.2, 0.1][(s + t) % MOE_SLOTS]!;
     }
   }
   return route;
 }
 
-/** One routed layer of `cols` columns, and what it dequantizes to. */
+/** One routed layer of `cols` columns, as the kernels read it and as
+ *  `runntime quantize` writes it. */
 interface ExpertLayer {
   layer: QuantExpertWeight;
   cols: number;
-  /** int · scale for row r and column c at [r·cols + c], in f64. */
-  dequant: Float64Array;
+  /** [E·K, cols], row-major. */
+  ints: Int8Array;
+  /** The file's [E·K, cols / groupSize]: one scale per group of columns of
+   *  a row. */
+  fileScales: Float32Array;
   bias: Float32Array;
 }
 
-/** Random ints over the full signed range of `bits` and positive scales, one
- *  per `groupSize` columns of a row, as `runntime quantize` writes them.
- *  `layer` holds them the way the kernels read them, written from that
+/** Ints over the full signed range of `bits` and positive scales. `layer`
+ *  holds them the way the kernels read them, written from the layout's
  *  description: the ints row-major at `bits` each, lowest bits first, and the
  *  scales [E·cols/groupSize, K]. */
 function expertLayer(s: Shape, cols: number, seed: number): ExpertLayer {
   const rows = s.experts * s.k;
   const groups = cols / s.groupSize;
   const half = 2 ** (s.bits - 1);
-  const ints = Int8Array.from(randomF32(rows * cols, seed), (v) =>
-    Math.min(half - 1, Math.floor(v * half)),
-  );
-  // The file's [E·K, groups].
-  const fileScales = randomF32(rows * groups, seed + 1).map((v) => (Math.abs(v) + 0.1) / half);
-  const dequant = new Float64Array(rows * cols);
+  const ints = new Int8Array(rows * cols);
   const words = new Uint32Array((rows * cols * s.bits) / 32);
+  // xorshift32: the real-shape cases draw 10^8 ints.
+  let state = seed * 0x9e3779b9 + 1;
+  for (let i = 0; i < ints.length; i++) {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    const int = (state & (2 * half - 1)) - half;
+    ints[i] = int;
+    const bit = i * s.bits;
+    words[bit >> 5] = words[bit >> 5]! | ((int & (2 * half - 1)) << (bit & 31));
+  }
+  const fileScales = randomF32(rows * groups, seed + 1).map((v) => (Math.abs(v) + 0.1) / half);
   const scales = new Float32Array(rows * groups);
   for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const int = ints[r * cols + c]!;
-      dequant[r * cols + c] = int * fileScales[r * groups + Math.floor(c / s.groupSize)]!;
-      const bit = (r * cols + c) * s.bits;
-      words[bit >> 5] = words[bit >> 5]! | ((int & (2 * half - 1)) << (bit & 31));
-    }
     const expert = Math.floor(r / s.k);
     for (let g = 0; g < groups; g++) {
       scales[(expert * groups + g) * s.k + (r % s.k)] = fileScales[r * groups + g]!;
@@ -86,14 +93,20 @@ function expertLayer(s: Shape, cols: number, seed: number): ExpertLayer {
     scales: upload(root, scales, [s.experts * groups, s.k]),
     bias: upload(root, bias, [s.experts, cols]),
   };
-  return { layer, cols, dequant, bias };
+  return { layer, cols, ints, fileScales, bias };
 }
 
-/** x[row] · W[e] + bias[e] for every column of the layer, in f64. */
-function project(x: Float32Array, row: number, l: ExpertLayer, e: number, k: number) {
+/** x[row] · W[e] + bias[e] for every column of the layer, in f64, with
+ *  W[e][j][c] = int · the scale of its group, the quantizer's formula. */
+function project(x: Float32Array, row: number, l: ExpertLayer, e: number, s: Shape) {
+  const groups = l.cols / s.groupSize;
   return Array.from({ length: l.cols }, (_, c) => {
-    let sum = l.bias[e * l.cols + c]!;
-    for (let j = 0; j < k; j++) sum += x[row * k + j]! * l.dequant[(e * k + j) * l.cols + c]!;
+    let sum: number = l.bias[e * l.cols + c]!;
+    for (let j = 0; j < s.k; j++) {
+      const r = e * s.k + j;
+      const scale = l.fileScales[r * groups + Math.floor(c / s.groupSize)]!;
+      sum += x[row * s.k + j]! * l.ints[r * l.cols + c]! * scale;
+    }
     return sum;
   });
 }
@@ -101,7 +114,7 @@ function project(x: Float32Array, row: number, l: ExpertLayer, e: number, k: num
 async function checkMoeUp(s: Shape) {
   // Scaled so some projections pass the ±7 clamps.
   const x = randomF32(s.tokens * s.k, 1).map((v) => 4 * v);
-  const route = routeFor(s.tokens, s.experts);
+  const route = routeFor(s);
   // glu in columns [0, N), lin in [N, 2N).
   const gateUp = expertLayer(s, 2 * s.n, 10);
   const got = await toArray(
@@ -116,7 +129,7 @@ async function checkMoeUp(s: Shape) {
   const want = new Float64Array(s.tokens * MOE_SLOTS * s.n);
   for (let t = 0; t < s.tokens; t++) {
     for (let slot = 0; slot < MOE_SLOTS; slot++) {
-      const y = project(x, t, gateUp, route[t * 2 * MOE_SLOTS + slot]!, s.k);
+      const y = project(x, t, gateUp, route[t * 2 * MOE_SLOTS + slot]!, s);
       for (let c = 0; c < s.n; c++) {
         want[(t * MOE_SLOTS + slot) * s.n + c] = clampedSwiglu(y[c]!, y[s.n + c]!);
       }
@@ -127,7 +140,7 @@ async function checkMoeUp(s: Shape) {
 
 async function checkMoeDown(s: Shape) {
   const act = randomF32(s.tokens * MOE_SLOTS * s.k, 1);
-  const route = routeFor(s.tokens, s.experts);
+  const route = routeFor(s);
   const down = expertLayer(s, s.n, 30);
   const residual = randomF32(s.tokens * s.n, 4);
   const got = await toArray(
@@ -145,7 +158,7 @@ async function checkMoeDown(s: Shape) {
     for (let slot = 0; slot < MOE_SLOTS; slot++) {
       const e = route[t * 2 * MOE_SLOTS + slot]!;
       const gate = route[t * 2 * MOE_SLOTS + MOE_SLOTS + slot]!;
-      const y = project(act, t * MOE_SLOTS + slot, down, e, s.k);
+      const y = project(act, t * MOE_SLOTS + slot, down, e, s);
       for (let c = 0; c < s.n; c++) want[t * s.n + c] = want[t * s.n + c]! + gate * y[c]!;
     }
   }
@@ -199,4 +212,14 @@ describe('moeQuantW kernels', () => {
       expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
     );
   });
+
+  // The privacy filter's size: gate_up_proj is 2^26.6 int8 values, past 2^24
+  // words, and the route reaches the last expert.
+  const REAL = { tokens: 3, k: 640, n: 640, experts: 128, groupSize: 128, expertIds: [0, 82, 127] };
+  it.for([8, 4] as const)('moeUp int%i at the privacy filter size', (bits) =>
+    checkMoeUp({ ...REAL, bits }),
+  );
+  it.for([8, 4] as const)('moeDown int%i at the privacy filter size', (bits) =>
+    checkMoeDown({ ...REAL, bits }),
+  );
 });
