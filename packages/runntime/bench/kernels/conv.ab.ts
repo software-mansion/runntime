@@ -1,8 +1,8 @@
 /** Every conv2d kind gpu/dispatch/conv.ts can pick (1×1, split-K 1×1, tiled,
  *  generic, depthwise) in f16 and f32, the fused epilogues, conv1d,
  *  convTranspose2d and the other hwc4 image kernels. Shapes are YOLO26n at
- *  640, MobileNetV4-S at 224, DepthART, Moonshine and EmbeddingGemma 2's
- *  audio tower. */
+ *  640, MobileNetV4-S at 224, DepthART, Moonshine, EmbeddingGemma 2's audio
+ *  tower and MediaPipe Hands. */
 import { abSuite, type AbCase, type Version } from '../ab.ts';
 import type { Value } from '../../src/core/internal.ts';
 import { chw, convWeight, quantWeight, randHwc4, randMat } from './inputs.ts';
@@ -15,7 +15,7 @@ interface Conv {
   k: number;
   stride?: number;
   depthwise?: boolean;
-  act?: 'silu' | 'gelu' | 'relu';
+  act?: 'silu' | 'gelu' | 'relu' | 'relu6';
   /** Adds a residual of the output's shape, which fuses into the conv. */
   residual?: boolean;
   /** What the map, the weight and the bias store. Default f16. A base whose
@@ -586,6 +586,25 @@ abSuite('conv', [
   image('toChw f32, MobileNetV4 960ch @7²', 960, 7, (version, x) => version.lib.toChw(x, 'f32')),
   image('toChw f16, YOLO26n PSA 128ch @20²', 128, 20, (version, x) => version.lib.toChw(x, 'f16')),
   image('pad2d, 64ch @80²', 64, 80, (version, x) => version.lib.pad2d(x, { padH: 1, padW: 1 })),
+  {
+    // Built once in build, so a base without prelu skips the case.
+    name: 'prelu, MediaPipe Hands palm detector 64ch @48²',
+    needs: ['shader-f16'],
+    build: (version) => {
+      const x = randHwc4(version, 64, 48, 48);
+      const slope = version.upload(version.rand(64), { elems: 64, dtype: 'f32', dims: [64] });
+      version.lib.prelu(x, slope);
+      return () => version.lib.prelu(x, slope);
+    },
+  },
+  conv2d('depthwise 3×3 + relu6, MediaPipe Hands landmarks 144ch @28²', {
+    cIn: 144,
+    cOut: 144,
+    hw: 28,
+    k: 3,
+    depthwise: true,
+    act: 'relu6',
+  }),
   {
     name: 'channelAffine + shift, 96ch @56²',
     needs: ['shader-f16'],
