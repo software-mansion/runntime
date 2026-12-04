@@ -1,0 +1,263 @@
+/** The GPU side of MediaPipe Hands: both networks loaded, and one submit
+ *  that crops the image for them, runs them and reads everything back. */
+
+import {
+  createRegionToChw,
+  defaultRoot,
+  evalValues,
+  gpuExecutor,
+  materialized,
+  tensor3d,
+  uploadF32,
+  withAsyncCompile,
+  type F32Buffer,
+  type LazyStateDict,
+  type Value,
+} from '../../core/internal.ts';
+import type { ModelLoadOptions } from '../load.ts';
+import { HandLandmarksModel, PalmDetectorModel } from './model.ts';
+import {
+  decodePalms,
+  HAND_INPUT_SIZE,
+  HAND_LANDMARKS,
+  PALM_INPUT_SIZE,
+  PALM_LEVELS,
+  PALM_VALUES,
+  palmAnchors,
+  type HandRegion,
+  type Palm,
+} from './pipeline.ts';
+
+/** What the landmark model read from one crop. */
+export interface HandReading {
+  /** x, y and z of the 21 landmarks: x and y from 0 to 1 across the crop,
+   *  z on the scale of x, from the wrist, smaller towards the camera. */
+  readonly landmarks: Float32Array;
+  /** How sure the model is that the crop holds a hand, 0 to 1. */
+  readonly presence: number;
+  /** 0 to 1: towards 1 for a right hand, as seen in a mirrored picture. */
+  readonly handedness: number;
+  /** x, y and z of the 21 landmarks in metres, from the hand's middle. */
+  readonly worldLandmarks: Float32Array;
+}
+
+/** What one submit read. */
+export interface HandsOutput {
+  /** Width and height of the image, in pixels. */
+  readonly imageSize: readonly [number, number];
+  /** One reading per region, in the regions' order. */
+  readonly hands: HandReading[];
+  /** The palms in the image, in image pixels, best first. Empty when the
+   *  submit did not look for palms. */
+  readonly palms: Palm[];
+}
+
+export interface HandModels {
+  /** How many regions one submit can read. */
+  readonly maxHands: number;
+  /** Reads the landmarks in each of `regions`, and with `findPalms` also
+   *  finds the palms scored `palmThreshold` or more in the whole image.
+   *  One submit and one readback. */
+  run(
+    source: GPUTexture | GPUExternalTexture,
+    regions: readonly HandRegion[],
+    findPalms: boolean,
+    palmThreshold: number,
+  ): Promise<HandsOutput>;
+  dispose(): void;
+}
+
+const BYTES = Float32Array.BYTES_PER_ELEMENT;
+const LANDMARK_VALUES = 3 * HAND_LANDMARKS.length;
+
+/** f32 values one hand takes in the readback: landmarks, presence,
+ *  handedness, world landmarks. */
+const HAND_VALUES = LANDMARK_VALUES + 1 + 1 + LANDMARK_VALUES;
+
+/** f32 values the palm detector takes: per level its scores, then its boxes. */
+const PALM_SIZES = PALM_LEVELS.flatMap(({ stride, anchorsPerCell }) => {
+  const cells = (PALM_INPUT_SIZE / stride) ** 2;
+  return [anchorsPerCell * cells, anchorsPerCell * PALM_VALUES * cells];
+});
+const PALM_TOTAL = PALM_SIZES.reduce((sum, size) => sum + size, 0);
+
+/** Loads both networks from their checkpoints. Needs `shader-f16`. */
+export async function createHandModels(
+  weights: { palm: LazyStateDict; hand: LazyStateDict },
+  opts: ModelLoadOptions & { maxHands: number },
+): Promise<HandModels> {
+  const root = defaultRoot();
+  const { maxHands } = opts;
+  const palmModel = new PalmDetectorModel();
+  const handModel = new HandLandmarksModel();
+  const ex = gpuExecutor(root);
+  const palmInput = uploadF32(root, new Float32Array(3 * PALM_INPUT_SIZE * PALM_INPUT_SIZE));
+  const handInput = uploadF32(root, new Float32Array(3 * HAND_INPUT_SIZE * HAND_INPUT_SIZE));
+  const palmCrop = createRegionToChw(root, PALM_INPUT_SIZE);
+  const handCrops = Array.from({ length: maxHands }, () =>
+    createRegionToChw(root, HAND_INPUT_SIZE),
+  );
+  // The image size, then every hand, then the palm detector's outputs.
+  const sizeBytes = 2 * Uint32Array.BYTES_PER_ELEMENT;
+  const handsAt = sizeBytes;
+  const palmsAt = handsAt + maxHands * HAND_VALUES * BYTES;
+  const staging = root.device.createBuffer({
+    size: palmsAt + PALM_TOTAL * BYTES,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  const dispose = () => {
+    palmModel.dispose();
+    handModel.dispose();
+    palmInput.destroy();
+    handInput.destroy();
+    palmCrop.dispose();
+    for (const crop of handCrops) crop.dispose();
+    staging.destroy();
+    ex.dispose();
+  };
+  try {
+    await palmModel.loadStateDict(weights.palm, { onProgress: opts.onProgress });
+    await handModel.loadStateDict(weights.hand, { onProgress: opts.onProgress });
+    const record = (forward: () => Value[]) => () =>
+      ex.captureFrame(() => {
+        const targets = forward();
+        evalValues(targets, ex);
+        return targets;
+      });
+    const recordPalm = record(() =>
+      palmModel
+        .forward(materialized(tensor3d(3, PALM_INPUT_SIZE, PALM_INPUT_SIZE), palmInput))
+        .flatMap(({ score, box }) => [score, box]),
+    );
+    const recordHand = record(() => {
+      const out = handModel.forward(
+        materialized(tensor3d(3, HAND_INPUT_SIZE, HAND_INPUT_SIZE), handInput),
+      );
+      return [out.landmarks, out.presence, out.handedness, out.worldLandmarks];
+    });
+    // The recording submit is the pipelines' first use, so it is warm-up work.
+    const warm = opts.warmUp !== false;
+    const palmFrame = warm ? withAsyncCompile(root.device, recordPalm) : recordPalm();
+    await palmFrame.ready;
+    const handFrame = warm ? withAsyncCompile(root.device, recordHand) : recordHand();
+    await handFrame.ready;
+    if (warm) await Promise.all([palmCrop.compile(), handCrops[0]?.compile()]);
+
+    const anchors = palmAnchors();
+    // forward() ends every output in toChw or astype to f32.
+    const buffers = (targets: readonly Value[]) =>
+      targets.map((target) => root.unwrap(target.buffer as F32Buffer));
+    const palmBuffers = buffers(palmFrame.targets);
+    const handBuffers = buffers(handFrame.targets);
+    const handSizes = [LANDMARK_VALUES, 1, 1, LANDMARK_VALUES];
+
+    /** The palm detector's planes as decodePalms reads them: a cell's
+     *  anchors together, PALM_VALUES per anchor. */
+    const palmsFrom = (values: Float32Array, imageSize: readonly [number, number]) => {
+      const boxes = new Float32Array((anchors.length / 2) * PALM_VALUES);
+      const scores = new Float32Array(anchors.length / 2);
+      let at = 0;
+      let anchor = 0;
+      for (const { stride, anchorsPerCell } of PALM_LEVELS) {
+        const cells = (PALM_INPUT_SIZE / stride) ** 2;
+        const scoresAt = at;
+        const boxesAt = at + anchorsPerCell * cells;
+        at = boxesAt + anchorsPerCell * PALM_VALUES * cells;
+        for (let cell = 0; cell < cells; cell++) {
+          for (let inCell = 0; inCell < anchorsPerCell; inCell++, anchor++) {
+            scores[anchor] = values[scoresAt + inCell * cells + cell]!;
+            for (let value = 0; value < PALM_VALUES; value++) {
+              boxes[anchor * PALM_VALUES + value] =
+                values[boxesAt + (inCell * PALM_VALUES + value) * cells + cell]!;
+            }
+          }
+        }
+      }
+      // The detector read the smallest upright square around the image
+      const [width, height] = imageSize;
+      const scale = Math.max(width, height) / PALM_INPUT_SIZE;
+      const toImage = (x: number, y: number) => ({
+        x: (x - PALM_INPUT_SIZE / 2) * scale + width / 2,
+        y: (y - PALM_INPUT_SIZE / 2) * scale + height / 2,
+      });
+      return (palmThreshold: number): Palm[] =>
+        decodePalms(boxes, scores, anchors, palmThreshold).map((palm) => {
+          const center = toImage(palm.xCenter, palm.yCenter);
+          return {
+            score: palm.score,
+            xCenter: center.x,
+            yCenter: center.y,
+            width: palm.width * scale,
+            height: palm.height * scale,
+            keypoints: palm.keypoints.map(({ x, y }) => toImage(x, y)),
+          };
+        });
+    };
+
+    let queue: Promise<unknown> = Promise.resolve();
+    const run: HandModels['run'] = (source, regions, findPalms, palmThreshold) => {
+      const count = Math.min(regions.length, maxHands);
+      // Recorded now, while an external texture is alive; the readback waits
+      // for the one before it.
+      const encoder = root.device.createCommandEncoder();
+      let sizeBuffer = palmCrop.size;
+      for (let hand = 0; hand < count; hand++) {
+        const crop = handCrops[hand]!;
+        if (hand === 0) sizeBuffer = crop.size;
+        crop.encode(encoder, source, handInput, regions[hand]);
+        handFrame.encodeReplay(encoder);
+        let at = handsAt + hand * HAND_VALUES * BYTES;
+        handBuffers.forEach((buffer, i) => {
+          encoder.copyBufferToBuffer(buffer, 0, staging, at, handSizes[i]! * BYTES);
+          at += handSizes[i]! * BYTES;
+        });
+      }
+      if (findPalms) {
+        palmCrop.encode(encoder, source, palmInput);
+        palmFrame.encodeReplay(encoder);
+        let at = palmsAt;
+        palmBuffers.forEach((buffer, i) => {
+          encoder.copyBufferToBuffer(buffer, 0, staging, at, PALM_SIZES[i]! * BYTES);
+          at += PALM_SIZES[i]! * BYTES;
+        });
+      }
+      encoder.copyBufferToBuffer(root.unwrap(sizeBuffer), 0, staging, 0, sizeBytes);
+      const commands = encoder.finish();
+      const job = queue.then(async () => {
+        root.device.queue.submit([commands]);
+        await staging.mapAsync(GPUMapMode.READ);
+        try {
+          const bytes = staging.getMappedRange();
+          const [width, height] = new Uint32Array(bytes, 0, 2);
+          const imageSize = [width!, height!] as const;
+          const hands = Array.from({ length: count }, (_, hand): HandReading => {
+            // slice() copies: the mapped range dies with unmap()
+            const values = new Float32Array(
+              bytes,
+              handsAt + hand * HAND_VALUES * BYTES,
+              HAND_VALUES,
+            ).slice();
+            return {
+              landmarks: values.subarray(0, LANDMARK_VALUES).map((v) => v / HAND_INPUT_SIZE),
+              presence: values[LANDMARK_VALUES]!,
+              handedness: values[LANDMARK_VALUES + 1]!,
+              worldLandmarks: values.subarray(LANDMARK_VALUES + 2),
+            };
+          });
+          const palms = findPalms
+            ? palmsFrom(new Float32Array(bytes, palmsAt, PALM_TOTAL), imageSize)(palmThreshold)
+            : [];
+          return { imageSize, hands, palms };
+        } finally {
+          staging.unmap();
+        }
+      });
+      queue = job.catch(() => undefined);
+      return job;
+    };
+    return { maxHands, run, dispose };
+  } catch (err) {
+    dispose();
+    throw err;
+  }
+}
