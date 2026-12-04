@@ -47,6 +47,7 @@ export {
 export {
   createSpeechToText,
   type SpeechLanguage,
+  type SpeechLanguagesByArch,
   type SpeechOptions,
   type SpeechStreamUpdate,
   type SpeechToText,

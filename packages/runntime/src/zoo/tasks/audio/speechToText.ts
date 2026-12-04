@@ -36,18 +36,25 @@ const MAX_SEGMENT_SECONDS = 15;
  *  often ends mid-word, so the default cuts good text before its EOS. */
 const PREVIEW_TOKENS_PER_SECOND = 10;
 
-/** The model families. Each has its own weights and decoder. The two
- *  Moonshine families are English only. */
-export type SpeechToTextArch = 'moonshine' | 'moonshine-streaming' | 'whisper';
+/** The languages each model family transcribes, as ISO 639-1 codes. */
+export interface SpeechLanguagesByArch {
+  moonshine: 'en';
+  'moonshine-streaming': 'en';
+  whisper: WhisperLanguage;
+}
 
-/** Languages the runner transcribes, as ISO 639-1 codes. Every one runs on
- *  Whisper, only `en` on Moonshine. */
-export type SpeechLanguage = WhisperLanguage;
+/** The model families. Each has its own weights and decoder. */
+export type SpeechToTextArch = keyof SpeechLanguagesByArch;
 
-/** Options of one transcription or stream. */
-export interface SpeechOptions {
+/** A language the family `A` transcribes, of any family when `A` is not
+ *  given. */
+export type SpeechLanguage<A extends SpeechToTextArch = SpeechToTextArch> =
+  SpeechLanguagesByArch[A];
+
+/** Options of one transcription or stream on a model of the family `A`. */
+export interface SpeechOptions<A extends SpeechToTextArch = SpeechToTextArch> {
   /** The language spoken. Default `en`. */
-  readonly language?: SpeechLanguage;
+  readonly language?: SpeechLanguage<A>;
 }
 
 /** What to load. Every field is optional; a missing one comes from the
@@ -74,16 +81,18 @@ export interface SpeechStreamUpdate {
   readonly nonCommitted: string;
 }
 
-export interface SpeechToText {
+/** The runner of a model of the family `A`, which sets the languages its
+ *  calls take. */
+export interface SpeechToText<A extends SpeechToTextArch = SpeechToTextArch> {
   /** Mono samples at 16 kHz in, the spoken text out. Long clips are split
    *  on quiet moments. On Moonshine, a clip shorter than one model frame
    *  gives ''. Throws INVALID_ARGUMENT for a language the model does not
    *  speak. */
-  transcribe(audio: Float32Array, options?: SpeechOptions): Promise<string>;
+  transcribe(audio: Float32Array, options?: SpeechOptions<A>): Promise<string>;
   /** Starts live transcription: feed samples with streamInsert, read the
    *  updates here. An update comes when the text changes; the iterator
    *  ends after streamStop or dispose. One stream at a time. */
-  stream(options?: SpeechOptions): AsyncIterable<SpeechStreamUpdate>;
+  stream(options?: SpeechOptions<A>): AsyncIterable<SpeechStreamUpdate>;
   /** Adds microphone samples, mono at 16 kHz, to the open stream. */
   streamInsert(samples: Float32Array): void;
   /** Commits what is left in the open stream and ends its iterator. */
@@ -150,11 +159,13 @@ async function loadTranscriber(
 
 /** Loads the checkpoint and the tokenizer, warms every GPU path once, and
  *  returns the runner. With no config, loads Moonshine tiny from the
- *  Hugging Face Hub. */
-export async function createSpeechToText(
-  config: SpeechToTextModel = {},
+ *  Hugging Face Hub. The runner's calls take the languages of `config.arch`:
+ *  of Moonshine when the config has none, of every family when the config
+ *  is typed as a SpeechToTextModel. */
+export async function createSpeechToText<A extends SpeechToTextArch = 'moonshine'>(
+  config: SpeechToTextModel & { readonly arch?: A } = {},
   opts: LoadOptions = {},
-): Promise<SpeechToText> {
+): Promise<SpeechToText<A>> {
   const scope = createResourceScope();
   try {
     const device = defaultRoot().device;

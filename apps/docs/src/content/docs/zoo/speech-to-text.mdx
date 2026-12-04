@@ -59,7 +59,9 @@ console.log(text); // "Chociaż ta kępa mchów rosła nad samym strumykiem..."
 
 `language` takes `'en'`, `'de'`, `'fr'`, `'es'`, `'it'`, `'pl'` or `'pt'`,
 default `'en'`. `stream({ language })` takes it too. Moonshine speaks
-English only: any other language throws an `INVALID_ARGUMENT`.
+English only: on a runner loaded from a Moonshine entry of
+`models.speechToText` TypeScript rejects any other language, and at run
+time it throws an `INVALID_ARGUMENT`.
 
 ## Live microphone
 
@@ -130,6 +132,7 @@ interface SpeechStreamUpdate {
 }
 
 interface SpeechOptions {
+  // On Moonshine only 'en'.
   readonly language?: 'en' | 'de' | 'fr' | 'es' | 'it' | 'pl' | 'pt';
 }
 ```
