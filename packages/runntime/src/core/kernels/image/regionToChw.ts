@@ -1,0 +1,196 @@
+/** GPU image input from a turned square of a texture: the square is
+ *  resampled into the model input and written as RGB CHW f32, 0 to 1. A model
+ *  that reads a crop around something found earlier, such as a hand, takes
+ *  its input from here. */
+
+import tgpu, { d, std } from 'typegpu';
+import type { TgpuRoot } from 'typegpu';
+import { flatIndex, WORKGROUP_SIZE, type F32Buffer, type U32Buffer } from '../common.ts';
+import { compilePipelines } from '../../gpu/asyncCompile.ts';
+import { cachedBindGroup } from '../../gpu/dispatchCache.ts';
+
+/** A square of an image: its centre and side in image pixels, and its turn
+ *  in radians, clockwise on screen. */
+export interface ImageRegion {
+  readonly xCenter: number;
+  readonly yCenter: number;
+  readonly size: number;
+  readonly rotation: number;
+}
+
+/** `across` and `down` are the image pixels one output pixel covers, along
+ *  the output's rows and columns. With `wholeImage` set the three are
+ *  ignored: the square is the smallest upright one around the whole image. */
+const Params = d.struct({
+  outSize: d.u32,
+  wholeImage: d.u32,
+  center: d.vec2f,
+  across: d.vec2f,
+  down: d.vec2f,
+});
+
+const ioLayout = tgpu.bindGroupLayout({
+  out: { storage: d.arrayOf(d.f32), access: 'mutable' },
+  size: { storage: d.arrayOf(d.u32), access: 'mutable' },
+  params: { uniform: Params },
+});
+
+const textureLayout = tgpu.bindGroupLayout({
+  src: { texture: d.texture2d(d.f32), sampleType: 'unfilterable-float' },
+});
+
+const externalLayout = tgpu.bindGroupLayout({
+  src: { externalTexture: d.textureExternal() },
+});
+
+// A float format can hold any value and a video frame's YUV->RGB conversion
+// overshoots [0, 1] on saturated colors.
+const textureSource = {
+  size: (): d.v2u => {
+    'use gpu';
+    return std.textureDimensions(textureLayout.$.src);
+  },
+  load: (p: d.v2i): d.v4f => {
+    'use gpu';
+    return std.saturate(std.textureLoad(textureLayout.$.src, p, 0));
+  },
+};
+
+const externalSource = {
+  size: (): d.v2u => {
+    'use gpu';
+    return std.textureDimensions(externalLayout.$.src);
+  },
+  load: (p: d.v2i): d.v4f => {
+    'use gpu';
+    return std.saturate(std.textureLoad(externalLayout.$.src, p));
+  },
+};
+
+const makeRegionToChwKernel = (source: typeof textureSource) =>
+  tgpu.computeFn({
+    in: { gid: d.builtin.globalInvocationId },
+    workgroupSize: [WORKGROUP_SIZE],
+  })(({ gid }) => {
+    'use gpu';
+    const P = ioLayout.$.params;
+    const idx = flatIndex(gid);
+    const pixels = P.outSize * P.outSize;
+    if (idx >= pixels) {
+      return;
+    }
+    const srcSize = source.size();
+    if (idx === 0) {
+      ioLayout.$.size[0] = srcSize.x;
+      ioLayout.$.size[1] = srcSize.y;
+    }
+    const img = d.vec2f(srcSize);
+    let center = d.vec2f(P.center);
+    let across = d.vec2f(P.across);
+    let down = d.vec2f(P.down);
+    if (P.wholeImage === 1) {
+      const step = std.max(img.x, img.y) / d.f32(P.outSize);
+      center = img / 2;
+      across = d.vec2f(step, 0);
+      down = d.vec2f(0, step);
+    }
+    // This output pixel's centre, from the middle of the output.
+    const half = d.f32(P.outSize) / 2;
+    const column = d.f32(idx % P.outSize) + 0.5 - half;
+    const row = d.f32(std.intdiv(idx, P.outSize)) + 0.5 - half;
+    const s = center + across * column + down * row;
+    let v = d.vec3f();
+    if (s.x >= 0 && s.y >= 0 && s.x < img.x && s.y < img.y) {
+      // Half-pixel bilinear with clamped edges, as imageToChw samples.
+      const f = s - 0.5;
+      const a = std.floor(f);
+      const w = std.select(f - a, d.vec2f(), std.lt(a, d.vec2f()));
+      const last = d.vec2i(srcSize) - 1;
+      const i0 = std.max(d.vec2i(a), d.vec2i());
+      const i1 = std.min(d.vec2i(a) + 1, last);
+      const top = std.mix(source.load(i0).xyz, source.load(d.vec2i(i1.x, i0.y)).xyz, w.x);
+      const bot = std.mix(source.load(d.vec2i(i0.x, i1.y)).xyz, source.load(i1).xyz, w.x);
+      v = std.mix(top, bot, w.y);
+    }
+    ioLayout.$.out[idx] = v.x;
+    ioLayout.$.out[pixels + idx] = v.y;
+    ioLayout.$.out[2 * pixels + idx] = v.z;
+  });
+
+type Pipelines = {
+  texture: ReturnType<TgpuRoot['createComputePipeline']>;
+  external: ReturnType<TgpuRoot['createComputePipeline']>;
+};
+
+/** One pair of pipelines per device, shared by every crop on it. */
+const pipelinesOf = new WeakMap<TgpuRoot, Pipelines>();
+
+function pipelinesFor(root: TgpuRoot): Pipelines {
+  let pipelines = pipelinesOf.get(root);
+  if (!pipelines) {
+    pipelines = {
+      texture: root.createComputePipeline({ compute: makeRegionToChwKernel(textureSource) }),
+      external: root.createComputePipeline({ compute: makeRegionToChwKernel(externalSource) }),
+    };
+    pipelinesOf.set(root, pipelines);
+  }
+  return pipelines;
+}
+
+/** Records passes that resample a square of a texture into a model input
+ *  `outSize` wide and high. Pixels of the square outside the image are 0.
+ *  Each one holds its own region, so a submit that crops several squares
+ *  takes one of these per square. */
+export function createRegionToChw(root: TgpuRoot, outSize: number) {
+  const pipelines = pipelinesFor(root);
+  const params = root.createBuffer(Params).$usage('uniform');
+  // An external texture has no size on the CPU, so work that maps results
+  // back onto the image reads it from here.
+  const size: U32Buffer = root.createBuffer(d.arrayOf(d.u32, 2)).$usage('storage');
+  return {
+    /** Compiles both pipelines without blocking, for the load-time warm-up. */
+    compile: (): Promise<void> => compilePipelines([pipelines.texture, pipelines.external]),
+    /** `[width, height]` of the image the last encode() read, written by
+     *  the pass that encode() records. */
+    size,
+    /** Resamples `region` of `src` into `out`, `[3, outSize, outSize]` f32.
+     *  Without a region the square is the smallest upright one around the
+     *  whole image: the image scaled to fit, centred, with 0 around it. The
+     *  region is read when the encoder is submitted, so encode at most once
+     *  per submit. */
+    encode(
+      encoder: GPUCommandEncoder,
+      src: GPUTexture | GPUExternalTexture,
+      out: F32Buffer,
+      region?: ImageRegion,
+    ): void {
+      const step = region ? region.size / outSize : 0;
+      const cos = region ? Math.cos(region.rotation) : 1;
+      const sin = region ? Math.sin(region.rotation) : 0;
+      params.write({
+        outSize,
+        wholeImage: region ? 0 : 1,
+        center: d.vec2f(region?.xCenter ?? 0, region?.yCenter ?? 0),
+        across: d.vec2f(cos * step, sin * step),
+        down: d.vec2f(-sin * step, cos * step),
+      });
+      const io = cachedBindGroup(root, ioLayout, { out, size, params });
+      const workgroups = Math.ceil((outSize * outSize) / WORKGROUP_SIZE);
+      const pass = encoder.beginComputePass();
+      // A bind group per call: external textures expire every frame, and a
+      // cache would keep every texture the caller ever passed alive.
+      if ('format' in src) {
+        const tex = root.createBindGroup(textureLayout, { src });
+        pipelines.texture.with(pass).with(io).with(tex).dispatchWorkgroups(workgroups);
+      } else {
+        const ext = root.createBindGroup(externalLayout, { src });
+        pipelines.external.with(pass).with(io).with(ext).dispatchWorkgroups(workgroups);
+      }
+      pass.end();
+    },
+    dispose(): void {
+      params.destroy();
+      size.destroy();
+    },
+  };
+}

@@ -35,6 +35,7 @@ export {
   type ImageToChwArgs,
 } from './kernels/image/imageToChw.ts';
 export { createMapToTexture } from './kernels/image/mapToTexture.ts';
+export { createRegionToChw, type ImageRegion } from './kernels/image/regionToChw.ts';
 export {
   createDecodeDetections,
   detectionList,
@@ -96,6 +97,7 @@ export {
   avgPool2d,
   channelAffine,
   pad2d,
+  prelu,
   resizeBilinear2d,
   rmsNorm,
   ssmScanMerge,

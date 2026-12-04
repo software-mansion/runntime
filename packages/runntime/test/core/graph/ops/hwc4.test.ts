@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { channelAffine, toChw, toHwc, toHwc4 } from '../../../../src/core/graph/ops.ts';
+import { channelAffine, prelu, toChw, toHwc, toHwc4 } from '../../../../src/core/graph/ops.ts';
 import { hwc4Input, input, meta } from '../values.ts';
 
 describe('toHwc4', () => {
@@ -94,5 +94,42 @@ describe('channelAffine', () => {
           'channelAffine: no f32 kernel yet for an hwc4 input, run the model in f16 with half()',
       }),
     );
+  });
+});
+
+describe('prelu', () => {
+  const x = hwc4Input(5, 3, 3);
+
+  it('keeps the layout and reads the image and the slopes', () => {
+    const slope = input([5]);
+    const y = prelu(x, slope);
+    expect(y.shape).toEqual(x.shape);
+    expect(y.pending?.op).toBe('preluHwc4');
+    expect(y.pending?.inputs).toEqual([x, slope]);
+  });
+
+  it.each([
+    {
+      name: 'a slope per padded lane instead of per channel',
+      slope: input([8]),
+      error: /slope must be f32 with 5 elems, got 8 f32/,
+    },
+    { name: 'one slope for every channel', slope: input([1]), error: /got 1 f32/ },
+    { name: 'an f16 slope', slope: input([5], 'f16'), error: /slope must be f32/ },
+  ])('rejects $name', ({ slope, error }) => {
+    expect(() => prelu(x, slope)).toThrow(error);
+  });
+
+  it('rejects an f32 image', () => {
+    expect(() => prelu(hwc4Input(5, 3, 3, 'f32'), input([5]))).toThrow(
+      expect.objectContaining({
+        name: 'Error',
+        message: 'prelu: no f32 kernel yet for an hwc4 input, run the model in f16 with half()',
+      }),
+    );
+  });
+
+  it('rejects a row-major input', () => {
+    expect(() => prelu(input([5, 3, 3]), input([5]))).toThrow(/must be hwc4-stored/);
   });
 });

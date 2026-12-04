@@ -41,6 +41,18 @@ export function channelAffine(x: Value, scale: Value, shift?: Value): Value {
   return pending(hwc4Meta(c, h, w), 'channelAffineHwc4', inputs, undefined, [shift ? 1 : 0]);
 }
 
+/** torch's PReLU in hwc4 storage: out = max(x, 0) + slope·min(x, 0), with an
+ *  f32 [C] `slope` table, one slope per channel. Throws for an f32 image. */
+export function prelu(x: Value, slope: Value): Value {
+  const [c, h, w] = wantHwc4F16('prelu', x);
+  if (slope.shape.dtype !== 'f32' || slope.shape.elems !== c) {
+    throw new Error(
+      `prelu: slope must be f32 with ${c} elems, got ${slope.shape.elems} ${slope.shape.dtype}`,
+    );
+  }
+  return pending(hwc4Meta(c, h, w), 'preluHwc4', [x, slope]);
+}
+
 /** Padding lanes are dropped. */
 export function toChw(x: Value, dtype: 'f32' | 'f16'): Value {
   const [c, h, w] = wantHwc4('toChw', x);
