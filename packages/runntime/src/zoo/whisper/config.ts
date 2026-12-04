@@ -1,6 +1,6 @@
 /** Whisper architecture config and the special token ids the decoder prompt
- *  and the suppression lists use, as in openai/whisper-small's config.json
- *  and generation_config.json. */
+ *  and the suppression lists use, as in the config.json and
+ *  generation_config.json of openai/whisper-tiny, -base and -small. */
 
 import type { LazyStateDict } from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
@@ -21,18 +21,37 @@ export interface WhisperConfig {
   readonly vocab: number;
 }
 
+/** The fields openai/whisper-tiny, -base and -small agree on. */
+const SHARED = { headDim: 64, melBins: 80, encPositions: 1500, decPositions: 448, vocab: 51865 };
+
+/** openai/whisper-tiny. */
+export const WHISPER_TINY: WhisperConfig = Object.freeze({
+  ...SHARED,
+  dModel: 384,
+  ffn: 1536,
+  encLayers: 4,
+  decLayers: 4,
+  heads: 6,
+});
+
+/** openai/whisper-base. */
+export const WHISPER_BASE: WhisperConfig = Object.freeze({
+  ...SHARED,
+  dModel: 512,
+  ffn: 2048,
+  encLayers: 6,
+  decLayers: 6,
+  heads: 8,
+});
+
 /** openai/whisper-small. */
 export const WHISPER_SMALL: WhisperConfig = Object.freeze({
+  ...SHARED,
   dModel: 768,
   ffn: 3072,
   encLayers: 12,
   decLayers: 12,
   heads: 12,
-  headDim: 64,
-  melBins: 80,
-  encPositions: 1500,
-  decPositions: 448,
-  vocab: 51865,
 });
 
 /** <|startoftranscript|>, the first token of the decoder prompt. */
@@ -172,11 +191,11 @@ export function presetFromStateDict(sd: LazyStateDict): WhisperConfig {
     throw checkpointMismatch('whisper weights', 'no token embedding, not a Whisper checkpoint');
   }
   const [vocab, width] = embedding.shape;
-  if (width !== WHISPER_SMALL.dModel || vocab !== WHISPER_SMALL.vocab) {
-    throw checkpointMismatch(
-      'whisper weights',
-      `embedding [${embedding.shape.join(', ')}] matches no known size`,
-    );
+  for (const cfg of [WHISPER_TINY, WHISPER_BASE, WHISPER_SMALL]) {
+    if (cfg.dModel === width && cfg.vocab === vocab) return cfg;
   }
-  return WHISPER_SMALL;
+  throw checkpointMismatch(
+    'whisper weights',
+    `embedding [${embedding.shape.join(', ')}] matches no known size`,
+  );
 }

@@ -6,8 +6,8 @@
  *  and one entry per hosted precision or size. The files live in the
  *  software-mansion `runntime-*` repos, one per model, laid out as
  *  `<size>/<precision>/model.safetensors` with `tokenizer.json` at the
- *  root where the model has one. Reverb loads from its own repo. Whisper's
- *  DEFAULT needs shader-f16, or a device created with a higher
+ *  root where the model has one. Reverb loads from its own repo. Whisper
+ *  small's DEFAULT needs shader-f16, or a device created with a higher
  *  maxStorageBufferBindingSize. */
 
 import type { SpeechToTextModel } from './tasks/audio/speechToText.ts';
@@ -70,17 +70,23 @@ const MOONSHINE_STREAMING_TINY = precisions('moonshine-streaming', 'tiny', {
   tokenizerPath: tokenizer('moonshine-streaming'),
 } satisfies SpeechToTextModel);
 
-/** Whisper ships int8 and f16 files. */
-const whisperSmall = (precision: string) => ({
-  arch: 'whisper' as const,
-  modelPath: weights('whisper', 'small', precision),
-  tokenizerPath: tokenizer('whisper'),
-});
-const WHISPER_SMALL = {
-  DEFAULT: whisperSmall('int8'),
-  INT8: whisperSmall('int8'),
-  F16: { ...whisperSmall('f16'), dtype: 'f16' as const },
-} satisfies Record<string, SpeechToTextModel>;
+/** DEFAULT, INT8 and F16 entries of one size of Whisper, which ships int8
+ *  and f16 files. */
+const whisper = (size: string) => {
+  const file = (precision: string) => ({
+    arch: 'whisper' as const,
+    modelPath: weights('whisper', size, precision),
+    tokenizerPath: tokenizer('whisper'),
+  });
+  return {
+    DEFAULT: file('int8'),
+    INT8: file('int8'),
+    F16: { ...file('f16'), dtype: 'f16' as const },
+  } satisfies Record<string, SpeechToTextModel>;
+};
+const WHISPER_TINY = whisper('tiny');
+const WHISPER_BASE = whisper('base');
+const WHISPER_SMALL = whisper('small');
 
 const PRIVACY_FILTER_INT8 = {
   modelPath: weights('privacy-filter', 'base', 'int8g640'),
@@ -160,6 +166,10 @@ export const models = {
     },
     /** OpenAI's Whisper: 99 languages. */
     WHISPER: {
+      /** 39M parameters. DEFAULT is the int8 file, 60 MB; F16 is 76 MB. */
+      TINY: WHISPER_TINY,
+      /** 74M parameters. DEFAULT is the int8 file, 103 MB; F16 is 145 MB. */
+      BASE: WHISPER_BASE,
       /** 244M parameters. DEFAULT is the int8 file, 296 MB; F16 is 484 MB. */
       SMALL: WHISPER_SMALL,
     },

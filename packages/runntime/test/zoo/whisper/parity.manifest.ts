@@ -1,9 +1,9 @@
-/** Parity manifests of Whisper small, one per weight file: transformers in
- *  f32 as the reference, English speech from LibriSpeech, a silent clip and
- *  German, Spanish, French, Portuguese, Polish and Italian speech from
- *  Multilingual LibriSpeech as inputs. The two clips longer than 30 s are
- *  held to the text of the reference's long-form generation only. The f16
- *  file is held to the released weights. The int8 file is held to
+/** Parity manifests of Whisper tiny, base and small, one per weight file:
+ *  transformers in f32 as the reference, English speech from LibriSpeech, a
+ *  silent clip and German, Spanish, French, Portuguese, Polish and Italian
+ *  speech from Multilingual LibriSpeech as inputs. The two clips longer than
+ *  30 s are held to the text of the reference's long-form generation only.
+ *  The f16 file is held to the released weights. The int8 file is held to
  *  transformers on its own weights for level A and the tokens, and to the
  *  released model's text for the word error rate. */
 import { models } from '../../../src/zoo/models.ts';
@@ -45,18 +45,25 @@ const half = (name: string, config: Config, werDelta: Threshold) =>
     },
   }) as const satisfies ParityVariant<Config>;
 
-const manifest = <F extends string, S extends Readonly<Record<string, string | number>>>(
-  family: F,
+const { TINY, BASE, SMALL } = models.speechToText.WHISPER;
+
+/** The files of each size, and the revision of openai/whisper-<size>. */
+const SIZES = {
+  tiny: { files: TINY, revision: '169d4a4341b33bc18d8881c4b69c2e104e1cc0af' },
+  base: { files: BASE, revision: 'e37978b90ca9030d5170a5c07aadb050351a65bb' },
+  small: { files: SMALL, revision: '973afd24965f72e36ca33b3055d56a652f456b4d' },
+} as const;
+type Size = keyof typeof SIZES;
+
+const manifest = <S extends Readonly<Record<string, string | number>>>(
+  family: string,
+  size: Size,
   settings: S,
   variant: ParityVariant<Config>,
 ) =>
   ({
     family,
-    reference: {
-      repo: 'openai/whisper-small',
-      revision: '973afd24965f72e36ca33b3055d56a652f456b4d',
-      dtype: 'f32',
-    },
+    reference: { repo: `openai/whisper-${size}`, revision: SIZES[size].revision, dtype: 'f32' },
     inputs: {
       source:
         'LibriSpeech test-clean (Panayotov et al., 2015), openslr/librispeech_asr at 71cacbfb7e2354c4226d01e70d77d5fca3d04ba1: for each of the first 12 speakers, the first clip of at most 30 s; the longest clip of at most 30 s; the longest clip; the first clips of the first chapter joined until they are 60 s long. Multilingual LibriSpeech test (Pratap et al., 2020), facebook/multilingual_librispeech at 2e83e61823b4c47dcbcb1980bb88601274127609: for each of the first 4 speakers of German, Spanish, French, Portuguese, Polish and Italian, the first clip of at most 30 s. And 1 s of silence',
@@ -69,17 +76,32 @@ const manifest = <F extends string, S extends Readonly<Record<string, string | n
     variants: [variant],
   }) as const satisfies ParityManifest<Config>;
 
-const { F16, INT8 } = models.speechToText.WHISPER.SMALL;
+/** The manifest of the f16 file of `size`. */
+const f16 = (size: Size) =>
+  manifest(
+    `whisper-${size}`,
+    size,
+    {},
+    half('F16', SIZES[size].files.F16, { value: 0.005, source: 'methodology default' }),
+  );
 
-export const WHISPER_SMALL_PARITY = manifest(
-  'whisper-small',
-  {},
-  half('F16', F16, { value: 0.005, source: 'methodology default' }),
-);
-// DEFAULT loads the same file. `hosted` is the revision of
-// software-mansion/runntime-whisper the reference read its weights from.
-export const WHISPER_SMALL_INT8_PARITY = manifest(
-  'whisper-small-int8',
-  { hosted: '3cf0eabd47ba01423f771119f768a68f20578b19' },
-  half('INT8', INT8, { value: 0.015, source: 'methodology default for int8' }),
-);
+/** The manifest of the int8 file of `size`, which DEFAULT loads too.
+ *  `hosted` is the revision of software-mansion/runntime-whisper the
+ *  reference read its weights from. */
+const int8 = (size: Size, hosted: string) =>
+  manifest(
+    `whisper-${size}-int8`,
+    size,
+    { hosted },
+    half('INT8', SIZES[size].files.INT8, {
+      value: 0.015,
+      source: 'methodology default for int8',
+    }),
+  );
+
+export const WHISPER_TINY_PARITY = f16('tiny');
+export const WHISPER_TINY_INT8_PARITY = int8('tiny', '50c213cf94fa6587aabdb8b32c725f45aa1a5c7c');
+export const WHISPER_BASE_PARITY = f16('base');
+export const WHISPER_BASE_INT8_PARITY = int8('base', '50c213cf94fa6587aabdb8b32c725f45aa1a5c7c');
+export const WHISPER_SMALL_PARITY = f16('small');
+export const WHISPER_SMALL_INT8_PARITY = int8('small', '3cf0eabd47ba01423f771119f768a68f20578b19');

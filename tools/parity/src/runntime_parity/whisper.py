@@ -1,11 +1,14 @@
-"""Whisper reference: the encoder states, the greedy tokens, the logits of
-every teacher-forced step from the last prompt token on and the text from
-transformers, in f32. With `int8`, on the weights of the int8 file runntime
-hosts, its text still the released model's. A clip longer than the model's
-window has its text only, from the released model's long-form generation.
+"""Whisper reference of one size: the encoder states, the greedy tokens,
+the logits of every teacher-forced step from the last prompt token on and
+the text from transformers, in f32. With `int8`, on the weights of the int8
+file runntime hosts, its text still the released model's. A clip longer than
+the model's window has its text only, from the released model's long-form
+generation.
 
-    uv run python -m runntime_parity.whisper
-    uv run python -m runntime_parity.whisper int8
+    uv run python -m runntime_parity.whisper tiny
+    uv run python -m runntime_parity.whisper base
+    uv run python -m runntime_parity.whisper small
+    uv run python -m runntime_parity.whisper small int8
 """
 
 import gc
@@ -25,19 +28,31 @@ from .moonshine import Outputs, Reference, load, noises
 
 # The model's window: runntime transcribes a clip up to it in one piece.
 MAX_SECONDS = 30
-REFERENCE = Reference(
-    family="whisper-small",
-    repo="openai/whisper-small",
-    revision="973afd24965f72e36ca33b3055d56a652f456b4d",
-    model=WhisperForConditionalGeneration,
-    max_seconds=MAX_SECONDS,
-)
+# The revision of openai/whisper-<size>, by size.
+REVISIONS = {
+    "tiny": "169d4a4341b33bc18d8881c4b69c2e104e1cc0af",
+    "base": "e37978b90ca9030d5170a5c07aadb050351a65bb",
+    "small": "973afd24965f72e36ca33b3055d56a652f456b4d",
+}
 
-# The int8 file runntime hosts: the released weights through `runntime quantize`.
+# The int8 file runntime hosts, by size: the released weights through
+# `runntime quantize`, as the revision of the repo it is read at and its
+# sha256.
 HOSTED_REPO = "software-mansion/runntime-whisper"
-HOSTED_REVISION = "3cf0eabd47ba01423f771119f768a68f20578b19"
-HOSTED_FILE = "small/int8/model.safetensors"
-HOSTED_SHA256 = "a21c2f2358ff1ab83ac0087dfac515f92317d8a881ccdcd1781ecae221cb7737"
+HOSTED = {
+    "tiny": (
+        "50c213cf94fa6587aabdb8b32c725f45aa1a5c7c",
+        "6de93d427f9c6e6983af29795286c62489a97f67b9e1c935d6aa6cf4350bf56f",
+    ),
+    "base": (
+        "50c213cf94fa6587aabdb8b32c725f45aa1a5c7c",
+        "71fdb7d3efe866e3f9ea5ba17eb7a8db7fcc5d287029819712be2dcd1d81d8f1",
+    ),
+    "small": (
+        "3cf0eabd47ba01423f771119f768a68f20578b19",
+        "a21c2f2358ff1ab83ac0087dfac515f92317d8a881ccdcd1781ecae221cb7737",
+    ),
+}
 
 # One clip of each of the first speakers of a language: CLIPS of English,
 # OTHER_CLIPS of each of OTHER_LANGUAGES.
@@ -74,12 +89,13 @@ def prompt_of(processor: WhisperProcessor, language: str) -> list[int]:
     return [token_id(processor, token.format(language)) for token in PROMPT]
 
 
-def load_hosted(model: WhisperForConditionalGeneration) -> None:
-    """Gives `model` the weights of the hosted int8 file, in the model's
-    dtype. An int8 weight is its ints times the scale of their group, a row
-    cut into groups of equal size."""
-    path = hf_hub_download(HOSTED_REPO, HOSTED_FILE, revision=HOSTED_REVISION)
-    file = load_tensors(checked(path, Path(path).read_bytes(), HOSTED_SHA256))
+def load_hosted(model: WhisperForConditionalGeneration, size: str) -> None:
+    """Gives `model` the weights of the hosted int8 file of `size`, in the
+    model's dtype. An int8 weight is its ints times the scale of their group,
+    a row cut into groups of equal size."""
+    revision, sha256 = HOSTED[size]
+    path = hf_hub_download(HOSTED_REPO, f"{size}/int8/model.safetensors", revision=revision)
+    file = load_tensors(checked(path, Path(path).read_bytes(), sha256))
     for name, parameter in model.named_parameters():
         value = file[name]
         if value.dtype == np.int8:
@@ -91,12 +107,23 @@ def load_hosted(model: WhisperForConditionalGeneration) -> None:
         parameter.data = torch.from_numpy(value).to(parameter.dtype)
 
 
-def model_of(hosted: bool, double: bool = False) -> WhisperForConditionalGeneration:
-    """The model on the CPU in f32, or in f64 with `double`: the released
-    weights, or the hosted int8 file's with `hosted`."""
-    model = load(REFERENCE, double)
+def reference_of(size: str) -> Reference:
+    """The released model of `size`."""
+    return Reference(
+        family=f"whisper-{size}",
+        repo=f"openai/whisper-{size}",
+        revision=REVISIONS[size],
+        model=WhisperForConditionalGeneration,
+        max_seconds=MAX_SECONDS,
+    )
+
+
+def model_of(size: str, hosted: bool, double: bool = False) -> WhisperForConditionalGeneration:
+    """The model of `size` on the CPU in f32, or in f64 with `double`: the
+    released weights, or the hosted int8 file's with `hosted`."""
+    model = load(reference_of(size), double)
     if hosted:
-        load_hosted(model)
+        load_hosted(model, size)
     return model
 
 
@@ -175,9 +202,11 @@ def allowed(model: WhisperForConditionalGeneration, outputs: Outputs) -> Outputs
 
 
 def main() -> None:
-    hosted = sys.argv[1:] == ["int8"]
-    if sys.argv[1:] and not hosted:
-        raise SystemExit("usage: python -m runntime_parity.whisper [int8]")
+    size, *rest = sys.argv[1:] or [""]
+    hosted = rest == ["int8"]
+    if size not in REVISIONS or (rest and not hosted):
+        raise SystemExit(f"usage: python -m runntime_parity.whisper {'|'.join(REVISIONS)} [int8]")
+    reference = reference_of(size)
     clip_ids, clips, transcripts = librispeech.librispeech_clips(CLIPS, MAX_SECONDS)
     # The edges of one window: silence, and the longest clip that fits it.
     edges = [("silence", np.zeros(SILENCE, np.float32), ""), librispeech.longest_clip(MAX_SECONDS)]
@@ -194,7 +223,7 @@ def main() -> None:
         clips += samples
         transcripts += more
         languages += [language] * OTHER_CLIPS
-    processor = WhisperProcessor.from_pretrained(REFERENCE.repo, revision=REFERENCE.revision)
+    processor = WhisperProcessor.from_pretrained(reference.repo, revision=reference.revision)
     rate = librispeech.SAMPLE_RATE
     features = [processor(clip, sampling_rate=rate, return_tensors="pt").input_features for clip in clips]
     prompts = {language: prompt_of(processor, language) for language in ["en", *OTHER_LANGUAGES]}
@@ -204,13 +233,13 @@ def main() -> None:
 
     # The text is the released model's for either file: the word error rate
     # of the int8 file is held to it.
-    model = model_of(hosted=False)
+    model = model_of(size, hosted=False)
     long_texts = [long_text(model, processor, clip) for _, clip, _ in long]
     released = texts(greedy(model, clip_ids, features, languages, prompts)) if hosted else None
     if hosted:
         del model
         gc.collect()
-        model = model_of(hosted)
+        model = model_of(size, hosted)
     generation = model.generation_config
     tokens = greedy(model, clip_ids, features, languages, prompts)
     outputs = teacher_forced(model, features, tokens)
@@ -221,12 +250,12 @@ def main() -> None:
     # The same weights in f64 give the reference noise.
     del model
     gc.collect()
-    double = teacher_forced(model_of(hosted, double=True), features, tokens)
+    double = teacher_forced(model_of(size, hosted, double=True), features, tokens)
     # The same weights in f16 give the f16 noise, its outputs as f32.
     gc.collect()
     half = [
         (a.astype(np.float32), b.astype(np.float32))
-        for a, b in teacher_forced(model_of(hosted).half(), features, tokens)
+        for a, b in teacher_forced(model_of(size, hosted).half(), features, tokens)
     ]
 
     tensors: dict[str, NDArray] = {}
@@ -241,7 +270,7 @@ def main() -> None:
         tensors[f"samples.{i}"] = clip
     settings: dict[str, str | int] = {"maxSeconds": MAX_SECONDS, "languages": " ".join(prompts)}
     save(
-        f"{REFERENCE.family}-int8" if hosted else REFERENCE.family,
+        f"{reference.family}-int8" if hosted else reference.family,
         {
             "clips": clip_ids + [clip_id for clip_id, _, _ in long],
             "transcripts": transcripts + [transcript for _, _, transcript in long],
@@ -257,8 +286,8 @@ def main() -> None:
         },
         tensors,
         {
-            "repo": REFERENCE.repo,
-            "revision": REFERENCE.revision,
+            "repo": reference.repo,
+            "revision": reference.revision,
             "dtype": "f32",
             "inputs": {
                 "license": "CC BY 4.0",
@@ -266,7 +295,7 @@ def main() -> None:
                 "en": librispeech.ATTRIBUTION,
                 "other": librispeech.MLS_ATTRIBUTION,
             },
-            "settings": settings | ({"hosted": HOSTED_REVISION} if hosted else {}),
+            "settings": settings | ({"hosted": HOSTED[size][0]} if hosted else {}),
             # The logit gap is between the two tokens generation may pick.
             "noise": noises(outputs, double, picks),
             "noiseF16": noises(half, double, picks),
