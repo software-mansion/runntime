@@ -23,7 +23,7 @@ export const PRIVACY_FILTER_PARITY = {
   // the hosted file, software-mansion/runntime-privacy-filter.
   settings: {
     opf: 'f7f00ca7fb869683eb732c010299d901457f19c3',
-    hosted: '74a8a921d1841f3e8890d640cb5e5ee73775185f',
+    hosted: '27b82d958b20c2d04a96eafc47d51d8d186f0d99',
   },
   variants: [
     {

@@ -37,7 +37,7 @@ CHECKPOINT_SHA256 = {
 
 # The file runntime hosts: the upstream weights with the experts' in int8.
 HOSTED_REPO = "software-mansion/runntime-privacy-filter"
-HOSTED_REVISION = "74a8a921d1841f3e8890d640cb5e5ee73775185f"
+HOSTED_REVISION = "27b82d958b20c2d04a96eafc47d51d8d186f0d99"
 HOSTED_FILE = "base/int8g128/model.safetensors"
 HOSTED_SHA256 = "cd3712c5b7c1a2212154d96b80b0f53e6810f17f6beebcc62cdcb27814a1db52"
 
