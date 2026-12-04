@@ -158,8 +158,7 @@ export const models = {
       /** 34M parameters. */
       TINY: MOONSHINE_STREAMING_TINY,
     },
-    /** OpenAI's Whisper: English, German, French, Spanish, Italian, Polish
-     *  and Portuguese. */
+    /** OpenAI's Whisper: 99 languages. */
     WHISPER: {
       /** 244M parameters. DEFAULT is the int8 file, 296 MB; F16 is 484 MB. */
       SMALL: WHISPER_SMALL,
