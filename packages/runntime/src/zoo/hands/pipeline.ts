@@ -1,0 +1,292 @@
+/** The CPU side of MediaPipe Hands: the palm detector's anchors and box
+ *  decoding, the weighted merge of overlapping palms, the rotated square a
+ *  hand is cropped from, and the way back from a crop to the image. The
+ *  constants are those of MediaPipe's hand landmarker graph. */
+
+import type { Point } from '../tasks/cv/ops/point.ts';
+
+/** Width and height of the palm detector's input, in pixels. */
+export const PALM_INPUT_SIZE = 192;
+
+/** Width and height of the landmark model's input, in pixels. */
+export const HAND_INPUT_SIZE = 224;
+
+/** The palm detector's two output levels: the stride of each, in input
+ *  pixels, and how many anchors sit on each of its cells. */
+export const PALM_LEVELS = [
+  { stride: 8, anchorsPerCell: 2 },
+  { stride: 16, anchorsPerCell: 6 },
+] as const;
+
+/** Values per anchor: a box as centre x, centre y, width, height, then the
+ *  palm's 7 keypoints as x, y. */
+export const PALM_KEYPOINTS = 7;
+export const PALM_VALUES = 4 + 2 * PALM_KEYPOINTS;
+
+/** Raw scores are cut to this range before the sigmoid. */
+const SCORE_LIMIT = 100;
+
+/** Palms that overlap by more than this share, intersection over union,
+ *  are one palm. */
+const MERGE_OVERLAP = 0.3;
+
+/** The palm keypoints the hand's direction runs through: the wrist and the
+ *  base of the middle finger. */
+const WRIST = 0;
+const MIDDLE_FINGER_BASE = 2;
+
+/** From a palm to the square around the whole hand: the square is the
+ *  palm's longer side times this, moved this share of the palm's height
+ *  towards the fingers. */
+const PALM_REGION = { scale: 2.6, shift: -0.5 };
+
+/** The same from the landmarks of the frame before. */
+const TRACKED_REGION = { scale: 2, shift: -0.1 };
+
+/** The 21 hand landmarks, in the model's order. */
+export const HAND_LANDMARKS = [
+  'wrist',
+  'thumbCmc',
+  'thumbMcp',
+  'thumbIp',
+  'thumbTip',
+  'indexMcp',
+  'indexPip',
+  'indexDip',
+  'indexTip',
+  'middleMcp',
+  'middlePip',
+  'middleDip',
+  'middleTip',
+  'ringMcp',
+  'ringPip',
+  'ringDip',
+  'ringTip',
+  'pinkyMcp',
+  'pinkyPip',
+  'pinkyDip',
+  'pinkyTip',
+] as const;
+export type HandLandmark = (typeof HAND_LANDMARKS)[number];
+
+/** Pairs of landmark indices to draw as bones. */
+export const HAND_SKELETON: readonly (readonly [number, number])[] = [
+  [0, 1],
+  [1, 2],
+  [2, 3],
+  [3, 4],
+  [0, 5],
+  [5, 6],
+  [6, 7],
+  [7, 8],
+  [5, 9],
+  [9, 10],
+  [10, 11],
+  [11, 12],
+  [9, 13],
+  [13, 14],
+  [14, 15],
+  [15, 16],
+  [13, 17],
+  [0, 17],
+  [17, 18],
+  [18, 19],
+  [19, 20],
+];
+
+/** The landmarks that stay put when fingers bend: the wrist, the thumb's
+ *  base and the two lower joints of each finger. The tracked region is
+ *  fitted around them. */
+const STABLE_LANDMARKS = [0, 1, 2, 3, 5, 6, 9, 10, 13, 14, 17, 18] as const;
+const INDEX_BASE = 5;
+const MIDDLE_BASE = 9;
+const RING_BASE = 13;
+
+/** One palm, in pixels of the palm detector's input. */
+export interface Palm {
+  /** The score, 0 to 1. */
+  readonly score: number;
+  readonly xCenter: number;
+  readonly yCenter: number;
+  readonly width: number;
+  readonly height: number;
+  /** The 7 palm keypoints. */
+  readonly keypoints: readonly Point[];
+}
+
+/** A square of the image, turned: its centre and side in image pixels, and
+ *  its turn in radians, clockwise on screen, 0 for fingers pointing up. */
+export interface HandRegion {
+  readonly xCenter: number;
+  readonly yCenter: number;
+  readonly size: number;
+  readonly rotation: number;
+}
+
+/** The anchor centres, x then y per anchor, in pixels of the palm
+ *  detector's input, in the order the model writes its anchors: level by
+ *  level, row by row. Every anchor has the size of the whole input. */
+export function palmAnchors(): Float32Array {
+  const centers: number[] = [];
+  for (const { stride, anchorsPerCell } of PALM_LEVELS) {
+    const cells = PALM_INPUT_SIZE / stride;
+    for (let row = 0; row < cells; row++) {
+      for (let column = 0; column < cells; column++) {
+        for (let anchor = 0; anchor < anchorsPerCell; anchor++) {
+          centers.push((column + 0.5) * stride, (row + 0.5) * stride);
+        }
+      }
+    }
+  }
+  return new Float32Array(centers);
+}
+
+/** The palms scored `scoreThreshold` or more, best first, with overlapping
+ *  ones merged. `boxes` holds PALM_VALUES per anchor and `scores` one raw
+ *  score, both in `anchors` order. */
+export function decodePalms(
+  boxes: Float32Array,
+  scores: Float32Array,
+  anchors: Float32Array,
+  scoreThreshold: number,
+): Palm[] {
+  const found: Palm[] = [];
+  for (let anchor = 0; anchor < scores.length; anchor++) {
+    const raw = Math.min(Math.max(scores[anchor]!, -SCORE_LIMIT), SCORE_LIMIT);
+    const score = 1 / (1 + Math.exp(-raw));
+    if (score < scoreThreshold) continue;
+    const at = anchor * PALM_VALUES;
+    const x = anchors[anchor * 2]!;
+    const y = anchors[anchor * 2 + 1]!;
+    found.push({
+      score,
+      xCenter: boxes[at]! + x,
+      yCenter: boxes[at + 1]! + y,
+      width: boxes[at + 2]!,
+      height: boxes[at + 3]!,
+      keypoints: Array.from({ length: PALM_KEYPOINTS }, (_, keypoint) => ({
+        x: boxes[at + 4 + keypoint * 2]! + x,
+        y: boxes[at + 5 + keypoint * 2]! + y,
+      })),
+    });
+  }
+  return mergePalms(found);
+}
+
+/** Intersection over union of two palms' boxes. */
+function overlap(a: Palm, b: Palm): number {
+  const width =
+    Math.min(a.xCenter + a.width / 2, b.xCenter + b.width / 2) -
+    Math.max(a.xCenter - a.width / 2, b.xCenter - b.width / 2);
+  const height =
+    Math.min(a.yCenter + a.height / 2, b.yCenter + b.height / 2) -
+    Math.max(a.yCenter - a.height / 2, b.yCenter - b.height / 2);
+  if (width <= 0 || height <= 0) return 0;
+  const shared = width * height;
+  return shared / (a.width * a.height + b.width * b.height - shared);
+}
+
+/** Merges palms that overlap: each group becomes one palm with the best
+ *  score of the group, and the box and keypoints averaged by score. Best
+ *  first. */
+export function mergePalms(palms: readonly Palm[]): Palm[] {
+  let left = [...palms].sort((a, b) => b.score - a.score);
+  const merged: Palm[] = [];
+  while (left.length > 0) {
+    const best = left[0]!;
+    const group = left.filter((palm) => overlap(best, palm) > MERGE_OVERLAP);
+    left = left.filter((palm) => !group.includes(palm));
+    const total = group.reduce((sum, palm) => sum + palm.score, 0);
+    const average = (value: (palm: Palm) => number) =>
+      group.reduce((sum, palm) => sum + value(palm) * palm.score, 0) / total;
+    merged.push({
+      score: best.score,
+      xCenter: average((palm) => palm.xCenter),
+      yCenter: average((palm) => palm.yCenter),
+      width: average((palm) => palm.width),
+      height: average((palm) => palm.height),
+      keypoints: best.keypoints.map((_, keypoint) => ({
+        x: average((palm) => palm.keypoints[keypoint]!.x),
+        y: average((palm) => palm.keypoints[keypoint]!.y),
+      })),
+    });
+  }
+  return merged;
+}
+
+/** The turn that puts `to` straight above `from` on screen, in radians
+ *  between -π and π. */
+function rotationOf(from: Point, to: Point): number {
+  const rotation = Math.PI / 2 - Math.atan2(-(to.y - from.y), to.x - from.x);
+  return rotation - 2 * Math.PI * Math.floor((rotation + Math.PI) / (2 * Math.PI));
+}
+
+/** A box with a turn, grown into the square the landmark model reads. */
+function regionAround(
+  box: { xCenter: number; yCenter: number; width: number; height: number },
+  rotation: number,
+  { scale, shift }: { scale: number; shift: number },
+): HandRegion {
+  return {
+    xCenter: box.xCenter - box.height * shift * Math.sin(rotation),
+    yCenter: box.yCenter + box.height * shift * Math.cos(rotation),
+    size: Math.max(box.width, box.height) * scale,
+    rotation,
+  };
+}
+
+/** The square around the hand of `palm`, a palm in image pixels. */
+export function regionFromPalm(palm: Palm): HandRegion {
+  const rotation = rotationOf(palm.keypoints[WRIST]!, palm.keypoints[MIDDLE_FINGER_BASE]!);
+  return regionAround(palm, rotation, PALM_REGION);
+}
+
+/** The square to look for a hand in next, from its 21 `landmarks` in image
+ *  pixels. */
+export function regionFromLandmarks(landmarks: readonly Point[]): HandRegion {
+  const index = landmarks[INDEX_BASE]!;
+  const middle = landmarks[MIDDLE_BASE]!;
+  const ring = landmarks[RING_BASE]!;
+  const rotation = rotationOf(landmarks[0]!, {
+    x: ((index.x + ring.x) / 2 + middle.x) / 2,
+    y: ((index.y + ring.y) / 2 + middle.y) / 2,
+  });
+  const stable = STABLE_LANDMARKS.map((landmark) => landmarks[landmark]!);
+  const bounds = (value: (point: Point) => number) => {
+    const values = stable.map(value);
+    return { low: Math.min(...values), high: Math.max(...values) };
+  };
+  const x = bounds((point) => point.x);
+  const y = bounds((point) => point.y);
+  const middleX = (x.low + x.high) / 2;
+  const middleY = (y.low + y.high) / 2;
+  // The box around the landmarks with the hand turned upright
+  const cos = Math.cos(rotation);
+  const sin = Math.sin(rotation);
+  const across = bounds((point) => (point.x - middleX) * cos + (point.y - middleY) * sin);
+  const along = bounds((point) => -(point.x - middleX) * sin + (point.y - middleY) * cos);
+  const acrossMiddle = (across.low + across.high) / 2;
+  const alongMiddle = (along.low + along.high) / 2;
+  return regionAround(
+    {
+      xCenter: middleX + acrossMiddle * cos - alongMiddle * sin,
+      yCenter: middleY + acrossMiddle * sin + alongMiddle * cos,
+      width: across.high - across.low,
+      height: along.high - along.low,
+    },
+    rotation,
+    TRACKED_REGION,
+  );
+}
+
+/** A point of the crop of `region`, 0 to 1 across it, in image pixels. */
+export function regionToImage(region: HandRegion, x: number, y: number): Point {
+  const cos = Math.cos(region.rotation);
+  const sin = Math.sin(region.rotation);
+  const across = (x - 0.5) * region.size;
+  const along = (y - 0.5) * region.size;
+  return {
+    x: region.xCenter + across * cos - along * sin,
+    y: region.yCenter + across * sin + along * cos,
+  };
+}
