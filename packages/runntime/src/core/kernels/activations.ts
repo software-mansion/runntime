@@ -11,6 +11,7 @@ export const ACT_CODE = {
   relu: 4,
   geluTanh: 5,
   elu: 6,
+  relu6: 7,
 } as const;
 export type ActName = keyof typeof ACT_CODE;
 export type SlotAct = Exclude<ActName, 'none'>;
@@ -83,6 +84,17 @@ export const eluAct = ((x: d.v4f) => {
   return std.max(x, zero) + (std.exp(std.min(x, zero)) - 1);
 }) as Activation;
 
+/** The value relu6 caps at. */
+export const RELU6_MAX = 6;
+
+/** torch's ReLU6: min(max(x, 0), 6). */
+export const relu6Act = ((x: d.v4f) => {
+  'use gpu';
+  // A zero of x's own type, finite for an infinite x, as in reluAct.
+  const zero = std.sign(x) * 0;
+  return std.min(std.max(x, zero), zero + RELU6_MAX);
+}) as Activation;
+
 export const ACTIVATIONS: readonly Activation[] = [
   identityAct,
   tanhAct,
@@ -91,9 +103,10 @@ export const ACTIVATIONS: readonly Activation[] = [
   reluAct,
   geluTanhAct,
   eluAct,
+  relu6Act,
 ];
 
-const ACT_NAMES = ['none', 'tanh', 'gelu', 'silu', 'relu', 'geluTanh', 'elu'] as const;
+const ACT_NAMES = ['none', 'tanh', 'gelu', 'silu', 'relu', 'geluTanh', 'elu', 'relu6'] as const;
 for (const [i, name] of ACT_NAMES.entries()) {
   if (ACT_CODE[name] !== i || ACTIVATIONS[i] === undefined) {
     throw new Error(

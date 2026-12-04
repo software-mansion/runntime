@@ -39,6 +39,7 @@ import {
   createCopyChHwc4Pipeline,
   createMaxPool2dHwc4Pipeline,
   createPad2dHwc4Pipeline,
+  createPreluHwc4Pipeline,
   createResizeBilinearHwc4Pipeline,
   createToChwPipeline,
   createToHwc4Pipeline,
@@ -47,6 +48,7 @@ import {
   depthwiseCols,
   directCols,
   moveHwc4Handle,
+  preluHwc4Handle,
   resizeBilinearHwc4Handle,
   small1x1Lanes,
   toChwHandle,
@@ -521,6 +523,27 @@ export const channelAffineHwc4Spec = defineSpec({
           x: narrow(inputs[0]!, 'f16'),
           scale: narrow(inputs[1]!, 'f32'),
           shift: attrs.hasShift ? narrow(inputs[2]!, 'f32') : ctx.dummy('f32'),
+          out: narrow(out, 'f16'),
+        },
+      ),
+    ];
+  },
+});
+
+export const preluHwc4Spec = defineSpec({
+  attrs: () => undefined,
+  cfg: () => undefined,
+  pipeline: (root) => createPreluHwc4Pipeline(root),
+  encode: ({ node, pipeline, inputs, out, ctx }) => {
+    const [c, h, w] = node.pending!.inputs[0]!.shape.dims as [number, number, number];
+    return [
+      preluHwc4Handle(
+        ctx.root,
+        pipeline,
+        { c, h, w },
+        {
+          x: narrow(inputs[0]!, 'f16'),
+          slope: narrow(inputs[1]!, 'f32'),
           out: narrow(out, 'f16'),
         },
       ),
