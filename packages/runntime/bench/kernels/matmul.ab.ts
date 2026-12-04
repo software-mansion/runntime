@@ -1,7 +1,17 @@
 /** Every route gpu/dispatch/matmul.ts can pick, plus the epilogue variants,
- *  quantized weights, matmulGather and argmaxDot. Shapes come from the zoo. */
+ *  quantized weights, matmulGather, the MoE expert block and argmaxDot. Shapes
+ *  come from the zoo. */
+import type { Value } from '../../src/core/internal.ts';
 import { abSuite, type AbCase, type Version } from '../ab.ts';
-import { ids, mat, quantWeight, randMat } from './inputs.ts';
+import {
+  expertRoute,
+  expertWeight,
+  ids,
+  mat,
+  quantWeight,
+  randMat,
+  tiledExpertWeight,
+} from './inputs.ts';
 
 type Float = 'f32' | 'f16';
 type Act = 'gelu' | 'silu' | 'tanh' | 'relu';
@@ -91,6 +101,63 @@ function gather(name: string, t: number, e: number, k: number, n: number): AbCas
       const bias = randMat(version, e, n);
       const expertIdx = version.upload(ids(t, e), mat(t, 1));
       return () => version.lib.matmulGather(a, w, expertIdx, { bias });
+    },
+  };
+}
+
+/** The privacy filter's quantized expert block at its real size: 128
+ *  experts of [640, 2·640] and [640, 640], int8. Both versions get the same
+ *  ints, scales and biases, each in the layout its kernels read, so their
+ *  outputs agree to float rounding. */
+const MOE = { experts: 128, k: 640, n: 640, bits: 8, groupSize: 128 } as const;
+
+type Expert = { w: Value; scales: Value; bias: Value };
+/** moeUp and moeDown of a base from before the checkpoint layout: quantW
+ *  tiles, glu and lin as two weights, scales in groups of rows. */
+interface TiledLib {
+  moeUp(x: Value, route: Value, glu: Expert, lin: Expert, opts: object): Value;
+  moeDown(act: Value, route: Value, down: Expert, residual: Value, opts: object): Value;
+}
+/** That base takes 5 arguments in moeUp. */
+const readsTiles = (version: Version) => version.lib.moeUp.length === 5;
+const tiledOpts = { bits: MOE.bits, groupSize: MOE.k };
+
+function moeUp(name: string, tokens: number): AbCase {
+  return {
+    name,
+    build: (version) => {
+      const dims = [MOE.experts, MOE.k, 2 * MOE.n] as const;
+      const x = randMat(version, tokens, MOE.k);
+      const route = version.upload(expertRoute(tokens, MOE.experts), mat(tokens, 8));
+      const bias = version.rand(MOE.experts * 2 * MOE.n);
+      if (readsTiles(version)) {
+        const glu = tiledExpertWeight(version, dims, [0, MOE.n], MOE.bits, bias);
+        const lin = tiledExpertWeight(version, dims, [MOE.n, MOE.n], MOE.bits, bias);
+        const lib = version.lib as unknown as TiledLib;
+        return () => lib.moeUp(x, route, glu, lin, tiledOpts);
+      }
+      const gateUp = expertWeight(version, dims, MOE.bits, MOE.groupSize, bias);
+      return () => version.lib.moeUp(x, route, gateUp, MOE);
+    },
+  };
+}
+
+function moeDown(name: string, tokens: number): AbCase {
+  return {
+    name,
+    build: (version) => {
+      const dims = [MOE.experts, MOE.k, MOE.n] as const;
+      const act = randMat(version, tokens * 4, MOE.k);
+      const route = version.upload(expertRoute(tokens, MOE.experts), mat(tokens, 8));
+      const bias = version.rand(MOE.experts * MOE.n);
+      const residual = randMat(version, tokens, MOE.n);
+      if (readsTiles(version)) {
+        const down = tiledExpertWeight(version, dims, [0, MOE.n], MOE.bits, bias);
+        const lib = version.lib as unknown as TiledLib;
+        return () => lib.moeDown(act, route, down, residual, tiledOpts);
+      }
+      const down = expertWeight(version, dims, MOE.bits, MOE.groupSize, bias);
+      return () => version.lib.moeDown(act, route, down, residual, MOE);
     },
   };
 }
@@ -283,6 +350,10 @@ abSuite('matmul', [
 
   // matmulGather: one expert per row.
   gather('matmulGather f32, privacy-filter [64,640], 16 experts', 64, 16, 640, 640),
+
+  // moeUp and moeDown: quantized experts routed by topk, one route each.
+  moeUp('moeUp int8, privacy-filter 220 tokens [220,640]×128·[640,1280]', 220),
+  moeDown('moeDown int8, privacy-filter 220 tokens [880,640]×128·[640,640]', 220),
 
   // argmaxDot: greedy next token.
   argmaxDot('argmaxDot, Moonshine-tiny vocab [32768,288]', 32768, 288),

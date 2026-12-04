@@ -98,6 +98,6 @@ await runParity({
   measure,
   broken: {
     label: 'the label weights reversed',
-    weights: (modelPath) => reversedWeights(modelPath, 'unembedding.weight'),
+    weights: (modelPath) => reversedWeights(modelPath, 'score.weight'),
   },
 });

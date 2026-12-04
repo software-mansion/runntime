@@ -97,13 +97,7 @@ const TINY_HIGGS_ENCODER = {
 /** The Privacy Filter with one block and four experts, called with `length`
  *  tokens. The width stays 640, the network has it fixed. */
 function tinyPrivacyFilter(root: TgpuRoot) {
-  const model = new PrivacyFilterModel({
-    blocks: 1,
-    experts: 4,
-    vocab: 64,
-    logits: 33,
-    weightFormat: 'f32',
-  });
+  const model = new PrivacyFilterModel({ blocks: 1, experts: 4, vocab: 64, logits: 33 });
   loadRandomWeights(model, root);
   const runner = createLogitsRunner(model);
   return {

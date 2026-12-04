@@ -134,7 +134,7 @@ export function Redact() {
     <WeightsGate
       state={state}
       onStart={start}
-      note="privacy-filter, ⚠️ 1.55 GB of safetensors from the Hugging Face Hub, run in int8 on the GPU. Cached in OPFS after the first load."
+      note="privacy-filter, ⚠️ 1.56 GB of safetensors from the Hugging Face Hub, run in int8 on the GPU. Cached in OPFS after the first load."
     >
       {(filter) => <Scanner filter={filter} />}
     </WeightsGate>
