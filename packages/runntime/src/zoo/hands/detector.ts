@@ -15,7 +15,7 @@ import {
   type Value,
 } from '../../core/internal.ts';
 import type { ModelLoadOptions } from '../load.ts';
-import { HandLandmarksModel, PalmDetectorModel } from './model.ts';
+import { HandsModel } from './model.ts';
 import {
   decodePalms,
   HAND_INPUT_SIZE,
@@ -81,15 +81,16 @@ const PALM_SIZES = PALM_LEVELS.flatMap(({ stride, anchorsPerCell }) => {
 });
 const PALM_TOTAL = PALM_SIZES.reduce((sum, size) => sum + size, 0);
 
-/** Loads both networks from their checkpoints. Needs `shader-f16`. */
+/** Loads both networks from one checkpoint. Needs `shader-f16`. */
 export async function createHandModels(
-  weights: { palm: LazyStateDict; hand: LazyStateDict },
+  weights: LazyStateDict,
   opts: ModelLoadOptions & { maxHands: number },
 ): Promise<HandModels> {
   const root = defaultRoot();
   const { maxHands } = opts;
-  const palmModel = new PalmDetectorModel();
-  const handModel = new HandLandmarksModel();
+  const model = new HandsModel();
+  const palmModel = model.palm;
+  const handModel = model.landmarks;
   // One executor each: an executor records one forward pass.
   const palmExecutor = gpuExecutor(root);
   const handExecutor = gpuExecutor(root);
@@ -108,8 +109,7 @@ export async function createHandModels(
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
   });
   const dispose = () => {
-    palmModel.dispose();
-    handModel.dispose();
+    model.dispose();
     palmInput.destroy();
     handInput.destroy();
     palmCrop.dispose();
@@ -119,8 +119,7 @@ export async function createHandModels(
     handExecutor.dispose();
   };
   try {
-    await palmModel.loadStateDict(weights.palm, { onProgress: opts.onProgress });
-    await handModel.loadStateDict(weights.hand, { onProgress: opts.onProgress });
+    await model.loadStateDict(weights, { onProgress: opts.onProgress });
     const record = (executor: typeof palmExecutor, forward: () => Value[]) => () =>
       executor.captureFrame(() => {
         const targets = forward();

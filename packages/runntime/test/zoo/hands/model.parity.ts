@@ -5,7 +5,7 @@ import { uploadF32 } from '../../../src/core/gpu/buffers.ts';
 import { evalValues, gpuExecutor } from '../../../src/core/gpu/eval.ts';
 import { materialized, tensor3d, type Value } from '../../../src/core/graph/value.ts';
 import { fromSafetensors } from '../../../src/core/weights/safetensors.ts';
-import { HandLandmarksModel, PalmDetectorModel } from '../../../src/zoo/hands/model.ts';
+import { HandsModel } from '../../../src/zoo/hands/model.ts';
 import {
   HAND_INPUT_SIZE,
   PALM_INPUT_SIZE,
@@ -17,8 +17,10 @@ import { readTensors } from '../../parity/harness.ts';
 
 const { root } = await gpu();
 const reference = await readTensors('hands/reference.safetensors');
-const weights = (name: string) =>
-  fromSafetensors(`/@fs${inject('parityDir')}/hands/${name}.safetensors`);
+const model = new HandsModel({ root });
+await model.loadStateDict(
+  await fromSafetensors(`/@fs${inject('parityDir')}/hands/hands.f16.safetensors`),
+);
 
 /** The reference input, stored row by row with the channels last, as the
  *  `[3, size, size]` image the models read. */
@@ -51,9 +53,7 @@ function maxError(got: ArrayLike<number>, want: ArrayLike<number>): number {
 
 describe('MediaPipe Hands', () => {
   it('finds the palm scores and boxes LiteRT finds', async () => {
-    const model = new PalmDetectorModel({ root });
-    await model.loadStateDict(await weights('hand_detector'));
-    const levels = model.forward(image('hand_detector.input', PALM_INPUT_SIZE));
+    const levels = model.palm.forward(image('hand_detector.input', PALM_INPUT_SIZE));
     const wantBoxes = reference.get('hand_detector.Identity')!;
     const wantScores = reference.get('hand_detector.Identity_1')!;
     const maps = await read(levels.flatMap(({ score, box }) => [score, box]));
@@ -89,13 +89,10 @@ describe('MediaPipe Hands', () => {
     // that rounding gives here, 0.13 and 0.58
     expect(scoreError).toBeLessThan(0.25);
     expect(boxError).toBeLessThan(1);
-    model.dispose();
   });
 
   it('finds the landmarks LiteRT finds', async () => {
-    const model = new HandLandmarksModel({ root });
-    await model.loadStateDict(await weights('hand_landmarks'));
-    const out = model.forward(image('hand_landmarks_detector.input', HAND_INPUT_SIZE));
+    const out = model.landmarks.forward(image('hand_landmarks_detector.input', HAND_INPUT_SIZE));
     const [landmarks, presence, handedness, worldLandmarks] = await read([
       out.landmarks,
       out.presence,
@@ -117,6 +114,5 @@ describe('MediaPipe Hands', () => {
     expect(errors.presence).toBeLessThan(0.01);
     expect(errors.handedness).toBeLessThan(0.01);
     expect(errors.worldLandmarks).toBeLessThan(0.002);
-    model.dispose();
   });
 });

@@ -20,12 +20,9 @@ import type { Point } from './ops/point.ts';
 
 /** What to load. */
 export interface HandTrackerModel {
-  /** The palm detector's weights: a safetensors export of MediaPipe's hand
-   *  detector. */
-  readonly palmModelPath: ModelPath;
-  /** The landmark model's weights: a safetensors export of MediaPipe's
-   *  hand landmarks detector. */
-  readonly handModelPath: ModelPath;
+  /** The weights: a safetensors file with MediaPipe's hand detector under
+   *  `palm.` and its hand landmarks detector under `landmarks.`. */
+  readonly modelPath: ModelPath;
   /** Hands followed at once. Default 2. Each hand is one more run of the
    *  landmark model per frame. */
   readonly maxHands?: number;
@@ -112,7 +109,7 @@ function byName(
   };
 }
 
-/** Loads both checkpoints, warms the GPU path once, and returns the runner.
+/** Loads the checkpoint, warms the GPU path once, and returns the runner.
  *  Needs a device with `shader-f16`. */
 export async function createHandTracker(
   config: HandTrackerModel,
@@ -120,7 +117,7 @@ export async function createHandTracker(
 ): Promise<HandTracker> {
   const scope = createResourceScope();
   try {
-    const { palmModelPath, handModelPath, maxHands = DEFAULT_MAX_HANDS } = config;
+    const { modelPath, maxHands = DEFAULT_MAX_HANDS } = config;
     if (!Number.isInteger(maxHands) || maxHands < 1) {
       throw new RunntimeError(
         'INVALID_ARGUMENT',
@@ -128,18 +125,13 @@ export async function createHandTracker(
       );
     }
     // Cache keys. The whole path, so same-named files stay apart.
-    const open = (modelPath: ModelPath, model: string) => {
-      const path =
-        typeof modelPath === 'string' ? modelPath.replace(/^https?:\/\//, '') : undefined;
-      return openWeights(modelPath, {
-        ...opts,
-        cacheId: opts.cacheId ?? (path && `${model}-v1/${path}`),
-      });
-    };
-    const palm = await open(palmModelPath, 'hands-palm');
-    const hand = await open(handModelPath, 'hands-landmarks');
+    const path = typeof modelPath === 'string' ? modelPath.replace(/^https?:\/\//, '') : undefined;
+    const weights = await openWeights(modelPath, {
+      ...opts,
+      cacheId: opts.cacheId ?? (path && `hands-v1/${path}`),
+    });
     throwIfAborted(opts.signal);
-    const models = scope.track(await createHandModels({ palm, hand }, { ...opts, maxHands }));
+    const models = scope.track(await createHandModels(weights, { ...opts, maxHands }));
 
     let disposed = false;
     /** Where to read each followed hand in the next frame. */
