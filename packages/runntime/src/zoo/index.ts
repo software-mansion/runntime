@@ -114,6 +114,16 @@ export {
 export { COCO_LANDMARKS, type CocoLandmark } from './yolo26/pipeline.ts';
 
 export {
+  createHandTracker,
+  type Hand,
+  type HandPoint,
+  type HandTracker,
+  type HandTrackerModel,
+  type TrackHandsOptions,
+} from './tasks/cv/handTracking.ts';
+export { HAND_LANDMARKS, type HandLandmark } from './hands/pipeline.ts';
+
+export {
   createDepthEstimator,
   type DepthEstimator,
   type DepthEstimatorModel,
