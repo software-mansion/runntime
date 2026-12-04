@@ -1,9 +1,9 @@
-/** Whisper small against transformers on the same speech, one reference per
- *  weight file. Level A compares the encoder states and the logits of every
- *  decode step past the prompt, the decoder fed the reference's greedy
- *  tokens one at a time through the cached step the runner decodes with.
- *  Level B compares the token each step picks, through the call the runner
- *  picks with, and the text createSpeechToText gives. */
+/** Whisper tiny, base and small against transformers on the same speech,
+ *  one reference per weight file. Level A compares the encoder states and
+ *  the logits of every decode step past the prompt, the decoder fed the
+ *  reference's greedy tokens one at a time through the cached step the
+ *  runner decodes with. Level B compares the token each step picks, through
+ *  the call the runner picks with, and the text createSpeechToText gives. */
 import {
   defaultRoot,
   evalValues,
@@ -34,7 +34,14 @@ import { WhisperModel } from '../../../src/zoo/whisper/model.ts';
 import { gpu } from '../../gpu.ts';
 import { readJson, reversedWeights, runParity } from '../../parity/harness.ts';
 import { measureSpeech, readReference, type Forced } from '../moonshine/parity.ts';
-import { WHISPER_SMALL_INT8_PARITY, WHISPER_SMALL_PARITY } from './parity.manifest.ts';
+import {
+  WHISPER_BASE_INT8_PARITY,
+  WHISPER_BASE_PARITY,
+  WHISPER_SMALL_INT8_PARITY,
+  WHISPER_SMALL_PARITY,
+  WHISPER_TINY_INT8_PARITY,
+  WHISPER_TINY_PARITY,
+} from './parity.manifest.ts';
 
 await gpu();
 
@@ -239,17 +246,25 @@ const teacherForced =
     }
   };
 
-for (const manifest of [WHISPER_SMALL_PARITY, WHISPER_SMALL_INT8_PARITY]) {
+for (const manifest of [
+  WHISPER_TINY_PARITY,
+  WHISPER_TINY_INT8_PARITY,
+  WHISPER_BASE_PARITY,
+  WHISPER_BASE_INT8_PARITY,
+  WHISPER_SMALL_PARITY,
+  WHISPER_SMALL_INT8_PARITY,
+]) {
   const tokens = await readJson<ReferenceTokens>(`${manifest.family}/inputs.json`);
   checkTokens(manifest.family, tokens);
-  const measure = measureSpeech(
-    await readReference(manifest.family),
-    teacherForced(tokens.prompts),
-  );
   await runParity({
     manifest,
     load,
-    measure,
+    // The reference is read for each model and let go after it: the six
+    // together do not have to fit the page.
+    measure: async (loaded, margins) => {
+      const reference = await readReference(manifest.family);
+      return measureSpeech(reference, teacherForced(tokens.prompts))(loaded, margins);
+    },
     broken: {
       // The conv that reads the mel frames, a float tensor in either file:
       // everything after it, the text too, comes from its output.
