@@ -14,15 +14,7 @@
  *  This block folds the residual add in, which is why the composing block in
  *  model.ts adds nothing of its own. */
 
-import {
-  add,
-  nn,
-  scaleWeight,
-  sdpa,
-  slice,
-  type LazyStateDict,
-  type Value,
-} from '../../core/internal.ts';
+import { add, nn, sdpa, slice, type Value } from '../../core/internal.ts';
 import { applyRope } from './rope.ts';
 
 const HIDDEN = 640;
@@ -48,15 +40,6 @@ export class EagerAttnBlock extends nn.Module<[Value, Value, Value, Value], Valu
     undefined,
     true, // attention sinks are f32 in every kernel variant
   );
-
-  /** The checkpoint holds the sink logits in nats, as HF's
-   *  OpenAIPrivacyFilter adds them to the scores. sdpa reads sinks in bits,
-   *  so they load divided by ln 2. */
-  override transformStateDict(sd: LazyStateDict, prefix: string): void {
-    const name = prefix ? `${prefix}.sinks` : 'sinks';
-    const sinks = sd.tensors.get(name);
-    if (sinks) sd.tensors.set(name, scaleWeight(sinks, 1 / Math.LN2));
-  }
 
   override forward(x: Value, normed: Value, cos: Value, sin: Value): Value {
     const qkv = this.qkv.forward(normed); // [T,1152]

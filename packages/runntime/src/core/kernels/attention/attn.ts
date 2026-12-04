@@ -22,7 +22,6 @@ import { type Elem, F32_ELEM } from '../elem.ts';
  *  fewer keys than headDim and the same speed past that. The scale is a
  *  uniform, so a new value compiles nothing. */
 
-const LN2 = Math.LN2;
 const MAX_HEAD_DIM = 128;
 const NEG_SEED = -1e30;
 
@@ -87,7 +86,7 @@ const makeAttnLayout = (elem: Elem) =>
     q: { storage: d.arrayOf(elem.scalar), access: 'readonly' }, // [qLen, qHeads·headDim]
     k: { storage: d.arrayOf(elem.scalar), access: 'readonly' }, // [kvLen, kvHeads·headDim]
     v: { storage: d.arrayOf(elem.scalar), access: 'readonly' }, // [kvLen, kvHeads·headDim]
-    sinks: { storage: d.arrayOf(d.f32), access: 'readonly' }, // [qHeads], log2-space; dead when hasSinks=0
+    sinks: { storage: d.arrayOf(d.f32), access: 'readonly' }, // [qHeads], natural-log logits; dead when hasSinks=0
     segs: { storage: d.arrayOf(d.f32), access: 'readonly' }, // [qLen, 2] row's key range; dead when hasSegs=0
     out: { storage: d.arrayOf(elem.scalar), access: 'mutable' }, // [qLen, qHeads·headDim]
     dims: { uniform: Dims },
@@ -148,7 +147,7 @@ function makeAttnKernel(elem: Elem = F32_ELEM) {
     let m = d.f32(NEG_SEED);
     let l = d.f32(0);
     if (C.hasSinks > 0) {
-      m = A.$.sinks[h]! * LN2;
+      m = A.$.sinks[h]!;
       l = d.f32(1);
     }
 
@@ -379,7 +378,7 @@ function makeAttnRowsKernel(cfg: AttnGeoCfg, elem: Elem = F32_ELEM) {
     let m = d.f32(NEG_SEED);
     let l = d.f32(0);
     if (hasSinks > 0) {
-      m = L.$.sinks[h]! * LN2;
+      m = L.$.sinks[h]!;
       l = d.f32(1);
     }
 
@@ -475,7 +474,7 @@ function makeAttnRowsSplitKernel(cfg: AttnGeoCfg, elem: Elem = F32_ELEM) {
     let l = d.f32(0);
     if (hasSinks > 0) {
       if (gid.y === 0) {
-        m = S.$.sinks[h]! * LN2;
+        m = S.$.sinks[h]!;
         l = d.f32(1);
       }
     }
@@ -585,7 +584,7 @@ function makeAttnRowsSubgroupSplitKernel(cfg: AttnGeoCfg, elem: Elem = F32_ELEM)
     let l = d.f32(0);
     if (hasSinks > 0) {
       if (wid.y === 0) {
-        m = S.$.sinks[h]! * LN2;
+        m = S.$.sinks[h]!;
         l = d.f32(1);
       }
     }
