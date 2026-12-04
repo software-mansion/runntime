@@ -342,3 +342,15 @@ export class HandLandmarksModel extends Module<[Value], HandLandmarksOutput> {
     };
   }
 }
+
+/** Both networks as one checkpoint stores them: the palm detector under
+ *  `palm.`, the landmark network under `landmarks.`. */
+export class HandsModel extends Module<never[], never> {
+  readonly palm: PalmDetectorModel;
+  readonly landmarks: HandLandmarksModel;
+  constructor(opts: { root?: TgpuRoot } = {}) {
+    super();
+    this.palm = new PalmDetectorModel(opts);
+    this.landmarks = new HandLandmarksModel(opts);
+  }
+}
