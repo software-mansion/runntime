@@ -19,6 +19,7 @@ export {
   LayerNorm,
   Linear,
   MultiHeadAttention,
+  PReLU,
   RMSNorm,
   Snake,
   type MultiHeadAttentionOpts,

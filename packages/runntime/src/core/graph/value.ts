@@ -94,6 +94,7 @@ export type OpName =
   | 'pad2dHwc4'
   | 'resizeBilinearHwc4'
   | 'channelAffineHwc4'
+  | 'preluHwc4'
   | 'concatChannelsHwc4'
   | 'sliceChannelsHwc4'
   | 'toHwc4'

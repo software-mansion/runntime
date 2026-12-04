@@ -9,6 +9,7 @@ import {
   conv2d,
   maxPool2d,
   pad2d,
+  prelu,
   resizeBilinear2d,
   slice,
   softmax,
@@ -18,7 +19,7 @@ import {
   upsample2d,
 } from '../../../../src/core/graph/ops.ts';
 import { c4of, hwc4Meta, tensor3d, type Value } from '../../../../src/core/graph/value.ts';
-import { Conv2d } from '../../../../src/core/nn/layers.ts';
+import { Conv2d, PReLU } from '../../../../src/core/nn/layers.ts';
 import { memoryStateDict } from '../../../../src/core/weights/safetensors.ts';
 import {
   expectClose,
@@ -83,6 +84,9 @@ interface Conv {
   /** add(residual, conv), which the evaluator folds into the conv's epilogue. */
   residual?: boolean;
   winograd?: boolean;
+  /** Multiplies the input, 1 by default. The outputs stay near 1 without it,
+   *  inside relu6's [0, 6]. */
+  inputGain?: number;
 }
 
 const outSize = (c: Conv) => ({
@@ -159,15 +163,18 @@ async function makeConv2d(c: Conv, seed: number, dtype: Dtype = 'f16', device = 
 
 /** In f16 every route but depthwise sums in f16, which drifts with the square
  *  root of K. The Winograd transforms scale values by up to 100 before the f16
- *  planes. In f32 every sum is f32. */
+ *  planes. In f32 every sum is f32. The sums, and the rounding of each, scale
+ *  with the input gain. */
 function convTol(c: Conv, dtype: Dtype = 'f16') {
-  if (dtype === 'f32') return { atol: 1e-5, rtol: 1e-4 };
-  if (c.winograd) return { atol: 3e-2, rtol: 2e-2 };
-  return { atol: 2e-3 + 1e-3 * Math.sqrt((c.cIn / c.groups) * c.kH * c.kW), rtol: 1e-2 };
+  const gain = c.inputGain ?? 1;
+  if (dtype === 'f32') return { atol: 1e-5 * gain, rtol: 1e-4 };
+  if (c.winograd) return { atol: 3e-2 * gain, rtol: 2e-2 };
+  const taps = (c.cIn / c.groups) * c.kH * c.kW;
+  return { atol: (2e-3 + 1e-3 * Math.sqrt(taps)) * gain, rtol: 1e-2 };
 }
 
 async function checkConv2d(c: Conv, dtype: Dtype = 'f16', device = main): Promise<void> {
-  const x = image(c.cIn, c.h, c.w, 1, dtype);
+  const x = image(c.cIn, c.h, c.w, 1, dtype).map((v) => v * (c.inputGain ?? 1));
   const { conv, wt, bias } = await makeConv2d(c, 2, dtype, device);
   const { hOut, wOut } = outSize(c);
   const residual = c.residual ? image(c.cOut, hOut, wOut, 4, dtype) : undefined;
@@ -470,6 +477,12 @@ describe('hwc4 kernels', () => {
       { name: 'bias and silu', opts: { bias: true, activation: 'silu' } },
       { name: 'bias and gelu', opts: { bias: true, activation: 'gelu' } },
       { name: 'bias and relu', opts: { bias: true, activation: 'relu' } },
+      // Outputs near ±16, so both of relu6's bounds clip on every shape.
+      { name: 'bias and relu6', opts: { bias: true, activation: 'relu6', inputGain: 16 } },
+      {
+        name: 'bias, relu6 and a residual',
+        opts: { bias: true, activation: 'relu6', inputGain: 16, residual: true },
+      },
       { name: 'a residual', opts: { residual: true } },
       {
         name: 'bias, silu and a residual',
@@ -869,6 +882,10 @@ describe('hwc4 kernels', () => {
         op: (x: Value) =>
           channelAffine(x, upload(root, new Float32Array(8), { elems: 8, dtype: 'f32' })),
       },
+      {
+        name: 'prelu',
+        op: (x: Value) => prelu(x, upload(root, new Float32Array(8), { elems: 8, dtype: 'f32' })),
+      },
     ])('$name refuses an f32 image', ({ op }) => {
       const x = upload(root, new Float32Array(16 * 8), hwc4Meta(8, 4, 4, 'f32'));
       expect(() => op(x)).toThrow(
@@ -954,6 +971,87 @@ describe('hwc4 kernels', () => {
         return v * scale[ch]! + (withShift ? shift[ch]! : 0);
       });
       expectClose(await read(y), want, { atol: 1e-3, rtol: 1e-3 });
+    });
+
+    /** torch's PReLU over x [C, H, W]: max(x, 0) + slope[c]·min(x, 0). */
+    const preluRef = (x: ArrayLike<number>, slope: Float32Array, pixels: number) =>
+      Float64Array.from(x, (v, i) => {
+        const ch = Math.floor(i / pixels);
+        return Math.max(v, 0) + slope[ch]! * Math.min(v, 0);
+      });
+
+    /** A half()-ed nn.PReLU holding `slope`, loaded from torch's `weight`. */
+    const makePrelu = async (slope: Float32Array) => {
+      const layer = new PReLU(slope.length).half();
+      await layer.loadStateDict(memoryStateDict({ weight: slope }), { root });
+      onTestFinished(() => layer.dispose());
+      return layer;
+    };
+
+    it.for([
+      { name: 'one channel, one pixel', c: 1, h: 1, w: 1 },
+      { name: 'a partial block, one pixel', c: 3, h: 1, w: 1 },
+      // c4 = 3: a block count that f32 division can split wrong, and a partial
+      // last block.
+      { name: 'three blocks, the last partial', c: 10, h: 3, w: 5 },
+      { name: 'whole blocks', c: 8, h: 4, w: 4 },
+      { name: "the palm detector's first map", c: 32, h: 96, w: 96 },
+      { name: "the palm detector's last map", c: 256, h: 6, w: 6 },
+    ])('prelu, $name [$c, $h, $w]', async ({ c, h, w }, ctx) => {
+      needF16(ctx);
+      const x = image(c, h, w, 1);
+      const slope = randomF32(c, 2);
+      const layer = await makePrelu(slope);
+      const y = layer.forward(hwc4(x, c, h, w));
+      expect(y.shape).toEqual(hwc4Meta(c, h, w));
+      expectClose(await read(y), preluRef(x, slope, h * w), { atol: 1e-3, rtol: 1e-3 });
+    });
+
+    it.for([
+      { name: 'zero', slope: 0, want: [-0, 0, 0, 2, 65504, 0] },
+      { name: 'one', slope: 1, want: [-2, -0.5, 0, 2, 65504, -65504] },
+      { name: 'a quarter', slope: 0.25, want: [-0.5, -0.125, 0, 2, 65504, -16376] },
+      { name: 'minus one', slope: -1, want: [2, 0.5, 0, 2, 65504, 65504] },
+    ])('prelu with a slope of $name, to the bit', async ({ slope, want }, ctx) => {
+      needF16(ctx);
+      // One channel over 6 pixels: both signs, zero, and the f16 extremes.
+      const x = new Float32Array([-2, -0.5, 0, 2, 65504, -65504]);
+      const layer = await makePrelu(new Float32Array([slope]));
+      expectClose(await read(layer.forward(hwc4(x, 1, 2, 3))), want, EXACT);
+    });
+
+    // The palm detector's block: the evaluator folds the residual add into the
+    // conv, and prelu reads the sum.
+    it('prelu after a conv and its residual', async (ctx) => {
+      needF16(ctx);
+      const c: Conv = {
+        cIn: 6,
+        cOut: 10,
+        h: 5,
+        w: 7,
+        kH: 1,
+        kW: 1,
+        stride: 1,
+        padding: 0,
+        groups: 1,
+        bias: true,
+        residual: true,
+      };
+      const x = image(c.cIn, c.h, c.w, 1);
+      const residual = image(c.cOut, c.h, c.w, 4);
+      const slope = randomF32(c.cOut, 5);
+      const { conv, wt, bias } = await makeConv2d(c, 2);
+      const layer = await makePrelu(slope);
+      const sum = add(hwc4(residual, c.cOut, c.h, c.w), conv.forward(hwc4(x, c.cIn, c.h, c.w)));
+      const want = preluRef(conv2dRef(x, wt, c, bias, residual), slope, c.h * c.w);
+      expectClose(await read(layer.forward(sum)), want, convTol(c));
+    });
+
+    it('refuses prelu slopes of the wrong length', (ctx) => {
+      needF16(ctx);
+      const x = upload(root, new Float32Array(16), hwc4Meta(4, 2, 2));
+      const slope = upload(root, new Float32Array(1), { elems: 1, dtype: 'f32' });
+      expect(() => prelu(x, slope)).toThrow(/slope must be f32 with 4 elems, got 1 f32/);
     });
 
     it('slice keeps channel blocks [4, 12) of 14', async (ctx) => {

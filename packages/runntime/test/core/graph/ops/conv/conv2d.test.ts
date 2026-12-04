@@ -99,6 +99,15 @@ describe('conv2d', () => {
     expect(c.pending?.attrs?.[7]).toBe(0);
   });
 
+  it.each(['silu', 'gelu', 'relu', 'relu6'] as const)('fuses %s', (activation) => {
+    const c = conv2d(hwc4Input(8, 6, 6), packedWeight(16, 8), undefined, {
+      ...plain,
+      kernelSize: 1,
+      activation,
+    });
+    expect(c.pending?.attrs?.[6]).toBe(ACT_CODE[activation]);
+  });
+
   it('marks a winograd conv', () => {
     const c = conv2d(hwc4Input(8, 6, 6), packedWeight(16, 72), undefined, {
       ...plain,

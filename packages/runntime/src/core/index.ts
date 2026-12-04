@@ -46,6 +46,7 @@ export {
   mean,
   mul,
   pad2d,
+  prelu,
   reshape,
   resizeBilinear2d,
   rmsNorm,
