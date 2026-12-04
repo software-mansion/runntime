@@ -85,9 +85,9 @@ const makeRegionToChwKernel = (source: typeof textureSource) =>
       ioLayout.$.size[1] = srcSize.y;
     }
     const img = d.vec2f(srcSize);
-    let center = P.center;
-    let across = P.across;
-    let down = P.down;
+    let center = d.vec2f(P.center);
+    let across = d.vec2f(P.across);
+    let down = d.vec2f(P.down);
     if (P.wholeImage === 1) {
       const step = std.max(img.x, img.y) / d.f32(P.outSize);
       center = img / 2;
