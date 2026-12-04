@@ -129,8 +129,15 @@ export async function decodeSteps(
   return { states, logits, picked };
 }
 
-/** The saved reference of `family`: per clip its samples, the greedy tokens,
- *  the encoder states and the logits of every step, then the texts and the
+/** A clip of a saved reference: its samples and, unless the reference gives
+ *  only its text, the greedy tokens, the encoder states and the logits of
+ *  every step. */
+interface Clip {
+  samples: Float32Array;
+  forced?: { tokens: Int32Array; states: Float32Array | Int32Array; logits: Float32Array[] };
+}
+
+/** The saved reference of `family`: its clips, then the texts and the
  *  transcripts. */
 export async function readReference(family: string) {
   const inputs = await readJson<{ clips: string[]; transcripts: string[] }>(
@@ -138,20 +145,21 @@ export async function readReference(family: string) {
   );
   const { texts } = await readJson<{ texts: string[] }>(`${family}/outputs.json`);
   const reference = await readTensors(`${family}/reference.safetensors`);
-  const clips = inputs.clips.map((_, i) => {
-    const tokens = Int32Array.from(reference.get(`tokens.${i}`)!);
-    return {
-      samples: Float32Array.from(reference.get(`samples.${i}`)!),
-      tokens,
-      states: reference.get(`encoder.${i}`)!,
-      logits: rows(reference.get(`logits.${i}`)!, tokens.length - 1),
-    };
+  const clips = inputs.clips.map((_, i): Clip => {
+    const samples = Float32Array.from(reference.get(`samples.${i}`)!);
+    const saved = reference.get(`tokens.${i}`);
+    if (saved === undefined) return { samples };
+    const tokens = Int32Array.from(saved);
+    const states = reference.get(`encoder.${i}`)!;
+    const logits = rows(reference.get(`logits.${i}`)!, tokens.length - 1);
+    return { samples, forced: { tokens, states, logits } };
   });
   return { clips, texts, transcripts: inputs.transcripts };
 }
 
 /** Measures a loaded variant against `reference`: `teacherForced` gives
- *  level A and the tokens of a clip, the public runner its text. */
+ *  level A and the tokens of a clip that has them, the public runner the
+ *  text of every clip. */
 export function measureSpeech<L extends { runner: SpeechToText }>(
   { clips, texts, transcripts }: Awaited<ReturnType<typeof readReference>>,
   teacherForced: (loaded: L, samples: Float32Array, tokens: Int32Array) => Promise<Forced>,
@@ -167,26 +175,28 @@ export function measureSpeech<L extends { runner: SpeechToText }>(
     let mismatches = 0;
     let nearTies = 0;
     const margin = margins.logitGap;
-    for (const clip of clips) {
-      const { states, logits, picked } = await teacherForced(loaded, clip.samples, clip.tokens);
-      encoderCosine.push(1 - cosine(states, clip.states));
-      encoderError.push(maxAbsError(states, clip.states));
-      logits.forEach((step, t) => {
-        const want = clip.logits[t]!;
-        logitsCosine.push(1 - cosine(step, want));
-        logitsError.push(maxAbsError(step, want));
-        const token = clip.tokens[t + 1]!;
-        // Without a margin any differing token is a mismatch.
-        const { count, nearTies: near } =
-          margin === undefined
-            ? { count: Number(picked[t] !== token), nearTies: 0 }
-            : rankMismatches([picked[t]!], [token], want, margin);
-        mismatches += count;
-        nearTies += near;
-      });
-      steps += logits.length;
+    for (const { samples, forced } of clips) {
+      if (forced !== undefined) {
+        const { states, logits, picked } = await teacherForced(loaded, samples, forced.tokens);
+        encoderCosine.push(1 - cosine(states, forced.states));
+        encoderError.push(maxAbsError(states, forced.states));
+        logits.forEach((step, t) => {
+          const want = forced.logits[t]!;
+          logitsCosine.push(1 - cosine(step, want));
+          logitsError.push(maxAbsError(step, want));
+          const token = forced.tokens[t + 1]!;
+          // Without a margin any differing token is a mismatch.
+          const { count, nearTies: near } =
+            margin === undefined
+              ? { count: Number(picked[t] !== token), nearTies: 0 }
+              : rankMismatches([picked[t]!], [token], want, margin);
+          mismatches += count;
+          nearTies += near;
+        });
+        steps += logits.length;
+      }
       // Level B: the text of the public runner, decoding on its own.
-      got.push(await loaded.runner.transcribe(clip.samples));
+      got.push(await loaded.runner.transcribe(samples));
     }
     const encoderCosineDistance = summarize(encoderCosine);
     const encoderErrors = summarize(encoderError);

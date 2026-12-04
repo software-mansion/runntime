@@ -1,8 +1,10 @@
 /** Parity manifests of Whisper small, one per weight file: transformers in
- *  f32 as the reference, English speech from LibriSpeech as inputs. The f16
- *  file is held to the released weights. The int8 file is held to
- *  transformers on its own weights for level A and the tokens, and to the
- *  released model's text for the word error rate. */
+ *  f32 as the reference, English speech from LibriSpeech and a silent clip
+ *  as inputs. The two clips longer than 30 s are held to the text of the
+ *  reference's long-form generation only. The f16 file is held to the
+ *  released weights. The int8 file is held to transformers on its own
+ *  weights for level A and the tokens, and to the released model's text for
+ *  the word error rate. */
 import { models } from '../../../src/zoo/models.ts';
 import type { SpeechToTextModel } from '../../../src/zoo/tasks/audio/speechToText.ts';
 import {
@@ -56,9 +58,9 @@ const manifest = <F extends string, S extends Readonly<Record<string, string | n
     },
     inputs: {
       source:
-        'LibriSpeech test-clean (Panayotov et al., 2015), openslr/librispeech_asr at 71cacbfb7e2354c4226d01e70d77d5fca3d04ba1: for each of the first 12 speakers, the first clip of at most 30 s',
+        'LibriSpeech test-clean (Panayotov et al., 2015), openslr/librispeech_asr at 71cacbfb7e2354c4226d01e70d77d5fca3d04ba1: for each of the first 12 speakers, the first clip of at most 30 s; the longest clip of at most 30 s; the longest clip; the first clips of the first chapter joined until they are 60 s long. And 1 s of silence',
       license: 'CC BY 4.0',
-      count: 12,
+      count: 16,
     },
     // The longest clip runntime transcribes in one piece, and the language
     // of the decoder prompt.

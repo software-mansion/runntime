@@ -1,7 +1,8 @@
 """Whisper reference: the encoder states, the greedy tokens, the logits of
 every teacher-forced step from the last prompt token on and the text from
 transformers, in f32. With `int8`, on the weights of the int8 file runntime
-hosts, its text still the released model's.
+hosts, its text still the released model's. A clip longer than the model's
+window has its text only, from the released model's long-form generation.
 
     uv run python -m runntime_parity.whisper
     uv run python -m runntime_parity.whisper int8
@@ -40,6 +41,10 @@ HOSTED_SHA256 = "a21c2f2358ff1ab83ac0087dfac515f92317d8a881ccdcd1781ecae221cb773
 
 # One clip of each of the first CLIPS speakers.
 CLIPS = 12
+# Samples of the silent clip.
+SILENCE = librispeech.SAMPLE_RATE
+# The joined clip is at least this long.
+JOINED_SECONDS = 60
 LANGUAGE = "en"
 # The decoder prompt: start of transcript, language, task, no timestamps.
 PROMPT = ["<|startoftranscript|>", f"<|{LANGUAGE}|>", "<|transcribe|>", "<|notimestamps|>"]
@@ -129,6 +134,23 @@ def teacher_forced(
     return outputs
 
 
+def long_text(model: WhisperForConditionalGeneration, processor: WhisperProcessor, clip: NDArray[np.float32]) -> str:
+    """The text of a clip longer than the model's window, from long-form
+    generation: window after window, each starting at the last timestamp of
+    the one before."""
+    inputs = processor(
+        clip,
+        sampling_rate=librispeech.SAMPLE_RATE,
+        return_tensors="pt",
+        truncation=False,
+        padding="longest",
+        return_attention_mask=True,
+    )
+    with torch.inference_mode():
+        generated = model.generate(**inputs, language=LANGUAGE, task="transcribe", return_timestamps=True)[0]
+    return processor.decode(generated, skip_special_tokens=True)
+
+
 def allowed(model: WhisperForConditionalGeneration, outputs: Outputs) -> Outputs:
     """`outputs` with the logits of the tokens generation never picks at
     -inf: `suppress_tokens` at every step, `begin_suppress_tokens` at the
@@ -148,6 +170,14 @@ def main() -> None:
     if sys.argv[1:] and not hosted:
         raise SystemExit("usage: python -m runntime_parity.whisper [int8]")
     clip_ids, clips, transcripts = librispeech.librispeech_clips(CLIPS, MAX_SECONDS)
+    # The edges of one window: silence, and the longest clip that fits it.
+    edges = [("silence", np.zeros(SILENCE, np.float32), ""), librispeech.longest_clip(MAX_SECONDS)]
+    # Past the window: the longest clip, and clips joined into a longer one.
+    long = [librispeech.longest_clip(), librispeech.joined_clip(JOINED_SECONDS)]
+    for clip_id, clip, transcript in edges:
+        clip_ids.append(clip_id)
+        clips.append(clip)
+        transcripts.append(transcript)
     processor = WhisperProcessor.from_pretrained(REFERENCE.repo, revision=REFERENCE.revision)
     rate = librispeech.SAMPLE_RATE
     features = [processor(clip, sampling_rate=rate, return_tensors="pt").input_features for clip in clips]
@@ -158,9 +188,13 @@ def main() -> None:
 
     # The text is the released model's for either file: the word error rate
     # of the int8 file is held to it.
-    released = texts(greedy(model_of(hosted=False), clip_ids, features, prompt)) if hosted else None
-    gc.collect()
-    model = model_of(hosted)
+    model = model_of(hosted=False)
+    long_texts = [long_text(model, processor, clip) for _, clip, _ in long]
+    released = texts(greedy(model, clip_ids, features, prompt)) if hosted else None
+    if hosted:
+        del model
+        gc.collect()
+        model = model_of(hosted)
     generation = model.generation_config
     tokens = greedy(model, clip_ids, features, prompt)
     outputs = teacher_forced(model, features, tokens)
@@ -186,12 +220,15 @@ def main() -> None:
         tensors[f"tokens.{i}"] = ids[len(prompt) - 1 :].numpy().astype(np.int32)
         tensors[f"encoder.{i}"] = states
         tensors[f"logits.{i}"] = logits
+    # A clip past the window has its samples only.
+    for i, (_, clip, _) in enumerate(long, len(clips)):
+        tensors[f"samples.{i}"] = clip
     settings: dict[str, str | int] = {"maxSeconds": MAX_SECONDS, "language": LANGUAGE}
     save(
         f"{REFERENCE.family}-int8" if hosted else REFERENCE.family,
         {
-            "clips": clip_ids,
-            "transcripts": transcripts,
+            "clips": clip_ids + [clip_id for clip_id, _, _ in long],
+            "transcripts": transcripts + [transcript for _, _, transcript in long],
             "prompt": prompt,
             # What runntime holds as constants: the ids of the tokenizer and
             # the tokens generation never picks.
@@ -205,14 +242,14 @@ def main() -> None:
             "repo": REFERENCE.repo,
             "revision": REFERENCE.revision,
             "dtype": "f32",
-            "inputs": librispeech.ATTRIBUTION | {"count": len(clips)},
+            "inputs": librispeech.ATTRIBUTION | {"count": len(clips) + len(long)},
             "settings": settings | ({"hosted": HOSTED_REVISION} if hosted else {}),
             # The logit gap is between the two tokens generation may pick.
             "noise": noises(outputs, double, picks),
             "noiseF16": noises(half, double, picks),
         },
         ["torch", "transformers"],
-        outputs={"texts": released or texts(tokens)},
+        outputs={"texts": (released or texts(tokens)) + long_texts},
     )
 
 
