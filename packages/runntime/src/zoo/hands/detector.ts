@@ -90,7 +90,9 @@ export async function createHandModels(
   const { maxHands } = opts;
   const palmModel = new PalmDetectorModel();
   const handModel = new HandLandmarksModel();
-  const ex = gpuExecutor(root);
+  // One executor each: an executor records one forward pass.
+  const palmExecutor = gpuExecutor(root);
+  const handExecutor = gpuExecutor(root);
   const palmInput = uploadF32(root, new Float32Array(3 * PALM_INPUT_SIZE * PALM_INPUT_SIZE));
   const handInput = uploadF32(root, new Float32Array(3 * HAND_INPUT_SIZE * HAND_INPUT_SIZE));
   const palmCrop = createRegionToChw(root, PALM_INPUT_SIZE);
@@ -113,23 +115,24 @@ export async function createHandModels(
     palmCrop.dispose();
     for (const crop of handCrops) crop.dispose();
     staging.destroy();
-    ex.dispose();
+    palmExecutor.dispose();
+    handExecutor.dispose();
   };
   try {
     await palmModel.loadStateDict(weights.palm, { onProgress: opts.onProgress });
     await handModel.loadStateDict(weights.hand, { onProgress: opts.onProgress });
-    const record = (forward: () => Value[]) => () =>
-      ex.captureFrame(() => {
+    const record = (executor: typeof palmExecutor, forward: () => Value[]) => () =>
+      executor.captureFrame(() => {
         const targets = forward();
-        evalValues(targets, ex);
+        evalValues(targets, executor);
         return targets;
       });
-    const recordPalm = record(() =>
+    const recordPalm = record(palmExecutor, () =>
       palmModel
         .forward(materialized(tensor3d(3, PALM_INPUT_SIZE, PALM_INPUT_SIZE), palmInput))
         .flatMap(({ score, box }) => [score, box]),
     );
-    const recordHand = record(() => {
+    const recordHand = record(handExecutor, () => {
       const out = handModel.forward(
         materialized(tensor3d(3, HAND_INPUT_SIZE, HAND_INPUT_SIZE), handInput),
       );
