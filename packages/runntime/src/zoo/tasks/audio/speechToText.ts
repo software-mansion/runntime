@@ -1,5 +1,5 @@
 /** Speech to text task: 16 kHz mono audio in, as a clip or live from the
- *  microphone, text out. Runs Moonshine (English) or Whisper (7 languages)
+ *  microphone, text out. Runs Moonshine (English) or Whisper (99 languages)
  *  on the initRunntime() device. */
 
 import {
@@ -36,7 +36,7 @@ const MAX_SEGMENT_SECONDS = 15;
  *  often ends mid-word, so the default cuts good text before its EOS. */
 const PREVIEW_TOKENS_PER_SECOND = 10;
 
-/** The languages each model family transcribes, as ISO 639-1 codes. */
+/** The languages each model family transcribes, as Whisper's codes. */
 export interface SpeechLanguagesByArch {
   moonshine: 'en';
   'moonshine-streaming': 'en';
