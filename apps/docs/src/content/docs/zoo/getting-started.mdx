@@ -99,7 +99,7 @@ detection, instance segmentation, pose, depth estimation and image
 classification - runs in half precision and needs `shader-f16`. Without it
 the `create` call throws `UNSUPPORTED_DEVICE`, see
 [Error handling](/zoo/error-handling/). Embedding, speech to
-text, text to speech and the privacy filter run in f32 on such devices. If your
+text, text to speech, the privacy filter and translation run in f32 on such devices. If your
 app already uses TypeGPU, pass the root you have.
 
 ## Pick a model
@@ -113,6 +113,8 @@ free it:
 - [Speech to text](/zoo/speech-to-text/) - recorded speech to text.
 - [Text to speech](/zoo/text-to-speech/) - text to spoken audio.
 - [Privacy filter](/zoo/privacy-filter/) - finds personal data in text.
+- [Translation](/zoo/translation/) - text from one of 10 European
+  languages into another.
 - [Object detection](/zoo/object-detection/) - finds objects in an image.
 - [Instance segmentation](/zoo/instance-segmentation/) - finds objects in
   an image, each with a pixel mask.
