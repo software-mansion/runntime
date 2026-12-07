@@ -1,9 +1,12 @@
 /** Parity manifest of versorMT-EU10: the reference repository's PyTorch
- *  model in f32, 30 sentences written for the test as inputs. The model is not in `models` yet, so the variants load the files
- *  its tools/parity script writes into the references folder. */
+ *  model in f32, 30 sentences written for the test as inputs. F32 and F16
+ *  load the hosted file of `models`; INT8 loads the file its tools/parity
+ *  script writes into the references folder, as no int8 file is hosted. */
+import { models } from '../../../src/zoo/models.ts';
 import { COSINE_WITHIN_NOISE, WITHIN_NOISE, type ParityManifest } from '../../parity/manifest.ts';
 
 const DEFAULTS = 'methodology default';
+const { F16, F32 } = models.translation.VERSORMT.EU10;
 /** The files under the references folder. */
 const WEIGHTS = 'versormt-eu10/weights';
 
@@ -45,7 +48,7 @@ export const VERSORMT_PARITY = {
   variants: [
     {
       name: 'F32',
-      config: { modelPath: `${WEIGHTS}/model.safetensors`, dtype: 'f32' },
+      config: F32,
       thresholds: {
         // Level A: within three times the reference noise in error.
         encoderCosineDistance: COSINE_WITHIN_NOISE,
@@ -69,7 +72,7 @@ export const VERSORMT_PARITY = {
     },
     {
       name: 'F16',
-      config: { modelPath: `${WEIGHTS}/model.safetensors`, dtype: 'f16' },
+      config: F16,
       thresholds: HALF_THRESHOLDS,
     },
     {
