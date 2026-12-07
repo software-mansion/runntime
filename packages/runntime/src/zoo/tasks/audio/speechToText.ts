@@ -1,5 +1,6 @@
 /** Speech to text task: 16 kHz mono audio in, as a clip or live from the
- *  microphone, text out. Runs Moonshine on the initRunntime() device. */
+ *  microphone, text out. Runs Moonshine (English) or Whisper (7 languages)
+ *  on the initRunntime() device. */
 
 import {
   createResourceScope,
@@ -7,6 +8,7 @@ import {
   RunntimeError,
   supportsF16,
   warmUp,
+  type LazyStateDict,
 } from '../../../core/internal.ts';
 import {
   fetchJson,
@@ -21,18 +23,39 @@ import { analyzeSegment } from '../../moonshine/segmenter.ts';
 import { createMoonshineTokenizer } from '../../moonshine/tokenizer.ts';
 import { createTranscriber } from '../../moonshine/transcriber.ts';
 import { createTranscriber as createStreamingTranscriber } from '../../moonshine-streaming/transcriber.ts';
+import { END_OF_TEXT, LANGUAGE_TOKENS, type WhisperLanguage } from '../../whisper/config.ts';
+import { createWhisperTokenizer } from '../../whisper/tokenizer.ts';
+import { createWhisperTranscriber } from '../../whisper/transcriber.ts';
 import { SPEECH_SAMPLE_RATE } from './audioInput.ts';
 
 /** New audio between two transcriptions of the sentence being spoken. */
 const TICK_SAMPLES = SPEECH_SAMPLE_RATE / 2;
 /** Speech this long commits even without a pause. */
 const MAX_SEGMENT_SECONDS = 15;
-/** Decode budget of a preview, 1.5x the transcriber's default. A preview
+/** Decode budget of a preview, 1.5x Moonshine's default. A preview
  *  often ends mid-word, so the default cuts good text before its EOS. */
 const PREVIEW_TOKENS_PER_SECOND = 10;
 
-/** The two Moonshine families. Each has its own weights and decoder. */
-export type SpeechToTextArch = 'moonshine' | 'moonshine-streaming';
+/** The languages each model family transcribes, as ISO 639-1 codes. */
+export interface SpeechLanguagesByArch {
+  moonshine: 'en';
+  'moonshine-streaming': 'en';
+  whisper: WhisperLanguage;
+}
+
+/** The model families. Each has its own weights and decoder. */
+export type SpeechToTextArch = keyof SpeechLanguagesByArch;
+
+/** A language the family `A` transcribes, of any family when `A` is not
+ *  given. */
+export type SpeechLanguage<A extends SpeechToTextArch = SpeechToTextArch> =
+  SpeechLanguagesByArch[A];
+
+/** Options of one transcription or stream on a model of the family `A`. */
+export interface SpeechOptions<A extends SpeechToTextArch = SpeechToTextArch> {
+  /** The language spoken. Default `en`. */
+  readonly language?: SpeechLanguage<A>;
+}
 
 /** What to load. Every field is optional; a missing one comes from the
  *  family's default entry in models.speechToText. */
@@ -58,14 +81,18 @@ export interface SpeechStreamUpdate {
   readonly nonCommitted: string;
 }
 
-export interface SpeechToText {
+/** The runner of a model of the family `A`, which sets the languages its
+ *  calls take. */
+export interface SpeechToText<A extends SpeechToTextArch = SpeechToTextArch> {
   /** Mono samples at 16 kHz in, the spoken text out. Long clips are split
-   *  on quiet moments. Clips shorter than one model frame give ''. */
-  transcribe(audio: Float32Array): Promise<string>;
+   *  on quiet moments. On Moonshine, a clip shorter than one model frame
+   *  gives ''. Throws INVALID_ARGUMENT for a language the model does not
+   *  speak. */
+  transcribe(audio: Float32Array, options?: SpeechOptions<A>): Promise<string>;
   /** Starts live transcription: feed samples with streamInsert, read the
    *  updates here. An update comes when the text changes; the iterator
    *  ends after streamStop or dispose. One stream at a time. */
-  stream(): AsyncIterable<SpeechStreamUpdate>;
+  stream(options?: SpeechOptions<A>): AsyncIterable<SpeechStreamUpdate>;
   /** Adds microphone samples, mono at 16 kHz, to the open stream. */
   streamInsert(samples: Float32Array): void;
   /** Commits what is left in the open stream and ends its iterator. */
@@ -76,6 +103,7 @@ export interface SpeechToText {
 
 /** The audio of one live stream. */
 interface Session {
+  language: SpeechLanguage;
   /** The sentence being spoken, as inserted chunks. */
   chunks: Float32Array[];
   /** Samples in chunks. */
@@ -87,21 +115,66 @@ interface Session {
   wake: () => void;
 }
 
+/** One loaded model behind the runner: audio and a language in, the ids
+ *  and text out. */
+interface Transcriber {
+  readonly minSamples: number;
+  readonly eosId: number;
+  transcribe(
+    audio: Float32Array,
+    language: SpeechLanguage,
+    tokensPerSecond?: number,
+  ): Promise<{ ids: number[]; text: string }>;
+  dispose(): void;
+}
+
+/** Loads the weights and the tokenizer of `arch`. */
+async function loadTranscriber(
+  arch: SpeechToTextArch,
+  sd: LazyStateDict,
+  tokenizerJson: unknown,
+  opts: { weightDtype: 'f32' | 'f16'; onProgress: LoadOptions['onProgress'] },
+): Promise<Transcriber> {
+  if (arch === 'whisper') {
+    const whisper = await createWhisperTranscriber(sd, createWhisperTokenizer(tokenizerJson), opts);
+    return {
+      // The 30 s window pads a clip of any length.
+      minSamples: 0,
+      eosId: END_OF_TEXT,
+      transcribe: (audio, language, tokensPerSecond) =>
+        whisper.transcribe(audio, language, tokensPerSecond),
+      dispose: () => whisper.dispose(),
+    };
+  }
+  const tokenizer = createMoonshineTokenizer(tokenizerJson);
+  const make = arch === 'moonshine' ? createTranscriber : createStreamingTranscriber;
+  const moonshine = await make(sd, tokenizer, opts);
+  return {
+    minSamples: moonshine.minSamples,
+    eosId: tokenizer.eosId,
+    transcribe: (audio, _language, tokensPerSecond) => moonshine.transcribe(audio, tokensPerSecond),
+    dispose: () => moonshine.dispose(),
+  };
+}
+
 /** Loads the checkpoint and the tokenizer, warms every GPU path once, and
  *  returns the runner. With no config, loads Moonshine tiny from the
- *  Hugging Face Hub. */
-export async function createSpeechToText(
-  config: SpeechToTextModel = {},
+ *  Hugging Face Hub. The runner's calls take the languages of `config.arch`:
+ *  of Moonshine when the config has none, of every family when the config
+ *  is typed as a SpeechToTextModel. */
+export async function createSpeechToText<A extends SpeechToTextArch = 'moonshine'>(
+  config: SpeechToTextModel & { readonly arch?: A } = {},
   opts: LoadOptions = {},
-): Promise<SpeechToText> {
+): Promise<SpeechToText<A>> {
   const scope = createResourceScope();
   try {
     const device = defaultRoot().device;
     const arch = config.arch ?? 'moonshine';
-    const defaults =
-      arch === 'moonshine'
-        ? models.speechToText.MOONSHINE.TINY.DEFAULT
-        : models.speechToText.MOONSHINE_STREAMING.TINY.DEFAULT;
+    const defaults = {
+      moonshine: models.speechToText.MOONSHINE.TINY.DEFAULT,
+      'moonshine-streaming': models.speechToText.MOONSHINE_STREAMING.TINY.DEFAULT,
+      whisper: models.speechToText.WHISPER.SMALL.DEFAULT,
+    }[arch];
     const {
       modelPath = defaults.modelPath,
       tokenizerPath = defaults.tokenizerPath,
@@ -116,14 +189,17 @@ export async function createSpeechToText(
       ...opts,
       cacheId: opts.cacheId ?? cacheId(modelPath),
     });
-    const tokenizer = createMoonshineTokenizer(
-      await fetchJson(tokenizerPath, { ...opts, cacheId: cacheId(tokenizerPath) }),
-    );
+    const tokenizerJson = await fetchJson(tokenizerPath, {
+      ...opts,
+      cacheId: cacheId(tokenizerPath),
+    });
 
     throwIfAborted(opts.signal);
-    const make = arch === 'moonshine' ? createTranscriber : createStreamingTranscriber;
     const transcriber = scope.track(
-      await make(sd, tokenizer, { weightDtype: dtype, onProgress: opts.onProgress }),
+      await loadTranscriber(arch, sd, tokenizerJson, {
+        weightDtype: dtype,
+        onProgress: opts.onProgress,
+      }),
     );
 
     // Compiles the kernels, and turns a GPU error into one load error.
@@ -131,15 +207,15 @@ export async function createSpeechToText(
     if (opts.warmUp !== false) {
       await warmUp(device, async () => {
         const silence = new Float32Array(SPEECH_SAMPLE_RATE);
-        return Float32Array.from((await transcriber.transcribe(silence)).ids);
+        return Float32Array.from((await transcriber.transcribe(silence, 'en')).ids);
       });
     }
 
     let disposed = false;
     // Calls run one after another: the model reuses its caches between clips.
     let queue: Promise<unknown> = Promise.resolve();
-    const enqueue = (audio: Float32Array, tokensPerSecond?: number) => {
-      const run = queue.then(() => transcriber.transcribe(audio, tokensPerSecond));
+    const enqueue = (audio: Float32Array, language: SpeechLanguage, tokensPerSecond?: number) => {
+      const run = queue.then(() => transcriber.transcribe(audio, language, tokensPerSecond));
       queue = run.catch(() => undefined);
       return run.catch(rethrowRunError);
     };
@@ -167,12 +243,16 @@ export async function createSpeechToText(
           const commit = final || segment.shouldFinalize;
           let text = '';
           if (segment.hasSpeech && audio.length >= transcriber.minSamples) {
-            const result = await enqueue(audio, commit ? undefined : PREVIEW_TOKENS_PER_SECOND);
+            const result = await enqueue(
+              audio,
+              session.language,
+              commit ? undefined : PREVIEW_TOKENS_PER_SECOND,
+            );
             text = result.text.trim();
             // On audio cut mid-word the model can loop: it runs into the token
             // cap without EOS, or repeats a phrase. Such a preview is not
             // shown, the previous one stays until the next tick.
-            const looped = result.ids.at(-1) !== tokenizer.eosId || repeatsPhrase(text);
+            const looped = result.ids.at(-1) !== transcriber.eosId || repeatsPhrase(text);
             if (!commit && looped) text = last.nonCommitted;
           } else if (segment.seconds >= MAX_SEGMENT_SECONDS) {
             // Silence is never transcribed, so only its last second stays.
@@ -197,19 +277,21 @@ export async function createSpeechToText(
     }
 
     return {
-      async transcribe(audio) {
+      async transcribe(audio, options = {}) {
         if (disposed) throw new RunntimeError('RESOURCE_DISPOSED', 'speech to text is disposed');
         if (!(audio instanceof Float32Array)) {
           throw new RunntimeError('INVALID_ARGUMENT', 'transcribe: audio must be a Float32Array');
         }
+        const language = languageOf('transcribe', arch, options);
         if (audio.length < transcriber.minSamples) return '';
-        return (await enqueue(audio)).text;
+        return (await enqueue(audio, language)).text;
       },
-      stream() {
+      stream(options = {}) {
         if (disposed) throw new RunntimeError('RESOURCE_DISPOSED', 'speech to text is disposed');
         if (live)
           throw new RunntimeError('INVALID_ARGUMENT', 'stream: a stream is open, stop it first');
-        live = { chunks: [], length: 0, fresh: 0, stopped: false, wake: () => {} };
+        const language = languageOf('stream', arch, options);
+        live = { language, chunks: [], length: 0, fresh: 0, stopped: false, wake: () => {} };
         return liveLoop(live);
       },
       streamInsert(samples) {
@@ -248,6 +330,27 @@ export async function createSpeechToText(
     scope.dispose();
     throw asLoadError(err, opts.signal);
   }
+}
+
+/** The language of a call to `call` on a model of `arch`, `en` when the
+ *  options name none. Throws INVALID_ARGUMENT for a language the runner does
+ *  not know or the model does not speak. */
+export function languageOf(
+  call: string,
+  arch: SpeechToTextArch,
+  options: SpeechOptions,
+): SpeechLanguage {
+  const { language = 'en' } = options;
+  if (!Object.hasOwn(LANGUAGE_TOKENS, language)) {
+    throw new RunntimeError('INVALID_ARGUMENT', `${call}: unknown language '${language}'`);
+  }
+  if (arch !== 'whisper' && language !== 'en') {
+    throw new RunntimeError(
+      'INVALID_ARGUMENT',
+      `${call}: ${arch} transcribes English only, load arch 'whisper' for '${language}'`,
+    );
+  }
+  return language;
 }
 
 /** Joins the chunks into one array of `length` samples. */
