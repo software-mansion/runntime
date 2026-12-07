@@ -2,7 +2,7 @@
  *  references, on the real GPU. Kept out of `vitest.config.ts` so `pnpm test`
  *  never runs it. */
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { playwright } from '@vitest/browser-playwright';
 import typegpu from 'unplugin-typegpu/vite';
@@ -14,15 +14,25 @@ const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
  *  `tools/parity`. */
 const REFERENCES = process.env.RUNNTIME_PARITY_DIR ?? join(homedir(), '.cache', 'runntime-parity');
 
+/** A folder with the `modelPath` files, each at the path of its URL. When
+ *  set, the tests read them from it and not from the network. */
+const WEIGHTS = process.env.RUNNTIME_PARITY_WEIGHTS_DIR
+  ? resolve(process.env.RUNNTIME_PARITY_WEIGHTS_DIR)
+  : '';
+
 export default defineConfig({
   plugins: [typegpu()],
   optimizeDeps: { include: ['typegpu'] },
-  // The page reads the references over the dev server.
-  server: { fs: { allow: [at('../..'), REFERENCES] } },
+  // The page reads the references and the local weights over the dev server.
+  server: { fs: { allow: [at('../..'), REFERENCES, ...(WEIGHTS ? [WEIGHTS] : [])] } },
   test: {
     name: 'parity',
     include: ['test/**/*.parity.ts'],
-    provide: { parityDir: REFERENCES, parityResultsDir: at('.parity/results') },
+    provide: {
+      parityDir: REFERENCES,
+      parityWeightsDir: WEIGHTS,
+      parityResultsDir: at('.parity/results'),
+    },
     // One file at a time: each loads whole models onto the one GPU.
     fileParallelism: false,
     testTimeout: 300_000,
