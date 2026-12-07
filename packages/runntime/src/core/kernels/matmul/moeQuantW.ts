@@ -15,9 +15,10 @@
  *  projection for every slot, mixes the slots by gate weight and adds the
  *  residual.
  *
- *  A workgroup computes UNITS groups of 4 output columns for one row. K is
- *  split across K_LANES lanes, and a fixed tree in workgroup memory adds the
- *  lanes up. Sums in f32. */
+ *  A workgroup computes UNITS groups of 4 output columns for one row. The
+ *  units sit side by side in a subgroup, so its loads from a weight row are one
+ *  contiguous run. K is split across K_LANES lanes, and a fixed tree in
+ *  workgroup memory adds the lanes up. Sums in f32. */
 
 import tgpu, { d, std } from 'typegpu';
 import type { TgpuRoot } from 'typegpu';
@@ -35,7 +36,8 @@ import { deqVec4 } from '../quantCommon.ts';
 /** Experts per token: the k of the topk that feeds these kernels. */
 export const MOE_SLOTS = 4;
 
-/** Units per workgroup. A unit computes 4 output columns of one row. */
+/** Units per workgroup. A unit computes 4 output columns of one row; 32 of
+ *  them read 128 contiguous bytes of an int8 weight row. */
 const UNITS = 32;
 /** Threads that split one unit's K between them. */
 const K_LANES = 8;
@@ -102,9 +104,9 @@ const mergeLanes = (lid: number, lane: number, both: boolean) => {
   std.workgroupBarrier();
   for (const stride of tgpu.unroll(LANE_STRIDES)) {
     if (lane < stride) {
-      partialA.$[lid] = partialA.$[lid]! + partialA.$[lid + stride]!;
+      partialA.$[lid] = partialA.$[lid]! + partialA.$[lid + stride * UNITS]!;
       if (both) {
-        partialB.$[lid] = partialB.$[lid]! + partialB.$[lid + stride]!;
+        partialB.$[lid] = partialB.$[lid]! + partialB.$[lid + stride * UNITS]!;
       }
     }
     std.workgroupBarrier();
@@ -128,8 +130,8 @@ const moeUpKernel = tgpu.computeFn({
 })(({ wid, lid }) => {
   'use gpu';
   const C = config.$;
-  const lane = lid % K_LANES;
-  const unit = wid.x * UNITS + std.intdiv(lid, K_LANES);
+  const lane = std.intdiv(lid, UNITS);
+  const unit = wid.x * UNITS + (lid % UNITS);
   const gluCol = unit * 4;
   const linCol = C.n + gluCol;
   // The grid is at most 65535 rows high; longer inputs loop.
@@ -185,8 +187,8 @@ const moeDownKernel = tgpu.computeFn({
 })(({ wid, lid }) => {
   'use gpu';
   const C = config.$;
-  const lane = lid % K_LANES;
-  const unit = wid.x * UNITS + std.intdiv(lid, K_LANES);
+  const lane = std.intdiv(lid, UNITS);
+  const unit = wid.x * UNITS + (lid % UNITS);
   const col = unit * 4;
   // The grid is at most 65535 rows high; longer inputs loop.
   for (let t = wid.y; t < moeDownLayout.$.dims.tokens; t += MAX_WORKGROUPS_PER_DIM) {
