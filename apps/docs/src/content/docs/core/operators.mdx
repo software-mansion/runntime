@@ -1,0 +1,110 @@
+---
+title: Operators
+description: Every operator ruNNtime core implements, grouped by what it does.
+# Hidden until runntime core is published: no production build, no sidebar, no search.
+draft: true
+pagefind: false
+---
+
+An operator takes `Value`s and returns a new `Value`. It checks shapes and
+dtypes right away, but runs nothing on the GPU: `toArray` or `evalValues`
+runs the whole graph in one submit.
+
+```ts
+const h = linear(x, w, bias); // x @ w + bias, nothing runs yet
+const probs = h.softmax();
+const out = await toArray(probs); // every dispatch runs here
+```
+
+Operators marked **method** also work as a method on `Value`, like
+`x.matmul(w).add(b)`.
+
+## Elementwise
+
+| Operator      | What it does                                                      |
+| ------------- | ----------------------------------------------------------------- |
+| `add`         | `a + b`. **method**. A number `b` costs no upload.                |
+| `sub`         | `a - b`, with `b` broadcast as a row or column. **method**.       |
+| `mul`         | `a · b`. **method**. A number `b` costs no upload.                |
+| `clamp`       | `min(max(x, lo), hi)`. **method**. Pass `±Infinity` for one side. |
+| `rsqrt`       | `1 / √x`. **method**.                                             |
+| `sigmoid`     | `1 / (1 + e⁻ˣ)`. **method**.                                      |
+| `tanh`        | `tanh(x)`. **method**.                                            |
+| `asinh`       | `asinh(x)`. **method**.                                           |
+| `gelu`        | GELU with the exact erf.                                          |
+| `silu`        | `x · σ(x)`.                                                       |
+| `elu`         | ELU with alpha 1, as in torch.                                    |
+| `snake`       | Snake activation over `[T, C]`, one α per channel.                |
+| `swiglu`      | Clamped SwiGLU over separate gate and linear inputs.              |
+| `swigluChunk` | SwiGLU over `[T, 2F]` to `[T, F]`, hidden first and gate second.  |
+
+## Matrix multiply
+
+| Operator       | What it does                                                                                                                            |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `matmul`       | `[M, K] × [K, N]`. **method**. Takes bias, activation and a residual add in the same dispatch. Works with float, int8 and int4 weights. |
+| `linear`       | `x @ weight + bias (+ addend)`, torch's `Linear`, in one dispatch.                                                                      |
+| `matmulGather` | Per-row expert matmul: row `i` uses the weight of expert `e_i`.                                                                         |
+| `moeUp`        | Mixture-of-experts input projections and SwiGLU, top-4 routing.                                                                         |
+| `moeDown`      | Mixture-of-experts output projection, mixes the 4 experts and adds the residual.                                                        |
+| `argmaxDot`    | `argmax(w · x)` for greedy decoding. Reads back one number, not the logits.                                                             |
+
+## Attention
+
+| Operator         | What it does                                                                             |
+| ---------------- | ---------------------------------------------------------------------------------------- |
+| `sdpa`           | Scaled dot-product attention: causal, full, cross or sliding window, with GQA and sinks. |
+| `sdpaPacked`     | `sdpa` that reads q, k and v straight from one fused qkv tensor.                         |
+| `rope`           | Rotary position embedding over every head of `[T, W]`.                                   |
+| `localAttention` | Sliding-window attention with a relative bias and tanh soft-capping.                     |
+
+## Normalization and reductions
+
+| Operator     | What it does                                                                               |
+| ------------ | ------------------------------------------------------------------------------------------ |
+| `layerNorm`  | LayerNorm over the last dim.                                                               |
+| `rmsNorm`    | RMSNorm over the last dim, per head with `group`. Can add a residual in the same dispatch. |
+| `groupNorm`  | GroupNorm over `[M, C]`, as in torch.                                                      |
+| `softmax`    | Softmax over the last dim. **method**.                                                     |
+| `mean`       | Mean over the last dim, `[M, N]` to `[M, 1]`. **method**.                                  |
+| `topk`       | Router top-k with softmax over the picked logits. **method**. `k = 4` only.                |
+| `logitStats` | Argmax and log-probability per block of logits, for samplers.                              |
+
+## Shape and layout
+
+| Operator         | What it does                                                             |
+| ---------------- | ------------------------------------------------------------------------ |
+| `reshape`        | New dims, same data. **method**.                                         |
+| `transpose`      | `[M, N]` to `[N, M]`, torch's `x.T`. **method**.                         |
+| `astype`         | Converts between `f32` and `f16`, like torch's `x.to(dtype)`.            |
+| `cat`            | Joins tensors along a dim, like `torch.cat`.                             |
+| `slice`          | Keeps `[start, end)` along a dim. **method**.                            |
+| `chunk`          | Splits into `n` equal parts. **method**.                                 |
+| `split`          | Splits into parts of the given sizes. **method**.                        |
+| `gatherRows`     | Picks rows by index, like `index_select(0, idx)`.                        |
+| `gatherRowsFrom` | `gatherRows` with the indices on the GPU, so decoding needs no readback. |
+| `writeRows`      | Writes rows into an existing buffer in place, for KV-cache appends.      |
+
+## Convolution and images
+
+| Operator           | What it does                                                            |
+| ------------------ | ----------------------------------------------------------------------- |
+| `conv1d`           | 1D convolution over `[T, C]`, with stride, dilation and causal padding. |
+| `gluConv1d`        | GLU, then a causal depthwise 1D convolution, in one dispatch.           |
+| `conv2d`           | 2D convolution, regular or depthwise, with a fused activation.          |
+| `convTranspose2d`  | Transposed 2D convolution where kernel size equals stride.              |
+| `maxPool2d`        | 2D max pooling.                                                         |
+| `avgPool2d`        | 2D average pooling, no padding.                                         |
+| `pad2d`            | Zero-pads height and width separately.                                  |
+| `upsample2d`       | Nearest-neighbor upsample by an integer scale.                          |
+| `resizeBilinear2d` | Bilinear resize to any size, align-corners or half-pixel.               |
+| `channelAffine`    | `x · scale + shift` per channel.                                        |
+| `toHwc4`, `toChw`  | Converts into and out of the layout `conv2d` runs in.                   |
+
+## State space models
+
+| Operator           | What it does                                             |
+| ------------------ | -------------------------------------------------------- |
+| `ssmScanProject`   | Projects each pixel to the scan inputs of an SS2D block. |
+| `ssmSelectiveScan` | Runs the selective scan in four directions.              |
+| `ssmScanMerge`     | Sums the four directions back into spatial order.        |
