@@ -38,8 +38,10 @@ import { VERSORMT_PARITY } from './parity.manifest.ts';
 await gpu();
 
 const { family } = VERSORMT_PARITY;
-/** A file of the references folder as the dev server serves it. */
-const referenceUrl = (path: string) => `/@fs${inject('parityDir')}/${path}`;
+/** A hosted file as is, a file of the references folder as the dev server
+ *  serves it. */
+const urlOf = (path: string) =>
+  path.startsWith('https://') ? path : `/@fs${inject('parityDir')}/${path}`;
 
 interface Sentence {
   src: string;
@@ -71,7 +73,7 @@ async function load(
   const model = new VersorMT(cfg);
   if (config.dtype === 'f16') model.half(root);
   try {
-    const source = typeof modelPath === 'string' ? referenceUrl(modelPath) : modelPath;
+    const source = typeof modelPath === 'string' ? urlOf(modelPath) : modelPath;
     await model.loadStateDict(await fromSafetensors(source), { root });
   } catch (err) {
     model.dispose();
@@ -252,6 +254,6 @@ await runParity({
     // the logits and the translations too.
     label: 'one encoder weight transposed',
     weights: (modelPath) =>
-      transposedWeights(referenceUrl(modelPath), 'encoder.0.self_attn.out_proj.weight'),
+      transposedWeights(urlOf(modelPath), 'encoder.0.self_attn.out_proj.weight'),
   },
 });

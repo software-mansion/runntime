@@ -6,9 +6,9 @@
  *  and one entry per hosted precision or size. The files live in the
  *  software-mansion `runntime-*` repos, one per model, laid out as
  *  `<size>/<precision>/model.safetensors` with `tokenizer.json` at the
- *  root where the model has one. Reverb loads from its own repo. Whisper
- *  small's DEFAULT needs shader-f16, or a device created with a higher
- *  maxStorageBufferBindingSize. */
+ *  root where the model has one. Reverb and versorMT load from their own
+ *  repos. Whisper small's DEFAULT needs shader-f16, or a device created
+ *  with a higher maxStorageBufferBindingSize. */
 
 import type { SpeechToTextModel } from './tasks/audio/speechToText.ts';
 import type { TextToSpeechModel } from './tasks/audio/textToSpeech.ts';
@@ -19,6 +19,7 @@ import type { ObjectDetectorModel } from './tasks/cv/objectDetection.ts';
 import type { KeypointDetectorModel } from './tasks/cv/keypointDetection.ts';
 import type { EmbedderModel } from './tasks/multimodal/embedding.ts';
 import type { PrivacyFilterModel } from './tasks/nlp/privacyFilter.ts';
+import type { TranslationModel } from './tasks/nlp/translation.ts';
 
 const HUB = 'https://huggingface.co/software-mansion';
 
@@ -126,6 +127,15 @@ const REVERB_REPO = `${HUB}/Reverb-TTS/resolve/main/model`;
 const REVERB_CODEC = `${HUB}/higgs-audio-v2-tokenizer-Reverb/resolve/e0d9ccd2935d7f953764a83b09444dc0677a44a0/combined/safetensors/d8e8/model.safetensors`;
 /** Reverb weights in int4 or int8 under runntime/, or f16 or f32 under
  *  safetensors/. */
+/** versorMT ships one f32 file; DEFAULT runs it in f16 where the device
+ *  has shader-f16. */
+const VERSORMT_REPO = `${HUB}/versorMT-EU10/resolve/main`;
+const VERSORMT_EU10 = {
+  modelPath: `${VERSORMT_REPO}/model/safetensors/fp32/model.safetensors`,
+  configPath: `${VERSORMT_REPO}/config.json`,
+  tokenizerPath: `${VERSORMT_REPO}/model/tokenizer.json`,
+} satisfies TranslationModel;
+
 const reverb = (dir: 'runntime/int4' | 'runntime/int8' | 'safetensors/fp16' | 'safetensors/fp32') =>
   ({
     modelPath: `${REVERB_REPO}/${dir}/model.safetensors`,
@@ -150,6 +160,18 @@ export const models = {
     /** OpenAI's privacy-filter: 1.5B parameters, 50M active per token,
      *  int8 weights in groups of 640. The one hosted format. */
     PRIVACY_FILTER: { DEFAULT: PRIVACY_FILTER_INT8 },
+  },
+  translation: {
+    /** versorMT-EU10: German, Greek, English, Spanish, French, Italian,
+     *  Dutch, Polish, Portuguese and Romanian, any one into any other. */
+    VERSORMT: {
+      /** 45M parameters, 179 MB. */
+      EU10: {
+        DEFAULT: VERSORMT_EU10,
+        F16: { ...VERSORMT_EU10, dtype: 'f16' as const },
+        F32: { ...VERSORMT_EU10, dtype: 'f32' as const },
+      },
+    },
   },
   speechToText: {
     /** English. */

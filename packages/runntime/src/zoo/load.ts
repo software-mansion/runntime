@@ -44,8 +44,10 @@ export function throwIfAborted(signal?: AbortSignal): void {
   }
 }
 
-/** A file of a hosted model: its repo, a `runntime-*` one or Reverb-TTS. */
-const HOSTED = /^https:\/\/huggingface\.co\/software-mansion\/(runntime-[^/]+|Reverb-TTS)\//;
+/** A file of a hosted model: its repo, a `runntime-*` one, Reverb-TTS or
+ *  versorMT-EU10. */
+const HOSTED =
+  /^https:\/\/huggingface\.co\/software-mansion\/(runntime-[^/]+|Reverb-TTS|versorMT-EU10)\//;
 
 /** Counts one download on the Hugging Face Hub when `path` is a file of a
  *  hosted model. The Hub counts requests for a repo's config.json, and the
