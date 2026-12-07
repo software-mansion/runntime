@@ -221,24 +221,23 @@ export interface QuantExpertWeight {
   bias: Value;
 }
 
-/** MoE input projections and clamped SwiGLU for top-4 routing. route is
+/** MoE input projections for top-4 routing, before the activation. route is
  *  topk's [T, 8]: 4 expert ids, then 4 gate weights. gateUp holds both
  *  projections side by side, C = 2N: glu in columns [0, N), lin in [N, 2N).
- *  For token t and slot s with expert e, row t·4 + s of the [T·4, N] result
- *  is swiglu of the two halves of x[t]·gateUp.w[e] + gateUp.bias[e]. */
+ *  For token t and slot s with expert e, row t·4 + s of the [T·4, 2N] result
+ *  is x[t]·gateUp.w[e] + gateUp.bias[e]. moeDown applies the clamped SwiGLU. */
 export function moeUp(
   x: Value,
   route: Value,
   gateUp: QuantExpertWeight,
   opts: { bits: 8 | 4; groupSize: number },
 ): Value {
-  const [t] = want2d('moeUp', x, ['f32']);
-  const cols = checkExpertWeight('moeUp', gateUp, x, route, t, opts);
+  const [t, k] = want2d('moeUp', x, ['f32']);
+  const cols = checkExpertWeight('moeUp', gateUp, k, route, t, opts);
   if (cols % 8 !== 0)
     throw new Error(`moeUp: the weight's ${cols} columns must be 2N, N a multiple of 4`);
-  const n = cols / 2;
   return pending(
-    { elems: t * MOE_SLOTS * n, dtype: 'f32', dims: [t * MOE_SLOTS, n] },
+    { elems: t * MOE_SLOTS * cols, dtype: 'f32', dims: [t * MOE_SLOTS, cols] },
     'moeUp',
     [x, route, gateUp.w, gateUp.scales, gateUp.bias],
     undefined,
@@ -246,47 +245,48 @@ export function moeUp(
   );
 }
 
-/** MoE output projection. Mixes the 4 slots by gate weight and adds the
- *  residual: out[t] = residual[t] + Σ_s gate_s·(act[t·4 + s]·w[e_s] + bias[e_s]).
- *  act is moeUp's [T·4, K] result; down has C = N columns; out is [T, N]. */
+/** MoE output projection on moeUp's [T·4, 2K] result. Applies the clamped
+ *  SwiGLU, act = swiglu(glu, lin) of its two halves, mixes the 4 slots by
+ *  gate weight and adds the residual:
+ *  out[t] = residual[t] + Σ_s gate_s·(act[t·4 + s]·w[e_s] + bias[e_s]).
+ *  down has C = N columns; out is [T, N]. */
 export function moeDown(
-  act: Value,
+  gluLin: Value,
   route: Value,
   down: QuantExpertWeight,
   residual: Value,
   opts: { bits: 8 | 4; groupSize: number },
 ): Value {
-  const [rows] = want2d('moeDown', act, ['f32']);
+  const [rows, width] = want2d('moeDown', gluLin, ['f32']);
   if (rows % MOE_SLOTS !== 0) {
-    throw new Error(`moeDown: act rows ${rows} must be a multiple of ${MOE_SLOTS}`);
+    throw new Error(`moeDown: gluLin rows ${rows} must be a multiple of ${MOE_SLOTS}`);
   }
   const t = rows / MOE_SLOTS;
-  const n = checkExpertWeight('moeDown', down, act, route, t, opts);
+  const n = checkExpertWeight('moeDown', down, width / 2, route, t, opts);
   if (residual.shape.dtype !== 'f32' || residual.shape.elems !== t * n) {
     throw new Error(`moeDown: residual must be f32 [${t}, ${n}]`);
   }
   return pending(
     { elems: t * n, dtype: 'f32', dims: [t, n] },
     'moeDown',
-    [act, route, down.w, down.scales, down.bias, residual],
+    [gluLin, route, down.w, down.scales, down.bias, residual],
     undefined,
     [opts.bits, opts.groupSize],
   );
 }
 
-/** Checks one routed layer's weights against its input a [*, K] and the
- *  route of t tokens. Returns C, the weight's columns. */
+/** Checks one routed layer's weights against an input of k values per row
+ *  and the route of t tokens. Returns C, the weight's columns. */
 function checkExpertWeight(
   op: string,
   { w, scales, bias }: QuantExpertWeight,
-  a: Value,
+  k: number,
   route: Value,
   t: number,
   opts: { bits: 8 | 4; groupSize: number },
 ): number {
   const { bits, groupSize } = opts;
   if (bits !== 8 && bits !== 4) throw new Error(`${op}: bits must be 8 or 4, got ${bits}`);
-  const k = a.shape.dims![1]!;
   const wd = w.shape.dims;
   if (w.shape.dtype !== 'quantW' || wd?.length !== 2 || wd[0]! % k !== 0) {
     throw new Error(`${op}: w must be a quantW [E·${k}, C] weight`);

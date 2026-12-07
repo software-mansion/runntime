@@ -131,42 +131,66 @@ function moeRoute(version: Version, tokens: number, recorded?: string): Value {
   return version.upload(route, mat(route.length / 8, 8));
 }
 
-function moeUp(name: string, tokens: number, recorded?: string): AbCase {
-  return {
-    name,
-    build: (version) => {
-      const dims = [MOE.experts, MOE.k, 2 * MOE.n] as const;
-      const x = randMat(version, tokens, MOE.k);
-      const route = moeRoute(version, tokens, recorded);
-      const bias = version.rand(MOE.experts * 2 * MOE.n);
-      if (readsTiles(version)) {
-        const glu = tiledExpertWeight(version, dims, [0, MOE.n], MOE.bits, bias);
-        const lin = tiledExpertWeight(version, dims, [MOE.n, MOE.n], MOE.bits, bias);
-        const lib = version.lib as unknown as TiledLib;
-        return () => lib.moeUp(x, route, glu, lin, tiledOpts);
-      }
-      const gateUp = expertWeight(version, dims, MOE.bits, MOE.groupSize, bias);
-      return () => version.lib.moeUp(x, route, gateUp, MOE);
-    },
-  };
+/** moeUp's result in a version's layout: a base that reads tiles returns the
+ *  activation [T·4, N], the checkpoint layout glu and lin [T·4, 2N] for
+ *  moeDown to activate. */
+function moeUpOf(version: Version, tokens: number, recorded?: string): () => Value {
+  const dims = [MOE.experts, MOE.k, 2 * MOE.n] as const;
+  const x = randMat(version, tokens, MOE.k);
+  const route = moeRoute(version, tokens, recorded);
+  const bias = version.rand(MOE.experts * 2 * MOE.n);
+  if (readsTiles(version)) {
+    const glu = tiledExpertWeight(version, dims, [0, MOE.n], MOE.bits, bias);
+    const lin = tiledExpertWeight(version, dims, [MOE.n, MOE.n], MOE.bits, bias);
+    const lib = version.lib as unknown as TiledLib;
+    return () => lib.moeUp(x, route, glu, lin, tiledOpts);
+  }
+  const gateUp = expertWeight(version, dims, MOE.bits, MOE.groupSize, bias);
+  return () => version.lib.moeUp(x, route, gateUp, MOE);
 }
 
+/** moeDown on `act`, moeUp's result in the version's layout. */
+function moeDownOf(version: Version, tokens: number, recorded?: string): (act: Value) => Value {
+  const dims = [MOE.experts, MOE.k, MOE.n] as const;
+  const route = moeRoute(version, tokens, recorded);
+  const bias = version.rand(MOE.experts * MOE.n);
+  const residual = randMat(version, tokens, MOE.n);
+  if (readsTiles(version)) {
+    const down = tiledExpertWeight(version, dims, [0, MOE.n], MOE.bits, bias);
+    const lib = version.lib as unknown as TiledLib;
+    return (act) => lib.moeDown(act, route, down, residual, tiledOpts);
+  }
+  const down = expertWeight(version, dims, MOE.bits, MOE.groupSize, bias);
+  return (act) => version.lib.moeDown(act, route, down, residual, MOE);
+}
+
+/** The outputs differ by layout: a base that reads tiles returns the
+ *  activation, the checkpoint layout glu and lin. The moeUp + moeDown cases
+ *  compare the block's output. */
+function moeUp(name: string, tokens: number, recorded?: string): AbCase {
+  return { name, build: (version) => moeUpOf(version, tokens, recorded) };
+}
+
+/** The inputs differ by layout, like moeUp's outputs, so the outputs do too. */
 function moeDown(name: string, tokens: number, recorded?: string): AbCase {
   return {
     name,
     build: (version) => {
-      const dims = [MOE.experts, MOE.k, MOE.n] as const;
-      const act = randMat(version, tokens * 4, MOE.k);
-      const route = moeRoute(version, tokens, recorded);
-      const bias = version.rand(MOE.experts * MOE.n);
-      const residual = randMat(version, tokens, MOE.n);
-      if (readsTiles(version)) {
-        const down = tiledExpertWeight(version, dims, [0, MOE.n], MOE.bits, bias);
-        const lib = version.lib as unknown as TiledLib;
-        return () => lib.moeDown(act, route, down, residual, tiledOpts);
-      }
-      const down = expertWeight(version, dims, MOE.bits, MOE.groupSize, bias);
-      return () => version.lib.moeDown(act, route, down, residual, MOE);
+      const width = readsTiles(version) ? MOE.k : 2 * MOE.k;
+      const act = randMat(version, tokens * 4, width);
+      const call = moeDownOf(version, tokens, recorded);
+      return () => call(act);
+    },
+  };
+}
+
+function moeBlock(name: string, tokens: number, recorded?: string): AbCase {
+  return {
+    name,
+    build: (version) => {
+      const up = moeUpOf(version, tokens, recorded);
+      const down = moeDownOf(version, tokens, recorded);
+      return () => down(up());
     },
   };
 }
@@ -384,6 +408,12 @@ abSuite('matmul', [
     PRIVACY_FILTER_ROUTES.disclaimer2000,
   ),
   moeDown('moeDown int8, privacy-filter no expert reuse 220 tokens', 220),
+  moeBlock(
+    'moeUp + moeDown int8, privacy-filter real route 220 tokens',
+    220,
+    PRIVACY_FILTER_ROUTES.disclaimer220,
+  ),
+  moeBlock('moeUp + moeDown int8, privacy-filter no expert reuse 220 tokens', 220),
 
   // argmaxDot: greedy next token.
   argmaxDot('argmaxDot, Moonshine-tiny vocab [32768,288]', 32768, 288),

@@ -285,13 +285,13 @@ const experts = (k: number, cols: number, bits: 8 | 4 = 8) => ({
 });
 
 describe('moeUp', () => {
-  // K=8 in, N=16 out per slot, from a weight of 2N columns
+  // K=8 in, glu and lin of N=16 out per slot, from a weight of 2N columns
   const x = input([3, 8]);
   const gateUp = experts(8, 32);
 
-  it('gives one row per (token, slot) of half the weight columns', () => {
+  it('gives one row per (token, slot) of the weight columns', () => {
     const c = moeUp(x, route, gateUp, moe);
-    expect(c.shape).toEqual(meta([12, 16]));
+    expect(c.shape).toEqual(meta([12, 32]));
     expect(c.pending?.op).toBe('moeUp');
     expect(c.pending?.inputs).toEqual([x, route, gateUp.w, gateUp.scales, gateUp.bias]);
     // attrs: bits, groupSize
@@ -357,24 +357,24 @@ describe('moeUp', () => {
 });
 
 describe('moeDown', () => {
-  // moeUp's [T·4, K=16] in, N=8 out per token
-  const act = input([12, 16]);
+  // moeUp's glu and lin [T·4, 2K=32] in, N=8 out per token
+  const gluLin = input([12, 32]);
   const down = experts(16, 8);
   const residual = input([3, 8]);
 
   it('gives one row per token', () => {
-    const c = moeDown(act, route, down, residual, moe);
+    const c = moeDown(gluLin, route, down, residual, moe);
     expect(c.shape).toEqual(meta([3, 8]));
-    expect(c.pending?.inputs).toEqual([act, route, down.w, down.scales, down.bias, residual]);
+    expect(c.pending?.inputs).toEqual([gluLin, route, down.w, down.scales, down.bias, residual]);
     // attrs: bits, groupSize
     expect(c.pending?.attrs).toEqual([8, 4]);
   });
 
   it.each([
     {
-      name: 'act rows not a multiple of 4 slots',
-      act: input([10, 16]),
-      error: /act rows 10 must be a multiple of 4/,
+      name: 'gluLin rows not a multiple of 4 slots',
+      gluLin: input([10, 32]),
+      error: /gluLin rows 10 must be a multiple of 4/,
     },
     {
       name: 'a residual of the wrong shape',
@@ -393,7 +393,7 @@ describe('moeDown', () => {
     },
   ])(
     'rejects $name',
-    ({ act: a = act, route: r = route, down: o = down, residual: res = residual, error }) => {
+    ({ gluLin: a = gluLin, route: r = route, down: o = down, residual: res = residual, error }) => {
       expect(() => moeDown(a, r, o, res, moe)).toThrow(error);
     },
   );

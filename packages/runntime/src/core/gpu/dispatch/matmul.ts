@@ -235,17 +235,22 @@ const moeAttrs = (p: PendingOp) => {
   return { bits, groupSize };
 };
 
-/** k and n from the activations, the weight's columns from the weight. */
-const moeCfg = (node: Value, attrs: ReturnType<typeof moeAttrs>) => ({
+/** k from the activations, n the weight's columns. */
+const moeUpCfg = (node: Value, attrs: ReturnType<typeof moeAttrs>) => ({
   k: node.pending!.inputs[0]!.shape.dims![1]!,
-  n: node.shape.dims![1]!,
-  cols: node.pending!.inputs[2]!.shape.dims![1]!,
+  n: node.pending!.inputs[2]!.shape.dims![1]!,
   ...attrs,
+});
+
+/** moeDown's activations are glu and lin side by side, 2K wide. */
+const moeDownCfg = (node: Value, attrs: ReturnType<typeof moeAttrs>) => ({
+  ...moeUpCfg(node, attrs),
+  k: node.pending!.inputs[0]!.shape.dims![1]! / 2,
 });
 
 export const moeUpSpec = defineSpec({
   attrs: moeAttrs,
-  cfg: moeCfg,
+  cfg: moeUpCfg,
   pipeline: (root, _dtype, cfg) => createMoeUpPipeline(root, cfg),
   encode: ({ node, cfg, pipeline, inputs, out, ctx }) => [
     moeUpHandle(
@@ -266,7 +271,7 @@ export const moeUpSpec = defineSpec({
 
 export const moeDownSpec = defineSpec({
   attrs: moeAttrs,
-  cfg: moeCfg,
+  cfg: moeDownCfg,
   pipeline: (root, _dtype, cfg) => createMoeDownPipeline(root, cfg),
   encode: ({ node, cfg, pipeline, inputs, out, ctx }) => [
     moeDownHandle(

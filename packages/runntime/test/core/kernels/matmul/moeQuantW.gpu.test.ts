@@ -98,7 +98,7 @@ function expertLayer(s: Shape, cols: number, seed: number): ExpertLayer {
 
 /** x[row] · W[e] + bias[e] for every column of the layer, in f64, with
  *  W[e][j][c] = int · the scale of its group, the quantizer's formula. */
-function project(x: Float32Array, row: number, l: ExpertLayer, e: number, s: Shape) {
+function project(x: ArrayLike<number>, row: number, l: ExpertLayer, e: number, s: Shape) {
   const groups = l.cols / s.groupSize;
   return Array.from({ length: l.cols }, (_, c) => {
     let sum: number = l.bias[e * l.cols + c]!;
@@ -112,8 +112,7 @@ function project(x: Float32Array, row: number, l: ExpertLayer, e: number, s: Sha
 }
 
 async function checkMoeUp(s: Shape) {
-  // Scaled so some projections pass the ±7 clamps.
-  const x = randomF32(s.tokens * s.k, 1).map((v) => 4 * v);
+  const x = randomF32(s.tokens * s.k, 1);
   const route = routeFor(s);
   // glu in columns [0, N), lin in [N, 2N).
   const gateUp = expertLayer(s, 2 * s.n, 10);
@@ -126,26 +125,34 @@ async function checkMoeUp(s: Shape) {
     ),
     ex,
   );
-  const want = new Float64Array(s.tokens * MOE_SLOTS * s.n);
+  const want = new Float64Array(s.tokens * MOE_SLOTS * 2 * s.n);
   for (let t = 0; t < s.tokens; t++) {
     for (let slot = 0; slot < MOE_SLOTS; slot++) {
       const y = project(x, t, gateUp, route[t * 2 * MOE_SLOTS + slot]!, s);
-      for (let c = 0; c < s.n; c++) {
-        want[(t * MOE_SLOTS + slot) * s.n + c] = clampedSwiglu(y[c]!, y[s.n + c]!);
-      }
+      want.set(y, (t * MOE_SLOTS + slot) * 2 * s.n);
     }
   }
   expectClose(got, want, { atol: 1e-5 * s.k, rtol: 1e-4 });
 }
 
 async function checkMoeDown(s: Shape) {
-  const act = randomF32(s.tokens * MOE_SLOTS * s.k, 1);
+  // moeUp's glu and lin, scaled so some pass the ±7 clamps.
+  const gluLin = randomF32(s.tokens * MOE_SLOTS * 2 * s.k, 1).map((v) => 10 * v);
+  const act = new Float64Array(s.tokens * MOE_SLOTS * s.k);
+  for (let row = 0; row < s.tokens * MOE_SLOTS; row++) {
+    for (let j = 0; j < s.k; j++) {
+      act[row * s.k + j] = clampedSwiglu(
+        gluLin[row * 2 * s.k + j]!,
+        gluLin[row * 2 * s.k + s.k + j]!,
+      );
+    }
+  }
   const route = routeFor(s);
   const down = expertLayer(s, s.n, 30);
   const residual = randomF32(s.tokens * s.n, 4);
   const got = await toArray(
     moeDown(
-      upload(root, act, [s.tokens * MOE_SLOTS, s.k]),
+      upload(root, gluLin, [s.tokens * MOE_SLOTS, 2 * s.k]),
       upload(root, route, [s.tokens, 2 * MOE_SLOTS]),
       down.layer,
       upload(root, residual, [s.tokens, s.n]),
@@ -172,7 +179,8 @@ describe('moeQuantW kernels', () => {
   const SHAPES = ([8, 4] as const).flatMap((bits) =>
     [
       { name: 'one unit, one expert', tokens: 1, k: 4, n: 8, experts: 1, groupSize: 4 },
-      // 34 units: the second workgroup leaves 30 of its 32 idle
+      // 34 units for moeDown, 68 for moeUp's glu and lin: the last workgroup
+      // uses 2 or 4 of its 32
       { name: 'two units past a workgroup', tokens: 3, k: 16, n: 136, experts: 4, groupSize: 8 },
       // 9 chunks of 4 rows: one lane takes two, the rest one
       { name: 'one K chunk past the lanes', tokens: 2, k: 36, n: 8, experts: 3, groupSize: 4 },
@@ -188,6 +196,11 @@ describe('moeQuantW kernels', () => {
   // Columns 16 to 31 of the 48 are one group: the last glu and the first lin.
   it('moeUp with a scale group across the glu and lin halves', async () => {
     await checkMoeUp({ tokens: 2, k: 8, n: 24, experts: 2, bits: 8, groupSize: 16 });
+  });
+
+  // moeDown activates its inputs 256 chunks of 4 at a time: K = 1040 takes two.
+  it('moeDown with K past one chunk of activations', async () => {
+    await checkMoeDown({ tokens: 2, k: 1040, n: 8, experts: 2, bits: 8, groupSize: 4 });
   });
 
   // The grid is at most 65535 rows high; past it each workgroup loops.

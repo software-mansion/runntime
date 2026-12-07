@@ -230,7 +230,7 @@ export class EagerMoeMlp extends nn.Module<[Value, Value], Value> {
     const packed = topk(this.router.forward(xn), 4); // [T, 8]: 4 ids ‖ 4 weights, on GPU
 
     if (experts.quantization) {
-      const act = moeUp(
+      const gluLin = moeUp(
         xn,
         packed,
         {
@@ -240,9 +240,9 @@ export class EagerMoeMlp extends nn.Module<[Value, Value], Value> {
         },
         experts.quantization.gateUp,
       );
-      // moeDown adds the residual.
+      // moeDown applies the SwiGLU and adds the residual.
       return moeDown(
-        act,
+        gluLin,
         packed,
         {
           w: experts.down_proj.value,
