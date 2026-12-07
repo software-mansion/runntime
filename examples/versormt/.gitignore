@@ -1,4 +1,0 @@
-node_modules/
-dist/
-# config.json, tokenizer.json and model.f16.safetensors: see README.md
-public/model/
