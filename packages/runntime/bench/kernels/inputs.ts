@@ -178,8 +178,22 @@ export function tiledExpertWeight(
   return { w, scales: version.upload(scales, mat(e, n)), bias: version.upload(part, mat(e, n)) };
 }
 
+/** topk's packed [tokens, 8] output from recorded expert ids, base64 of one
+ *  byte per id, 4 per token, with equal gate weights. */
+export function recordedRoute(base64: string): Float32Array {
+  const ids = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  const route = new Float32Array(ids.length * 2);
+  for (let i = 0; i < ids.length; i++) {
+    const t = Math.floor(i / 4);
+    route[t * 8 + (i % 4)] = ids[i]!;
+    route[t * 8 + 4 + (i % 4)] = 0.25;
+  }
+  return route;
+}
+
 /** topk's packed [tokens, 8] output over `experts` experts: 4 expert ids,
- *  then 4 gate weights. */
+ *  then 4 gate weights. No expert repeats within about 32 tokens, which real
+ *  text never does: the worst case for the experts' weights in cache. */
 export function expertRoute(tokens: number, experts: number): Float32Array {
   const route = new Float32Array(tokens * 8);
   for (let t = 0; t < tokens; t++) {

@@ -10,8 +10,10 @@ import {
   mat,
   quantWeight,
   randMat,
+  recordedRoute,
   tiledExpertWeight,
 } from './inputs.ts';
+import { PRIVACY_FILTER_ROUTES } from './privacyFilterRoutes.ts';
 
 type Float = 'f32' | 'f16';
 type Act = 'gelu' | 'silu' | 'tanh' | 'relu';
@@ -122,13 +124,20 @@ interface TiledLib {
 const readsTiles = (version: Version) => version.lib.moeUp.length === 5;
 const tiledOpts = { bits: MOE.bits, groupSize: MOE.k };
 
-function moeUp(name: string, tokens: number): AbCase {
+/** A route [tokens, 8]: recorded from real text, or `expertRoute`'s worst case
+ *  when none is given. */
+function moeRoute(version: Version, tokens: number, recorded?: string): Value {
+  const route = recorded ? recordedRoute(recorded) : expertRoute(tokens, MOE.experts);
+  return version.upload(route, mat(route.length / 8, 8));
+}
+
+function moeUp(name: string, tokens: number, recorded?: string): AbCase {
   return {
     name,
     build: (version) => {
       const dims = [MOE.experts, MOE.k, 2 * MOE.n] as const;
       const x = randMat(version, tokens, MOE.k);
-      const route = version.upload(expertRoute(tokens, MOE.experts), mat(tokens, 8));
+      const route = moeRoute(version, tokens, recorded);
       const bias = version.rand(MOE.experts * 2 * MOE.n);
       if (readsTiles(version)) {
         const glu = tiledExpertWeight(version, dims, [0, MOE.n], MOE.bits, bias);
@@ -142,13 +151,13 @@ function moeUp(name: string, tokens: number): AbCase {
   };
 }
 
-function moeDown(name: string, tokens: number): AbCase {
+function moeDown(name: string, tokens: number, recorded?: string): AbCase {
   return {
     name,
     build: (version) => {
       const dims = [MOE.experts, MOE.k, MOE.n] as const;
       const act = randMat(version, tokens * 4, MOE.k);
-      const route = version.upload(expertRoute(tokens, MOE.experts), mat(tokens, 8));
+      const route = moeRoute(version, tokens, recorded);
       const bias = version.rand(MOE.experts * MOE.n);
       const residual = randMat(version, tokens, MOE.n);
       if (readsTiles(version)) {
@@ -351,9 +360,30 @@ abSuite('matmul', [
   // matmulGather: one expert per row.
   gather('matmulGather f32, privacy-filter [64,640], 16 experts', 64, 16, 640, 640),
 
-  // moeUp and moeDown: quantized experts routed by topk, one route each.
-  moeUp('moeUp int8, privacy-filter 220 tokens [220,640]×128·[640,1280]', 220),
-  moeDown('moeDown int8, privacy-filter 220 tokens [880,640]×128·[640,640]', 220),
+  // moeUp and moeDown: quantized experts routed by topk. Routes recorded from
+  // real text, and one with no expert reuse, the worst case for the cache.
+  moeUp(
+    'moeUp int8, privacy-filter real route 220 tokens',
+    220,
+    PRIVACY_FILTER_ROUTES.disclaimer220,
+  ),
+  moeUp(
+    'moeUp int8, privacy-filter real route 2000 tokens',
+    2000,
+    PRIVACY_FILTER_ROUTES.disclaimer2000,
+  ),
+  moeUp('moeUp int8, privacy-filter no expert reuse 220 tokens', 220),
+  moeDown(
+    'moeDown int8, privacy-filter real route 220 tokens',
+    220,
+    PRIVACY_FILTER_ROUTES.disclaimer220,
+  ),
+  moeDown(
+    'moeDown int8, privacy-filter real route 2000 tokens',
+    2000,
+    PRIVACY_FILTER_ROUTES.disclaimer2000,
+  ),
+  moeDown('moeDown int8, privacy-filter no expert reuse 220 tokens', 220),
 
   // argmaxDot: greedy next token.
   argmaxDot('argmaxDot, Moonshine-tiny vocab [32768,288]', 32768, 288),
