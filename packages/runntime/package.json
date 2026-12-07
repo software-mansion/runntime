@@ -54,8 +54,7 @@
     "test:unit": "vitest run --project unit",
     "test:gpu": "vitest run --project gpu",
     "test:parity": "vitest run --config vitest.parity.config.ts",
-    "bench:ab": "node bench/cli.ts",
-    "bench:ort": "vitest run --config bench/ort/vitest.config.ts"
+    "bench:ab": "node bench/cli.ts"
   },
   "dependencies": {
     "@huggingface/tokenizers": "^0.1.3",
@@ -75,7 +74,6 @@
     "@types/node": "^25.9.2",
     "@vitest/browser-playwright": "^5.0.4",
     "@webgpu/types": "^0.1.60",
-    "onnxruntime-web": "1.31.1",
     "playwright": "^1.64.0",
     "tsdown": "^0.23.0",
     "typegpu": "^0.12.5",
