@@ -103,15 +103,32 @@ export function createTranslator(model: VersorMT, root: TgpuRoot): Translator {
 
     const t0 = performance.now();
     const emb = act(model.embed(source), [n, cfg.embeddingDim]);
-    const memory = model.encode(emb, x, y, slice(encCos, 0, 0, n), slice(encSin, 0, 0, n));
-    const cross = model.crossKV(memory, y);
-    evalValues(
-      cross.flatMap((c) => [c.k, c.v]),
-      ex,
-    );
-    emb.buffer.destroy();
-    const encodeMs = performance.now() - t0;
+    try {
+      const memory = model.encode(emb, x, y, slice(encCos, 0, 0, n), slice(encSin, 0, 0, n));
+      const cross = model.crossKV(memory, y);
+      evalValues(
+        cross.flatMap((c) => [c.k, c.v]),
+        ex,
+      );
+      const encodeMs = performance.now() - t0;
+      try {
+        return await decode(cross, encodeMs);
+      } finally {
+        release(cross);
+      }
+    } finally {
+      // Not before a readback: in a warm-up the encoder's submit waits for
+      // its pipelines to compile, and reads emb when it runs.
+      emb.buffer.destroy();
+      // Each source length leaves its own set of buffers in the pool.
+      ex.trim();
+    }
+  };
 
+  const decode = async (
+    cross: readonly { k: Value; v: Value }[],
+    encodeMs: number,
+  ): Promise<TranslateResult> => {
     const t1 = performance.now();
     const search = new BeamSearch(cfg);
     let pick: number[] | undefined;
@@ -173,7 +190,6 @@ export function createTranslator(model: VersorMT, root: TgpuRoot): Translator {
           topFromLogits(full!.subarray(r * vocabSize, (r + 1) * vocabSize), beam, banned),
       );
     }
-    release(cross);
     return {
       ids: search.result(),
       timings: { encodeMs, decodeMs: performance.now() - t1, steps: step },
