@@ -14,6 +14,7 @@ import {
   REVERB_INT4_PARITY,
   REVERB_INT8_PARITY,
 } from '../zoo/reverb/parity.manifest.ts';
+import { WHISPER_SMALL_INT8_PARITY, WHISPER_SMALL_PARITY } from '../zoo/whisper/parity.manifest.ts';
 import { covers, modelEntries, type ParityManifest } from './manifest.ts';
 
 const MANIFESTS: readonly ParityManifest[] = [
@@ -30,6 +31,8 @@ const MANIFESTS: readonly ParityManifest[] = [
   REVERB_FP16_PARITY,
   REVERB_INT8_PARITY,
   REVERB_INT4_PARITY,
+  WHISPER_SMALL_PARITY,
+  WHISPER_SMALL_INT8_PARITY,
 ];
 
 /** Families in `models` without a manifest, by the start of their entries'
