@@ -30,7 +30,7 @@ import {
   materialized,
   type LazyStateDict,
   type Value,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { requireTensor } from '../errors.ts';
 import type { VersorMTConfig } from './config.ts';
 
