@@ -18,7 +18,7 @@ import {
   reshape,
   topk,
   type Value,
-} from '../../core/index.ts';
+} from '../../core/internal.ts';
 import { ropeTables } from '../shared/rope.ts';
 import { BeamSearch, topFromBlocks, topFromLogits } from './beam.ts';
 import { ROPE_THETA, type SelfKV, type VersorMT } from './model.ts';

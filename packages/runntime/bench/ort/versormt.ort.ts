@@ -18,7 +18,7 @@ import {
   toArray,
   type F32Buffer,
   type Value,
-} from '../../src/core/index.ts';
+} from '../../src/core/internal.ts';
 import { writeF16, writeF32 } from '../../src/core/gpu/buffers.ts';
 import type { F16Buffer } from '../../src/core/kernels/common.ts';
 import { ropeTables } from '../../src/zoo/shared/rope.ts';
