@@ -45,7 +45,18 @@ export {
 } from './tasks/nlp/privacyFilter.ts';
 
 export {
+  createTranslation,
+  type TranslateOptions,
+  type Translation,
+  type TranslationLanguage,
+  type TranslationModel,
+} from './tasks/nlp/translation.ts';
+
+export {
   createSpeechToText,
+  type SpeechLanguage,
+  type SpeechLanguagesByArch,
+  type SpeechOptions,
   type SpeechStreamUpdate,
   type SpeechToText,
   type SpeechToTextArch,

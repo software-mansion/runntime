@@ -12,6 +12,7 @@ import {
   gatherRowsFrom,
   layerNorm,
   matmul,
+  matmulGather,
   reshape,
   rmsNorm,
   sdpa,
@@ -169,9 +170,9 @@ async function scaleColumns(t: QuantTensor, groups: number, n: number): Promise<
   return out;
 }
 
-/** The FusedLinear each of its parts is in. Kept off the Linear: a Module
- *  field would register the FusedLinear as the part's child. */
-const FUSED_INTO = new WeakMap<Linear, FusedLinear>();
+/** The FusedLinear or RoutedLinear each of its parts is in. Kept off the
+ *  Linear: a Module field would register it as the part's child. */
+const FUSED_INTO = new WeakMap<Linear, FusedLinear | RoutedLinear>();
 
 /** Throws CHECKPOINT_MISMATCH unless `tensor` is `layer`'s weight in torch's
  *  [out, in]. Without it a square wrong-layout weight loads silently
@@ -221,7 +222,8 @@ export class Linear extends Module {
   weightScale?: Parameter;
   /** How the loaded weight is quantized, or undefined for a float weight. */
   private quantization?: { bits: 4 | 8; groupSize: number };
-  /** Whether a FusedLinear holds this layer's weight and bias. */
+  /** Whether a FusedLinear or RoutedLinear holds this layer's weight and
+   *  bias. */
   get fused(): boolean {
     return FUSED_INTO.has(this);
   }
@@ -270,17 +272,18 @@ export class Linear extends Module {
       { dims: [groups, n], data: () => scaleColumns(tensor, groups, n) },
     );
   }
-  /** A FusedLinear held outside the module tree is never loaded, so its
-   *  parts refuse the load. */
+  /** A FusedLinear or RoutedLinear held outside the module tree is never
+   *  loaded, so its parts refuse the load. */
   override fuseStateDict(
     _sd: LazyStateDict,
     paths: ReadonlyMap<AnyModule, readonly string[]>,
   ): void {
     const fusedInto = FUSED_INTO.get(this);
     if (fusedInto && !paths.has(fusedInto)) {
+      const kind = fusedInto.constructor.name;
       throw new Error(
-        `Linear at '${paths.get(this)?.[0]}': the FusedLinear over it is not in the module tree. ` +
-          'Assign the FusedLinear to a field of a module of the model',
+        `Linear at '${paths.get(this)?.[0]}': the ${kind} over it is not in the module tree. ` +
+          `Assign the ${kind} to a field of a module of the model`,
       );
     }
   }
@@ -432,6 +435,112 @@ export class FusedLinear extends Module {
   }
   forward(x: Value): Value {
     return this._stacked.forward(x);
+  }
+}
+
+/** Linears of one shape where each row of the input goes through one of
+ *  them, picked by an index on the GPU: out[i] = x[i] · W[e_i] + b[e_i], in
+ *  one matmulGather. The mixture-of-experts layer that runs only each
+ *  token's chosen expert.
+ *
+ *  Like FusedLinear, the parts stay the fields the checkpoint names and the
+ *  RoutedLinear is one more field:
+ *
+ *      experts = new nn.ModuleList([...].map(() => new SwiGLU(d, hidden)));
+ *      w13 = new nn.RoutedLinear(this.experts.items.map((e) => e.w13));
+ *
+ *  At load the parts' weights stack into [parts·in, out], and their biases
+ *  into [parts, out], zeros for a part without one. matmulGather runs floats
+ *  only, so quantized parts load dequantized, and loadStateDict warns about
+ *  them. outFeatures must be a multiple of 4.
+ *
+ *  The parts only name the tensors: their parameters are never loaded, and a
+ *  part's own forward() throws. */
+export class RoutedLinear extends Module<[Value, Value], Value> {
+  /** [parts·in, out] and [parts, out]. The underscores keep them out of the
+   *  module tree; storageParameters() names them. */
+  private readonly _weight: Parameter;
+  private readonly _bias: Parameter;
+  constructor(private readonly parts: readonly Linear[]) {
+    super();
+    const first = parts[0];
+    if (!first) throw new Error('RoutedLinear: needs at least one part');
+    for (const [i, part] of parts.entries()) {
+      if (parts.indexOf(part) !== i) throw new Error(`RoutedLinear: part ${i} is listed twice`);
+      if (part.inFeatures !== first.inFeatures || part.outFeatures !== first.outFeatures) {
+        throw new Error(
+          `RoutedLinear: part ${i} is ${part.inFeatures}→${part.outFeatures}, ` +
+            `part 0 ${first.inFeatures}→${first.outFeatures}; need one shape`,
+        );
+      }
+      if (part.activation) {
+        throw new Error(`RoutedLinear: part ${i} has the activation '${part.activation}'`);
+      }
+      if (part.fused) throw new Error(`RoutedLinear: part ${i} is already in another layer`);
+    }
+    if (first.outFeatures % 4 !== 0) {
+      throw new Error(`RoutedLinear: outFeatures ${first.outFeatures} must be a multiple of 4`);
+    }
+    for (const part of parts) FUSED_INTO.set(part, this);
+    const { inFeatures, outFeatures } = first;
+    this._weight = new Parameter(matrix(parts.length * inFeatures, outFeatures));
+    this._bias = new Parameter(matrix(parts.length, outFeatures));
+  }
+  override *storageParameters(prefix = ''): Generator<readonly [string, Parameter]> {
+    for (const [name, p] of [
+      ['weight', this._weight],
+      ['bias', this._bias],
+    ] as const) {
+      p.qualifiedName = prefix ? `${prefix}.${name}` : name;
+      yield [p.qualifiedName, p];
+    }
+  }
+  override fuseStateDict(
+    sd: LazyStateDict,
+    paths: ReadonlyMap<AnyModule, readonly string[]>,
+  ): void {
+    const [prefix = '', alias] = paths.get(this) ?? [];
+    if (alias !== undefined) {
+      throw new Error(
+        `RoutedLinear: held in two fields, '${prefix}' and '${alias}'. Keep it in one`,
+      );
+    }
+    const weights: LazyTensor[] = [];
+    const biases: LazyTensor[] = [];
+    for (const [i, part] of this.parts.entries()) {
+      const [path, second] = paths.get(part) ?? [];
+      if (path === undefined) {
+        throw new Error(
+          `RoutedLinear at '${prefix}': part ${i} of ${this.parts.length} is not in the module ` +
+            'tree. Assign every part to a field of a module of the model',
+        );
+      }
+      if (second !== undefined) {
+        throw new Error(
+          `RoutedLinear at '${prefix}': part ${i} is held in two fields, '${path}' and ` +
+            `'${second}'. Keep it in one`,
+        );
+      }
+      const name = `${path}.weight`;
+      const tensor = sd.tensors.get(name);
+      if (!tensor) return; // a missing key is reported by the key check
+      checkTorchLayout(name, tensor, part);
+      if (tensor.kind === 'quant') (sd.quantizedAsFloat ??= []).push(`${name} (RoutedLinear)`);
+      weights.push(transposeWeight(tensor.kind === 'quant' ? dequantize(tensor) : tensor));
+      if (!part.bias) {
+        biases.push(derive([part.outFeatures], [], () => new Float32Array(part.outFeatures)));
+        continue;
+      }
+      const bias = sd.tensors.get(`${path}.bias`);
+      if (!bias) return;
+      biases.push(bias);
+    }
+    sd.tensors.set(`${prefix}.weight`, concatRows(weights));
+    sd.tensors.set(`${prefix}.bias`, concatRows(biases));
+  }
+  /** Row i of x through part idx[i]; idx is f32 [rows, 1]. */
+  forward(x: Value, idx: Value): Value {
+    return matmulGather(x, this._weight.value, idx, { bias: this._bias.value });
   }
 }
 
