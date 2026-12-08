@@ -8,13 +8,19 @@ import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '.
 const { root, ex } = await gpu();
 
 /** out[r, c] = x[r, c] · silu(x[r, F + c]) for x [rows, 2F], in f64: hidden
- *  first, gate second, as HF's fc1(x).chunk(2). */
-function swigluChunkRef(x: Float32Array, rows: number, half: number): Float64Array {
+ *  first, gate second, as HF's fc1(x).chunk(2). gateFirst swaps the halves. */
+function swigluChunkRef(
+  x: Float32Array,
+  rows: number,
+  half: number,
+  gateFirst = false,
+): Float64Array {
   const out = new Float64Array(rows * half);
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < half; c++) {
-      const hidden = x[r * 2 * half + c]!;
-      const gate = x[r * 2 * half + half + c]!;
+      const first = x[r * 2 * half + c]!;
+      const second = x[r * 2 * half + half + c]!;
+      const [hidden, gate] = gateFirst ? [second, first] : [first, second];
       out[r * half + c] = (hidden * gate) / (1 + Math.exp(-gate));
     }
   }
@@ -24,29 +30,40 @@ function swigluChunkRef(x: Float32Array, rows: number, half: number): Float64Arr
 /** f32: an exp and a division. f16 output adds 2^-11 relative. */
 const TOLERANCE = { f32: { atol: 1e-6, rtol: 1e-5 }, f16: { atol: 1e-3, rtol: 2e-3 } };
 
-async function checkSwigluChunk(rows: number, half: number, dtype: 'f32' | 'f16', scale = 4) {
+async function checkSwigluChunk(
+  rows: number,
+  half: number,
+  dtype: 'f32' | 'f16',
+  gateFirst = false,
+  scale = 4,
+) {
   const scaled = randomF32(rows * 2 * half, 1).map((v) => scale * v);
   const x = dtype === 'f16' ? roundF16(scaled) : scaled;
-  const y = swigluChunk(upload(root, x, { ...matrix(rows, 2 * half), dtype }));
+  const y = swigluChunk(upload(root, x, { ...matrix(rows, 2 * half), dtype }), { gateFirst });
   expect(y.shape).toEqual({ ...matrix(rows, half), dtype });
-  expectClose(await toArray(y, ex), swigluChunkRef(x, rows, half), TOLERANCE[dtype]);
+  expectClose(await toArray(y, ex), swigluChunkRef(x, rows, half, gateFirst), TOLERANCE[dtype]);
 }
 
 describe('swigluChunk kernel', () => {
   // One route: a thread per output element.
   it.for(
     (['f32', 'f16'] as const).flatMap((dtype) =>
-      [
-        { name: '1×1 out', rows: 1, half: 1 },
-        { name: 'odd sizes', rows: 3, half: 7 },
-        { name: 'one past a workgroup', rows: 1, half: 65 },
-        { name: 'many rows', rows: 300, half: 96 },
-      ].map((c) => ({ dtype, ...c })),
+      [false, true].flatMap((gateFirst) =>
+        [
+          { name: '1×1 out', rows: 1, half: 1 },
+          { name: 'odd sizes', rows: 3, half: 7 },
+          { name: 'one past a workgroup', rows: 1, half: 65 },
+          { name: 'many rows', rows: 300, half: 96 },
+        ].map((c) => ({ dtype, gateFirst, ...c })),
+      ),
     ),
-  )('$dtype $name: [$rows, 2·$half]', async ({ dtype, rows, half }, ctx) => {
-    if (dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
-    await checkSwigluChunk(rows, half, dtype);
-  });
+  )(
+    '$dtype gateFirst=$gateFirst $name: [$rows, 2·$half]',
+    async ({ dtype, gateFirst, rows, half }, ctx) => {
+      if (dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
+      await checkSwigluChunk(rows, half, dtype, gateFirst);
+    },
+  );
 
   // The gate's exp(−gate) overflows f32 past −88; silu then goes to −0, not NaN.
   it('saturates for gates far from 0', async () => {

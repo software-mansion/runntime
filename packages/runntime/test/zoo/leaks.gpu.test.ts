@@ -19,6 +19,8 @@ import { createMinilmEmbedCore } from '../../src/zoo/minilm/embedCore.ts';
 import { MinilmModel } from '../../src/zoo/minilm/model.ts';
 import { MobileNetV4Model } from '../../src/zoo/mobilenetv4/model.ts';
 import { createLogitsRunner } from '../../src/zoo/privacy-filter/detector.ts';
+import { VersorMT } from '../../src/zoo/versormt/model.ts';
+import { createTranslator } from '../../src/zoo/versormt/translator.ts';
 import { EagerModel as PrivacyFilterModel } from '../../src/zoo/privacy-filter/model.ts';
 import { buffersSince, gpu, liveBuffers, randomF32, repeated, requireFeature } from '../gpu.ts';
 import { CFG as HIGGS_ENCODER_CFG } from './higgs/encoderCheckpoint.ts';
@@ -61,6 +63,29 @@ const TINY_MNV4 = {
   numClasses: 10,
   inputSize: 32,
 } as const;
+
+/** versorMT with one layer each side, width 16, a 64-token vocabulary and
+ *  16 positions: enough steps for the beams to reorder. */
+const TINY_VERSORMT = {
+  languages: ['de', 'en'],
+  vocabSize: 64,
+  embeddingDim: 8,
+  dModel: 16,
+  heads: 2,
+  encoderLayers: 1,
+  encoderLoops: 2,
+  encoderFf: 16,
+  decoderLayers: 1,
+  moe: { shared: 16, expert: 16, experts: 3 },
+  emptyRows: [1],
+  maxLength: 16,
+  bos: 1,
+  eos: 2,
+  unk: 0,
+  beam: 4,
+  noRepeatNgram: 3,
+  lengthPenaltyAlpha: 0.6,
+};
 
 /** The Higgs decoder with one upsampling block and 8 channels. */
 const TINY_HIGGS = {
@@ -246,6 +271,21 @@ const CASES: LeakCase[] = [
     },
   },
   { name: 'Privacy Filter', build: tinyPrivacyFilter },
+  {
+    name: 'versorMT',
+    build(root) {
+      const model = new VersorMT(TINY_VERSORMT);
+      loadRandomWeights(model, root);
+      const translator = createTranslator(model, root);
+      return {
+        call: () => translator.translate([5, 6, 7], 'de', 'en'),
+        dispose: () => {
+          translator.dispose();
+          model.dispose();
+        },
+      };
+    },
+  },
 ];
 
 describe.for(CASES)('$name', ({ build, needs, leftOnDispose = [], leftPerCall = [] }) => {
@@ -299,4 +339,31 @@ it('Privacy Filter keeps the buffers of the last length only', async () => {
   } finally {
     runner.dispose();
   }
+});
+
+it('versorMT frees a failed translation', async () => {
+  const { root } = await gpu();
+  // A throwaway run first, as above.
+  const first = new VersorMT(TINY_VERSORMT);
+  loadRandomWeights(first, root);
+  const warm = createTranslator(first, root);
+  await warm.translate([5, 6, 7], 'de', 'en');
+  warm.dispose();
+  first.dispose();
+
+  const before = liveBuffers();
+  const model = new VersorMT(TINY_VERSORMT);
+  loadRandomWeights(model, root);
+  const translator = createTranslator(model, root);
+  // The third step throws after its embeddings are uploaded and the caches
+  // reordered.
+  const stepLogits = model.stepLogits.bind(model);
+  model.stepLogits = (...args) => {
+    if (args[6] === 2) throw new Error('step failed');
+    return stepLogits(...args);
+  };
+  await expect(translator.translate([5, 6, 7], 'de', 'en')).rejects.toThrow('step failed');
+  translator.dispose();
+  model.dispose();
+  expect(buffersSince(before)).toEqual([]);
 });

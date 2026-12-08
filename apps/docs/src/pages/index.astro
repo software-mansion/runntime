@@ -76,10 +76,11 @@ const zooSample = zooSampleSource.split('// ---cut---\n')[1]!.trim();
 const tasks = [
   ['Embedding', 'createEmbedder', 'EmbeddingGemma 2, all-MiniLM-L6-v2', 'zoo/embedding/'],
   ['Privacy filter', 'createPrivacyFilter', 'OpenAI privacy-filter (int8)', 'zoo/privacy-filter/'],
+  ['Translation', 'createTranslation', 'versorMT-EU10', 'zoo/translation/'],
   [
     'Speech to text',
     'createSpeechToText',
-    'Moonshine tiny / base, streaming tiny',
+    'Moonshine tiny / base, streaming tiny, Whisper tiny / base / small',
     'zoo/speech-to-text/',
   ],
   ['Text to speech', 'createTextToSpeech', 'Reverb-TTS', 'zoo/text-to-speech/'],
@@ -309,7 +310,7 @@ const speedupBar = (ratio: string) => `${(100 * (parseFloat(ratio) - 1)) / (spee
           <div class="part-text">
             <h2 id="models-title">Supported models</h2>
             <p class="part-lead">
-              The zoo package currently supports 19 models across 9 tasks, each loaded with one
+              The zoo package currently supports 22 models across 9 tasks, each loaded with one
               function call.
             </p>
           </div>

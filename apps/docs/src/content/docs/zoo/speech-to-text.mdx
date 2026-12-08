@@ -10,7 +10,9 @@ notes, live captions, voice commands and searching through recordings.
 
 `createSpeechToText` runs
 [Moonshine](https://huggingface.co/software-mansion/runntime-moonshine), in
-the classic or the streaming family.
+the classic or the streaming family, for English, and
+[Whisper](https://huggingface.co/software-mansion/runntime-whisper) tiny,
+base and small for 99 languages.
 
 ## Quick start
 
@@ -38,6 +40,30 @@ Record a few words. The clip is captured as mono PCM at 16 kHz and passed
 to `transcribe()`, on your GPU.
 
 <Transcribe client:only="react" />
+
+## Other languages
+
+Load Whisper and pass the language spoken to each call, as its ISO 639-1
+code (Hawaiian is `haw`, Javanese `jw`). One loaded model serves every
+language, so switching costs nothing.
+
+```ts twoslash
+declare const audio: Float32Array;
+// ---cut---
+import { createSpeechToText, models } from 'runntime/zoo';
+
+const stt = await createSpeechToText(models.speechToText.WHISPER.SMALL.DEFAULT);
+
+const text = await stt.transcribe(audio, { language: 'pl' });
+console.log(text); // "Chociaż ta kępa mchów rosła nad samym strumykiem..."
+```
+
+`language` takes one of Whisper's 99 codes, listed under `whisper` in
+[`SpeechLanguagesByArch`](/api/zoo/interfaces/speechlanguagesbyarch/#whisper),
+default `'en'`. `stream({ language })` takes it too. Moonshine speaks
+English only: on a runner loaded from a Moonshine entry of
+`models.speechToText` TypeScript rejects any other language, and at run
+time it throws an `INVALID_ARGUMENT`.
 
 ## Live microphone
 
@@ -95,8 +121,8 @@ function createSpeechToText(
 ): Promise<SpeechToText>;
 
 interface SpeechToText {
-  transcribe(audio: Float32Array): Promise<string>;
-  stream(): AsyncIterable<SpeechStreamUpdate>;
+  transcribe(audio: Float32Array, options?: SpeechOptions): Promise<string>;
+  stream(options?: SpeechOptions): AsyncIterable<SpeechStreamUpdate>;
   streamInsert(samples: Float32Array): void;
   streamStop(): void;
   dispose(): void;
@@ -106,11 +132,17 @@ interface SpeechStreamUpdate {
   readonly committed: string;
   readonly nonCommitted: string;
 }
+
+interface SpeechOptions {
+  // A code Whisper takes. On Moonshine only 'en'.
+  readonly language?: SpeechLanguage;
+}
 ```
 
-- `transcribe(audio)` takes mono samples at 16 kHz and returns the text.
-  Long clips are split on quiet moments and transcribed piece by piece. A
-  clip shorter than one model frame gives an empty string.
+- `transcribe(audio, { language })` takes mono samples at 16 kHz and
+  returns the text, see [Other languages](#other-languages).
+  Long clips are split on quiet moments and transcribed piece by piece. On
+  Moonshine, a clip shorter than one model frame gives an empty string.
 - `stream()` starts live transcription. Loop over the result with
   `for await` to get every update, see [Live microphone](#live-microphone).
   `committed` is text that will not change again, `nonCommitted` is the
@@ -156,12 +188,13 @@ The first argument is the model config, a plain object with the fields
 below. `models` holds ready-made ones for each size: `DEFAULT`, the f16
 weights run in f16 where the device has `shader-f16` and in f32 elsewhere;
 `F16`, the same file with f16 forced; `F32`, the f32 weights, twice the
-download, run in f32. Pass one as is, copy it with a field changed, or
-point at your own files.
+download, run in f32. Whisper has `DEFAULT` and `INT8`, the int8 weights,
+and `F16`. Pass one as is, copy it with a field changed, or point at your
+own files.
 
 ```ts
 interface SpeechToTextModel {
-  readonly arch?: 'moonshine' | 'moonshine-streaming';
+  readonly arch?: 'moonshine' | 'moonshine-streaming' | 'whisper';
   readonly modelPath?: ModelPath;
   readonly tokenizerPath?: string;
   readonly dtype?: 'f32' | 'f16';
@@ -181,6 +214,9 @@ await createSpeechToText(models.speechToText.MOONSHINE.BASE.DEFAULT);
 // The streaming family.
 await createSpeechToText(models.speechToText.MOONSHINE_STREAMING.TINY.DEFAULT);
 
+// Whisper, for the languages Moonshine does not speak.
+await createSpeechToText(models.speechToText.WHISPER.SMALL.DEFAULT);
+
 // Your own copy of the files.
 await createSpeechToText({
   modelPath: '/models/moonshine/model.safetensors',
@@ -188,8 +224,8 @@ await createSpeechToText({
 });
 ```
 
-- **arch** - `'moonshine'` (default) or `'moonshine-streaming'`. Picks the
-  model family and the default files.
+- **arch** - `'moonshine'` (default), `'moonshine-streaming'` or
+  `'whisper'`. Picks the model family and the default files.
 - **modelPath** - the weights, a `model.safetensors` file. The original
   file from the Hub works as is. The model size is read from the file.
 - **tokenizerPath** - the `tokenizer.json` file next to it.
@@ -197,8 +233,13 @@ await createSpeechToText({
   half the GPU memory, and needs a device with `shader-f16`. Default: `f16`
   where the device has it, `f32` elsewhere. Either loads any weight file.
 
-Every field is optional. A missing one comes from the family's `TINY.DEFAULT`
-entry.
+Every field is optional. A missing one comes from the family's default
+entry: `TINY.DEFAULT` for Moonshine, `SMALL.DEFAULT` for Whisper.
+
+In f32 Whisper small binds a 159 MB token embedding, past the 128 MiB a device
+gives one storage binding by default: on a device without `shader-f16`, or
+with `dtype: 'f32'`, the load throws `UNSUPPORTED_DEVICE` unless `tgpu.init`
+requested a higher `maxStorageBufferBindingSize`.
 
 ## Loading options
 
@@ -243,8 +284,11 @@ const stt = await createSpeechToText(models.speechToText.MOONSHINE.TINY.DEFAULT,
 
 ## Supported models
 
-| Model                                                                                            | Config                                         | Language | Parameters | Weights                |
-| ------------------------------------------------------------------------------------------------ | ---------------------------------------------- | -------- | ---------- | ---------------------- |
-| [moonshine-tiny](https://huggingface.co/software-mansion/runntime-moonshine)                     | `models.speechToText.MOONSHINE.TINY`           | English  | 27M        | f16 54 MB, f32 108 MB  |
-| [moonshine-base](https://huggingface.co/software-mansion/runntime-moonshine)                     | `models.speechToText.MOONSHINE.BASE`           | English  | 61M        | f16 123 MB, f32 246 MB |
-| [moonshine-streaming-tiny](https://huggingface.co/software-mansion/runntime-moonshine-streaming) | `models.speechToText.MOONSHINE_STREAMING.TINY` | English  | 34M        | f16 88 MB, f32 176 MB  |
+| Model                                                                                            | Config                                         | Language                         | Parameters | Weights                 |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------- | -------------------------------- | ---------- | ----------------------- |
+| [moonshine-tiny](https://huggingface.co/software-mansion/runntime-moonshine)                     | `models.speechToText.MOONSHINE.TINY`           | English                          | 27M        | f16 54 MB, f32 108 MB   |
+| [moonshine-base](https://huggingface.co/software-mansion/runntime-moonshine)                     | `models.speechToText.MOONSHINE.BASE`           | English                          | 61M        | f16 123 MB, f32 246 MB  |
+| [moonshine-streaming-tiny](https://huggingface.co/software-mansion/runntime-moonshine-streaming) | `models.speechToText.MOONSHINE_STREAMING.TINY` | English                          | 34M        | f16 88 MB, f32 176 MB   |
+| [whisper-tiny](https://huggingface.co/software-mansion/runntime-whisper)                         | `models.speechToText.WHISPER.TINY`             | [99 languages](#other-languages) | 39M        | int8 60 MB, f16 76 MB   |
+| [whisper-base](https://huggingface.co/software-mansion/runntime-whisper)                         | `models.speechToText.WHISPER.BASE`             | [99 languages](#other-languages) | 74M        | int8 103 MB, f16 145 MB |
+| [whisper-small](https://huggingface.co/software-mansion/runntime-whisper)                        | `models.speechToText.WHISPER.SMALL`            | [99 languages](#other-languages) | 244M       | int8 296 MB, f16 484 MB |

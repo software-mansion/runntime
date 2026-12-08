@@ -82,8 +82,11 @@ export const matmulSpec = defineSpec({
       const tiledOk = m >= MATMUL_TILED_MIN_M && matmulTiledVec4Eligible(k, n);
       if (smallMEligible(m, n, ctx.subgroupsOk) && !(tiledOk && n >= TILED_MIN_N_FEW_ROWS)) {
         route = 'smallm';
+      } else if (m === 1 && matmulGemvVec4Eligible(n)) {
+        // Only the vec4 single-row kernel folds an activation.
+        route = 'gemvVec4';
       } else if (m === 1 && attrs.act === 0) {
-        route = matmulGemvVec4Eligible(n) ? 'gemvVec4' : 'gemv';
+        route = 'gemv';
       } else if (tiledOk) route = 'tiledVec4';
       else if (!f16 && m >= MATMUL_TILED_MIN_M) route = 'tiled';
     }
@@ -321,9 +324,14 @@ export const argmaxDotSpec = defineSpec({
   cfg: (node) => ({
     cols: node.pending!.inputs[0]!.shape.dims![1]!,
     inF16: node.pending!.inputs[1]!.shape.dtype === 'f16',
+    hasBias: node.pending!.inputs.length > 2 ? 1 : 0,
   }),
   pipeline: (root, _dtype, cfg) => ({
-    partial: createArgmaxDotPipeline(root, { cols: cfg.cols }, elemFor(cfg.inF16 ? 'f16' : 'f32')),
+    partial: createArgmaxDotPipeline(
+      root,
+      { cols: cfg.cols, hasBias: cfg.hasBias },
+      elemFor(cfg.inF16 ? 'f16' : 'f32'),
+    ),
     reduce: createArgmaxDotReducePipeline(root),
   }),
   encode: ({ node, pipeline, inputs, out, ctx }) => {
@@ -334,7 +342,12 @@ export const argmaxDotSpec = defineSpec({
         ctx.root,
         pipeline.partial,
         w.dims![0]!,
-        { w: narrowFloat(inputs[0]!, w.dtype), x: narrowFloat(inputs[1]!, w.dtype), partials },
+        {
+          w: narrowFloat(inputs[0]!, w.dtype),
+          x: narrowFloat(inputs[1]!, w.dtype),
+          bias: inputs[2] && narrow(inputs[2], 'f32'),
+          partials,
+        },
         elemFor(w.dtype),
       ),
       argmaxDotReduceHandle(ctx.root, pipeline.reduce, { partials, out: narrow(out, 'f32') }),

@@ -101,6 +101,7 @@ const NN_EXPORTS = [
   'MultiHeadAttention',
   'Parameter',
   'RMSNorm',
+  'RoutedLinear',
   'Snake',
   'gpuUpload',
   'loadLazyStateDict',

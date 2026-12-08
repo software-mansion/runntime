@@ -6,7 +6,9 @@
  *  and one entry per hosted precision or size. The files live in the
  *  software-mansion `runntime-*` repos, one per model, laid out as
  *  `<size>/<precision>/model.safetensors` with `tokenizer.json` at the
- *  root where the model has one. Reverb loads from its own repo. */
+ *  root where the model has one. Reverb and versorMT load from their own
+ *  repos. Whisper small's DEFAULT needs shader-f16, or a device created
+ *  with a higher maxStorageBufferBindingSize. */
 
 import type { SpeechToTextModel } from './tasks/audio/speechToText.ts';
 import type { TextToSpeechModel } from './tasks/audio/textToSpeech.ts';
@@ -17,6 +19,7 @@ import type { ObjectDetectorModel } from './tasks/cv/objectDetection.ts';
 import type { KeypointDetectorModel } from './tasks/cv/keypointDetection.ts';
 import type { EmbedderModel } from './tasks/multimodal/embedding.ts';
 import type { PrivacyFilterModel } from './tasks/nlp/privacyFilter.ts';
+import type { TranslationModel } from './tasks/nlp/translation.ts';
 
 const HUB = 'https://huggingface.co/software-mansion';
 
@@ -68,6 +71,24 @@ const MOONSHINE_STREAMING_TINY = precisions('moonshine-streaming', 'tiny', {
   tokenizerPath: tokenizer('moonshine-streaming'),
 } satisfies SpeechToTextModel);
 
+/** DEFAULT, INT8 and F16 entries of one size of Whisper, which ships int8
+ *  and f16 files. */
+const whisper = (size: string) => {
+  const file = (precision: string) => ({
+    arch: 'whisper' as const,
+    modelPath: weights('whisper', size, precision),
+    tokenizerPath: tokenizer('whisper'),
+  });
+  return {
+    DEFAULT: file('int8'),
+    INT8: file('int8'),
+    F16: { ...file('f16'), dtype: 'f16' as const },
+  } satisfies Record<string, SpeechToTextModel>;
+};
+const WHISPER_TINY = whisper('tiny');
+const WHISPER_BASE = whisper('base');
+const WHISPER_SMALL = whisper('small');
+
 const PRIVACY_FILTER_INT8 = {
   modelPath: weights('privacy-filter', 'base', 'int8g640'),
 } satisfies PrivacyFilterModel;
@@ -106,6 +127,17 @@ const REVERB_REPO = `${HUB}/Reverb-TTS/resolve/main/model`;
 const REVERB_CODEC = `${HUB}/higgs-audio-v2-tokenizer-Reverb/resolve/e0d9ccd2935d7f953764a83b09444dc0677a44a0/combined/safetensors/d8e8/model.safetensors`;
 /** Reverb weights in int4 or int8 under runntime/, or f16 or f32 under
  *  safetensors/. */
+/** versorMT ships one f32 file; DEFAULT runs it in f16 where the device
+ *  has shader-f16. */
+const VERSORMT_REPO = `${HUB}/versorMT-EU10/resolve/main`;
+const versormt = (dir: 'runntime/int8' | 'safetensors/fp16' | 'safetensors/fp32') =>
+  ({
+    modelPath: `${VERSORMT_REPO}/model/${dir}/model.safetensors`,
+    configPath: `${VERSORMT_REPO}/config.json`,
+    tokenizerPath: `${VERSORMT_REPO}/model/tokenizer.json`,
+  }) satisfies TranslationModel;
+const VERSORMT_EU10_FP16 = versormt('safetensors/fp16');
+
 const reverb = (dir: 'runntime/int4' | 'runntime/int8' | 'safetensors/fp16' | 'safetensors/fp32') =>
   ({
     modelPath: `${REVERB_REPO}/${dir}/model.safetensors`,
@@ -131,6 +163,23 @@ export const models = {
      *  int8 weights in groups of 640. The one hosted format. */
     PRIVACY_FILTER: { DEFAULT: PRIVACY_FILTER_INT8 },
   },
+  translation: {
+    /** versorMT-EU10: German, Greek, English, Spanish, French, Italian,
+     *  Dutch, Polish, Portuguese and Romanian, any one into any other. */
+    VERSORMT: {
+      /** 45M parameters. */
+      EU10: {
+        /** f16 weights, f16 math where the device has shader-f16. */
+        DEFAULT: VERSORMT_EU10_FP16,
+        /** f16 weights and f16 math, on a device with shader-f16. 89 MB. */
+        F16: { ...VERSORMT_EU10_FP16, dtype: 'f16' as const },
+        /** f32 weights and f32 math. 179 MB. */
+        F32: { ...versormt('safetensors/fp32'), dtype: 'f32' as const },
+        /** int8 weights. 69 MB. */
+        INT8: versormt('runntime/int8'),
+      },
+    },
+  },
   speechToText: {
     /** English. */
     MOONSHINE: {
@@ -143,6 +192,15 @@ export const models = {
     MOONSHINE_STREAMING: {
       /** 34M parameters. */
       TINY: MOONSHINE_STREAMING_TINY,
+    },
+    /** OpenAI's Whisper: 99 languages. */
+    WHISPER: {
+      /** 39M parameters. DEFAULT is the int8 file, 60 MB; F16 is 76 MB. */
+      TINY: WHISPER_TINY,
+      /** 74M parameters. DEFAULT is the int8 file, 103 MB; F16 is 145 MB. */
+      BASE: WHISPER_BASE,
+      /** 244M parameters. DEFAULT is the int8 file, 296 MB; F16 is 484 MB. */
+      SMALL: WHISPER_SMALL,
     },
   },
   textToSpeech: {
