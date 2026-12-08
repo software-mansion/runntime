@@ -1,4 +1,6 @@
 export {
+  WHISPER_TINY,
+  WHISPER_BASE,
   WHISPER_SMALL,
   LANGUAGE_TOKENS,
   type WhisperConfig,
