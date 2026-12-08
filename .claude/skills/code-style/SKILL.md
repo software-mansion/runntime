@@ -47,15 +47,24 @@ Short bad/good pairs are in [examples.md](examples.md).
 - Structure a model so its module tree matches the checkpoint: field
   names and nesting follow the state-dict keys, in their case
   (`self_attn`, `LayerNorm`, `model.decoder.embed_tokens`), so loading
-  needs no renames. A state-dict hook only builds derived tensors (a
-  table computed on the CPU, a norm offset added back), under the
-  checkpoint-named parent. Weights load as the checkpoint stores them: an
-  attention score scale goes to `sdpa`'s `scale`, never into q or k, and the
-  pairs a rope rotates go to `rope`'s `layout`, never into the order of
-  the q and k rows. Linears that read the same input and run as one matmul stay
-  the checkpoint's fields, with an `nn.FusedLinear` over them as one more
-  field: no hook stacks them. Moonshine, MiniLM and EmbeddingGemma 2 are
-  the examples.
+  needs no renames. Moonshine, MiniLM and EmbeddingGemma 2 are the
+  examples.
+- Weights load as the checkpoint stores them. A state-dict hook only
+  builds a derived tensor (a table computed on the CPU, a norm offset
+  added back), under the checkpoint-named parent, or drops a tensor the
+  model never reads. It never reorders, splits, stacks or transposes a
+  checkpoint weight to fit a kernel: that breaks quantized weights and
+  hides the model's layout in load code. Fit the forward to the weight
+  instead, and when core cannot run it, add the option or module to core:
+  - a score scale goes to `sdpa`'s `scale`, never into q or k;
+  - the pairs a rope rotates go to `rope`'s `layout`, never into the
+    order of the q and k rows;
+  - a fused projection stays one Linear and its output is sliced; a
+    gate-first SwiGLU weight runs `swigluChunk(x, { gateFirst: true })`;
+  - Linears that read the same input and run as one matmul get an
+    `nn.FusedLinear` over them as one more field;
+  - experts that each row picks one of get an `nn.RoutedLinear` over
+    them as one more field.
 - Keep a concept in one place. Two copies of the same logic drift apart.
 
 ## Types
@@ -118,5 +127,7 @@ Read your own diff and check:
 3. Does any comment talk about the past or repeat the code?
 4. Does any type assertion skip a check the compiler could make?
 5. Does it look like the code next to it?
+6. Does any state-dict hook move a checkpoint weight around instead of
+   building a derived tensor?
 
 Fix what you find, then finish.
