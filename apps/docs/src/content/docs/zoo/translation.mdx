@@ -27,7 +27,7 @@ translator.dispose();
 ```
 
 The engine must be set up first, see [Getting started](/zoo/getting-started/).
-The weights are 179 MB, so pass a cache in the
+The default weights are 89 MB, so pass a cache in the
 [loading options](#loading-options) to download them once.
 
 ## Methods
@@ -80,17 +80,19 @@ Example:
 ```ts twoslash
 import { createTranslation, models } from 'runntime/zoo';
 // ---cut---
-// f32 math, on any device.
-await createTranslation(models.translation.VERSORMT.EU10.F32);
+// int8 weights, the smallest download.
+await createTranslation(models.translation.VERSORMT.EU10.INT8);
 ```
 
-- **modelPath** - the weights, a `model.safetensors` file.
+- **modelPath** - the weights, a `model.safetensors` file in f32, f16 or
+  int8.
 - **configPath** - the model's `config.json`: its sizes, languages and
   decoding settings.
 - **tokenizerPath** - the `tokenizer.json`.
 - **dtype** - `f16` runs the model in half precision, for less memory
   traffic, and needs a device with `shader-f16`. `f32` runs everywhere.
-  Defaults to `f16` where the device has it.
+  Defaults to `f16` where the device has it. Either works with any of the
+  weight files.
 
 ## Loading options
 
@@ -135,6 +137,6 @@ const translator = await createTranslation(models.translation.VERSORMT.EU10.DEFA
 
 ## Supported models
 
-| Model                                                                  | Config                             | Languages                              | Parameters | Weights     |
-| ---------------------------------------------------------------------- | ---------------------------------- | -------------------------------------- | ---------- | ----------- |
-| [versorMT-EU10](https://huggingface.co/software-mansion/versorMT-EU10) | `models.translation.VERSORMT.EU10` | de, el, en, es, fr, it, nl, pl, pt, ro | 45M        | f32, 179 MB |
+| Model                                                                  | Config                             | Languages                              | Parameters | Weights                           |
+| ---------------------------------------------------------------------- | ---------------------------------- | -------------------------------------- | ---------- | --------------------------------- |
+| [versorMT-EU10](https://huggingface.co/software-mansion/versorMT-EU10) | `models.translation.VERSORMT.EU10` | de, el, en, es, fr, it, nl, pl, pt, ro | 45M        | int8 69 MB, f16 89 MB, f32 179 MB |
