@@ -37,7 +37,10 @@ export function createVersorMTTokenizer(json: unknown, cfg: VersorMTConfig): Ver
   return {
     encode: (text) => tokenizer.encode(text, { add_special_tokens: false }).ids,
     // SentencePiece keeps the text as written, French "sel ?" included.
+    // tokenizers.js throws on no ids; a translation can be empty.
     decode: (ids) =>
-      tokenizer.decode(ids, { skip_special_tokens: true, clean_up_tokenization_spaces: false }),
+      ids.length === 0
+        ? ''
+        : tokenizer.decode(ids, { skip_special_tokens: true, clean_up_tokenization_spaces: false }),
   };
 }
