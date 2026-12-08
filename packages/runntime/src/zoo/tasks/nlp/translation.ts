@@ -50,7 +50,7 @@ export interface TranslationModel {
   /** Precision on the GPU. `f16` runs the whole model in half precision,
    *  weights and activations, for half the memory traffic. Needs a device
    *  with `shader-f16`. Default: `f16` where the device has it, `f32`
-   *  elsewhere. Either loads the f32 file. */
+   *  elsewhere. Either loads any weight file. */
   readonly dtype?: 'f32' | 'f16';
 }
 

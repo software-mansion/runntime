@@ -1,7 +1,6 @@
 /** Parity manifest of versorMT-EU10: the reference repository's PyTorch
- *  model in f32, 30 sentences written for the test as inputs. F32 and F16
- *  load the hosted file of `models`; INT8 loads the file its tools/parity
- *  script writes into the references folder, as no int8 file is hosted. */
+ *  model in f32, 30 sentences written for the test as inputs. Every variant
+ *  loads its hosted file from `models`. */
 import { models } from '../../../src/zoo/models.ts';
 import {
   COSINE_WITHIN_F16_NOISE,
@@ -11,9 +10,7 @@ import {
 } from '../../parity/manifest.ts';
 
 const DEFAULTS = 'methodology default';
-const { F16, F32 } = models.translation.VERSORMT.EU10;
-/** The files under the references folder. */
-const WEIGHTS = 'versormt-eu10/weights';
+const { F16, F32, INT8 } = models.translation.VERSORMT.EU10;
 
 /** Level A for an f16 model: within three times the f16 noise in error, at
  *  most cos >= 0.999. Level B: the translations within 5 chrF points of the
@@ -84,7 +81,7 @@ export const VERSORMT_PARITY = {
     {
       // Every Linear in int8 but the experts and the router, f16 math.
       name: 'INT8',
-      config: { modelPath: `${WEIGHTS}/model.int8.safetensors`, dtype: 'f16' },
+      config: { ...INT8, dtype: 'f16' },
       thresholds: {
         ...HALF_THRESHOLDS,
         encoderCosineDistance: { ...HALF_THRESHOLDS.encoderCosineDistance, knownIssue: INT8_ISSUE },

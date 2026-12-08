@@ -130,11 +130,13 @@ const REVERB_CODEC = `${HUB}/higgs-audio-v2-tokenizer-Reverb/resolve/e0d9ccd2935
 /** versorMT ships one f32 file; DEFAULT runs it in f16 where the device
  *  has shader-f16. */
 const VERSORMT_REPO = `${HUB}/versorMT-EU10/resolve/main`;
-const VERSORMT_EU10 = {
-  modelPath: `${VERSORMT_REPO}/model/safetensors/fp32/model.safetensors`,
-  configPath: `${VERSORMT_REPO}/config.json`,
-  tokenizerPath: `${VERSORMT_REPO}/model/tokenizer.json`,
-} satisfies TranslationModel;
+const versormt = (dir: 'runntime/int8' | 'safetensors/fp16' | 'safetensors/fp32') =>
+  ({
+    modelPath: `${VERSORMT_REPO}/model/${dir}/model.safetensors`,
+    configPath: `${VERSORMT_REPO}/config.json`,
+    tokenizerPath: `${VERSORMT_REPO}/model/tokenizer.json`,
+  }) satisfies TranslationModel;
+const VERSORMT_EU10_FP16 = versormt('safetensors/fp16');
 
 const reverb = (dir: 'runntime/int4' | 'runntime/int8' | 'safetensors/fp16' | 'safetensors/fp32') =>
   ({
@@ -165,11 +167,16 @@ export const models = {
     /** versorMT-EU10: German, Greek, English, Spanish, French, Italian,
      *  Dutch, Polish, Portuguese and Romanian, any one into any other. */
     VERSORMT: {
-      /** 45M parameters, 179 MB. */
+      /** 45M parameters. */
       EU10: {
-        DEFAULT: VERSORMT_EU10,
-        F16: { ...VERSORMT_EU10, dtype: 'f16' as const },
-        F32: { ...VERSORMT_EU10, dtype: 'f32' as const },
+        /** f16 weights, f16 math where the device has shader-f16. */
+        DEFAULT: VERSORMT_EU10_FP16,
+        /** f16 weights and f16 math, on a device with shader-f16. 89 MB. */
+        F16: { ...VERSORMT_EU10_FP16, dtype: 'f16' as const },
+        /** f32 weights and f32 math. 179 MB. */
+        F32: { ...versormt('safetensors/fp32'), dtype: 'f32' as const },
+        /** int8 weights. 69 MB. */
+        INT8: versormt('runntime/int8'),
       },
     },
   },
