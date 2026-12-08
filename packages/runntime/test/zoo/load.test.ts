@@ -65,6 +65,14 @@ describe('countDownloads', () => {
     ]);
   });
 
+  it("counts versorMT by the config.json at its repo's root", () => {
+    const fetchFn = stubFetch();
+    countDownloads(models.translation.VERSORMT.EU10.DEFAULT.modelPath);
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([
+      `${HUB}/versorMT-EU10/resolve/main/config.json`,
+    ]);
+  });
+
   it('sends nothing for another URL or a RangeSource', () => {
     const fetchFn = stubFetch();
     countDownloads('https://example.com/runntime-yolo26/resolve/main/n/f16/model.safetensors');

@@ -152,6 +152,7 @@ export default defineConfig({
                     { label: 'Speech to text', slug: 'zoo/speech-to-text' },
                     { label: 'Text to speech', slug: 'zoo/text-to-speech' },
                     { label: 'Privacy filter', slug: 'zoo/privacy-filter' },
+                    { label: 'Translation', slug: 'zoo/translation' },
                     { label: 'Object detection', slug: 'zoo/object-detection' },
                     { label: 'Instance segmentation', slug: 'zoo/instance-segmentation' },
                     { label: 'Pose & keypoints', slug: 'zoo/pose-and-keypoints' },

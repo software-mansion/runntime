@@ -1,0 +1,142 @@
+---
+title: Translation
+description: Translate text between 10 European languages.
+---
+
+`createTranslation` translates text from one language into another, on
+your GPU. It runs
+[versorMT-EU10](https://huggingface.co/software-mansion/versorMT-EU10), one
+model that translates between any two of German, Greek, English, Spanish,
+French, Italian, Dutch, Polish, Portuguese and Romanian.
+
+## Quick start
+
+```ts twoslash
+import { createTranslation, models } from 'runntime/zoo';
+
+// 1. Load the model once. The weights download from the Hugging Face Hub.
+const translator = await createTranslation(models.translation.VERSORMT.EU10.DEFAULT);
+
+// 2. Translate a text.
+const text = await translator.translate('Gdzie jest dworzec kolejowy?', { from: 'pl', to: 'en' });
+console.log(text);
+// 'Where is the railway station?'
+
+// 3. Free the GPU memory when done.
+translator.dispose();
+```
+
+The engine must be set up first, see [Getting started](/zoo/getting-started/).
+The default weights are 89 MB, so pass a cache in the
+[loading options](#loading-options) to download them once.
+
+## Methods
+
+```ts
+function createTranslation(model?: TranslationModel, options?: LoadOptions): Promise<Translation>;
+
+interface Translation {
+  translate(text: string, options: TranslateOptions): Promise<string>;
+  dispose(): void;
+}
+
+interface TranslateOptions {
+  readonly from: TranslationLanguage;
+  readonly to: TranslationLanguage;
+}
+
+type TranslationLanguage = 'de' | 'el' | 'en' | 'es' | 'fr' | 'it' | 'nl' | 'pl' | 'pt' | 'ro';
+```
+
+- `translate(text, { from, to })` returns the text in `to`. `from` is the
+  language the text is in: the model does not detect it. A text of any
+  length works. It is translated one sentence at a time, and its line
+  breaks are kept.
+- `dispose()` frees the GPU memory.
+
+`translate` throws `INVALID_ARGUMENT` for an empty text, a language outside
+the list, or `from` equal to `to`. Calls made at the same time run one
+after another.
+
+## Options
+
+The first argument is the model config, a plain object with the fields
+below. Every field is optional: a missing one comes from
+`models.translation.VERSORMT.EU10.DEFAULT`.
+
+```ts
+interface TranslationModel {
+  readonly modelPath?: ModelPath;
+  readonly configPath?: string;
+  readonly tokenizerPath?: string;
+  readonly dtype?: 'f32' | 'f16';
+}
+
+type ModelPath = string | RangeSource; // a URL, or bytes you already have
+```
+
+Example:
+
+```ts twoslash
+import { createTranslation, models } from 'runntime/zoo';
+// ---cut---
+// int8 weights, the smallest download.
+await createTranslation(models.translation.VERSORMT.EU10.INT8);
+```
+
+- **modelPath** - the weights, a `model.safetensors` file in f32, f16 or
+  int8.
+- **configPath** - the model's `config.json`: its sizes, languages and
+  decoding settings.
+- **tokenizerPath** - the `tokenizer.json`.
+- **dtype** - `f16` runs the model in half precision, for less memory
+  traffic, and needs a device with `shader-f16`. `f32` runs everywhere.
+  Defaults to `f16` where the device has it. Either works with any of the
+  weight files.
+
+## Loading options
+
+The second argument controls the download and the warm-up run. Every field is optional.
+
+```ts
+interface LoadOptions {
+  cache?: WeightCache;
+  cacheId?: string;
+  onProgress?: (name: string, doneBytes: number, totalBytes: number) => void;
+  onBytes?: (chunkBytes: number) => void;
+  signal?: AbortSignal;
+  warmUp?: boolean;
+}
+```
+
+By default `create` runs the model once on a short input before it returns,
+so the kernels compile during the load and a GPU error fails the load.
+With `warmUp: false` it skips that run and returns sooner. The first call
+then pays the compile time, and a GPU error comes from that call as
+`EXECUTION_FAILED`.
+
+Example:
+
+```ts twoslash
+import { createOpfsCache, createTranslation, models } from 'runntime/zoo';
+
+const translator = await createTranslation(models.translation.VERSORMT.EU10.DEFAULT, {
+  cache: await createOpfsCache('my-app'),
+  onProgress: (name, done, total) => console.log(`${Math.round((100 * done) / total)}%`),
+});
+```
+
+- **cache** - keeps the downloaded weights in the browser, so the next
+  visit loads them without the network. `createOpfsCache(name)` is the
+  built-in one.
+- **onProgress** - called while the weights upload to the GPU, with the
+  tensor name, bytes done and bytes total. Use it for a progress bar.
+- **signal** - an `AbortSignal`. Abort it to stop the load between steps.
+  A step already running, like the download or the GPU upload, finishes
+  first.
+
+## Supported models
+
+| Model                                                                  | Config                             | Languages                              | Parameters | Weights                           |
+| ---------------------------------------------------------------------- | ---------------------------------- | -------------------------------------- | ---------- | --------------------------------- |
+| [versorMT-EU10](https://huggingface.co/software-mansion/versorMT-EU10) | `models.translation.VERSORMT.EU10` | de, el, en, es, fr, it, nl, pl, pt, ro | 45M        | int8 69 MB, f16 89 MB, f32 179 MB |
