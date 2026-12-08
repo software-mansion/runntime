@@ -1,7 +1,8 @@
 """versorMT-EU10 reference: the beam-search translations of SENTENCES, three
 in each language, each into another language, and for the first
 TEACHER_FORCED of them the encoder output and the logits of every decoder
-step, fed the reference's own translation, in f32.
+step, fed the reference's own translation, in f32. The same steps in f64 give
+the reference noise, and in f16 the f16 noise.
 
 The model code is not on PyPI: pass a clone of its inference repository
 (gl.swmansion.com/swm-ai/versormt-eu10). The weights are the private Hugging
@@ -179,6 +180,15 @@ def main() -> None:
     double = teacher_forced(model, sentences[:TEACHER_FORCED], bos)
     del model
     gc.collect()
+    # A fresh copy in f16 gives the f16 noise, its outputs as f32.
+    model, _ = load("cpu", str(folder))
+    model.half()
+    model.prepare()
+    half = [
+        (a.astype(np.float32), b.astype(np.float32)) for a, b in teacher_forced(model, sentences[:TEACHER_FORCED], bos)
+    ]
+    del model
+    gc.collect()
 
     tensors: dict[str, NDArray] = {}
     for i, s in enumerate(sentences):
@@ -202,6 +212,7 @@ def main() -> None:
             },
             "settings": {"teacherForced": TEACHER_FORCED, "int8": " ".join(INT8_ARGS)},
             "noise": noises(forced, double),
+            "noiseF16": noises(half, double),
         },
         ["torch", "sentencepiece", "tokenizers"],
         outputs={"translations": [s["output"] for s in sentences]},

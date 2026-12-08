@@ -1,17 +1,23 @@
 /** Parity manifest of versorMT-EU10: the reference repository's PyTorch
  *  model in f32, 30 sentences written for the test as inputs. The model is not in `models` yet, so the variants load the files
  *  its tools/parity script writes into the references folder. */
-import { COSINE_WITHIN_NOISE, WITHIN_NOISE, type ParityManifest } from '../../parity/manifest.ts';
+import {
+  COSINE_WITHIN_F16_NOISE,
+  COSINE_WITHIN_NOISE,
+  WITHIN_NOISE,
+  type ParityManifest,
+} from '../../parity/manifest.ts';
 
 const DEFAULTS = 'methodology default';
 /** The files under the references folder. */
 const WEIGHTS = 'versormt-eu10/weights';
 
-/** Level A for an f16 model: cos >= 0.999. Level B: the translations within
- *  5 chrF points of the reference's own. */
+/** Level A for an f16 model: within three times the f16 noise in error, at
+ *  most cos >= 0.999. Level B: the translations within 5 chrF points of the
+ *  reference's own. */
 const HALF_THRESHOLDS = {
-  encoderCosineDistance: { value: 1e-3, source: DEFAULTS },
-  logitsCosineDistance: { value: 1e-3, source: DEFAULTS },
+  encoderCosineDistance: COSINE_WITHIN_F16_NOISE,
+  logitsCosineDistance: COSINE_WITHIN_F16_NOISE,
   chrfDistance: {
     value: 5,
     source:
@@ -21,7 +27,7 @@ const HALF_THRESHOLDS = {
 
 /** Why the int8 file misses the f16 thresholds. */
 const INT8_ISSUE =
-  'int8 rounding of the encoder and attention weights moves the encoder output (1 − cos 6e-3) and flips a third of the translations; on the 6 bench sentences, PyTorch with the same int8 weights translates exactly as runntime does';
+  'int8 rounding of the encoder and attention weights moves the encoder output (1 − cos 6e-3) and the logits (1 − cos 5e-5), and flips a third of the translations; on the 6 bench sentences, PyTorch with the same int8 weights translates exactly as runntime does';
 
 export const VERSORMT_PARITY = {
   family: 'versormt-eu10',
@@ -79,6 +85,7 @@ export const VERSORMT_PARITY = {
       thresholds: {
         ...HALF_THRESHOLDS,
         encoderCosineDistance: { ...HALF_THRESHOLDS.encoderCosineDistance, knownIssue: INT8_ISSUE },
+        logitsCosineDistance: { ...HALF_THRESHOLDS.logitsCosineDistance, knownIssue: INT8_ISSUE },
         chrfDistance: { ...HALF_THRESHOLDS.chrfDistance, knownIssue: INT8_ISSUE },
       },
     },
