@@ -219,3 +219,56 @@ export function spanF1(
   });
   return (2 * matches) / total;
 }
+
+/** Character n-grams of chrF, up to this length. */
+const CHRF_ORDER = 6;
+/** chrF's β: recall weighs β² times as much as precision. */
+const CHRF_BETA = 2;
+
+/** chrF of `hypotheses` against `references`, in points from 0 to 100, as
+ *  sacrebleu's corpus `CHRF()` with its defaults computes it: character
+ *  n-grams of 1 to 6 code points with whitespace removed, the counts summed
+ *  over the texts, precision and recall averaged over the orders both sides
+ *  have n-grams of, then the F-score with β = 2. */
+export function chrf(hypotheses: readonly string[], references: readonly string[]): number {
+  if (hypotheses.length !== references.length) {
+    throw new Error(`chrf: ${hypotheses.length} hypotheses for ${references.length} references`);
+  }
+  const ngrams = (text: string, n: number) => {
+    const chars = Array.from(text.replace(/\s+/gu, ''));
+    const counts = new Map<string, number>();
+    for (let i = 0; i + n <= chars.length; i++) {
+      const gram = chars.slice(i, i + n).join('');
+      counts.set(gram, (counts.get(gram) ?? 0) + 1);
+    }
+    return counts;
+  };
+  let precision = 0;
+  let recall = 0;
+  let orders = 0;
+  for (let n = 1; n <= CHRF_ORDER; n++) {
+    let hyp = 0;
+    let ref = 0;
+    let match = 0;
+    references.forEach((reference, i) => {
+      const h = ngrams(hypotheses[i]!, n);
+      const r = ngrams(reference, n);
+      for (const [gram, count] of h) {
+        hyp += count;
+        match += Math.min(count, r.get(gram) ?? 0);
+      }
+      for (const count of r.values()) ref += count;
+    });
+    if (hyp > 0 && ref > 0) {
+      precision += match / hyp;
+      recall += match / ref;
+      orders++;
+    }
+  }
+  if (orders === 0) return 0;
+  precision /= orders;
+  recall /= orders;
+  const factor = CHRF_BETA ** 2;
+  if (precision + recall === 0) return 0;
+  return (100 * (1 + factor) * precision * recall) / (factor * precision + recall);
+}

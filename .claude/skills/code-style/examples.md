@@ -114,6 +114,20 @@ class DecoderLayer extends nn.Module {
 }
 ```
 
+## Hook that reorders a weight to fit a kernel
+
+```ts
+// Bad: the load swaps w13's halves so swigluChunk's order fits, and an
+// int8 checkpoint loads as float on the way
+override transformStateDict(sd: LazyStateDict, prefix: string): void {
+  const w = take(sd, `${prefix}.w13.weight`);
+  sd.tensors.set(`${prefix}.w13.weight`, derive(w.shape, [w], ([d]) => swapHalves(d)));
+}
+
+// Good: w13 loads as stored, the op reads the gate where it is
+const h = swigluChunk(this.w13.forward(x), { gateFirst: true });
+```
+
 ## Magic number
 
 ```ts

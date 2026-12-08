@@ -8,6 +8,7 @@ import {
   Embedding,
   FusedLinear,
   Linear,
+  RoutedLinear,
 } from '../../../src/core/nn/layers.ts';
 import { Module } from '../../../src/core/nn/module.ts';
 import {
@@ -442,6 +443,138 @@ describe('FusedLinear', () => {
   )('$dtype $name: [$m, $inF]', async (c, ctx) => {
     if (c.dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
     await checkFusedLinear(c, c.dtype);
+  });
+});
+
+/** A part of a RoutedLinear test: how its weight sits in the file, and
+ *  whether it has a bias. */
+type RoutedPart = { bits?: 8; bias: boolean };
+
+/** Loads `parts` through a RoutedLinear and runs rows through the parts
+ *  `pick` names. Matches a CPU loop of each row's x·W[pick] + bias in f64. */
+async function checkRoutedLinear(
+  c: { inF: number; outF: number; parts: readonly RoutedPart[]; pick: readonly number[] },
+  dtype: 'f32' | 'f16',
+) {
+  const { inF, outF, parts, pick } = c;
+  const m = pick.length;
+  const groupSize = 8;
+  const xs = roundF16(randomF32(m * inF, 9));
+  const floats: Record<string, { data: Float32Array; shape: number[] }> = {};
+  const quant: Record<string, BitsQuantEntry> = {};
+  const weights: Float32Array[] = [];
+  const biases: Float32Array[] = [];
+  for (const [p, part] of parts.entries()) {
+    if (part.bits) {
+      const half = 2 ** (part.bits - 1);
+      const ints = Array.from(randomF32(outF * inF, 10 + p), (v) =>
+        Math.min(half - 1, Math.floor(v * half)),
+      );
+      const scales = roundF16(
+        randomF32((outF * inF) / groupSize, 20 + p).map((v) => (Math.abs(v) + 0.1) / half),
+      );
+      quant[`part${p}.weight`] = { ints, scales: [...scales], shape: [outF, inF], bits: 8 };
+      weights.push(Float32Array.from(ints, (q, i) => q * scales[Math.floor(i / groupSize)]!));
+    } else {
+      const data = roundF16(randomF32(outF * inF, 10 + p));
+      floats[`part${p}.weight`] = { data, shape: [outF, inF] };
+      weights.push(data);
+    }
+    const bias = part.bias ? roundF16(randomF32(outF, 30 + p)) : new Float32Array(outF);
+    if (part.bias) floats[`part${p}.bias`] = { data: bias, shape: [outF] };
+    biases.push(bias);
+  }
+
+  class Routed extends Module {
+    readonly routed: RoutedLinear;
+    constructor() {
+      super();
+      const linears = parts.map((part) => new Linear(inF, outF, { bias: part.bias }));
+      linears.forEach((linear, p) => {
+        (this as Record<string, unknown>)[`part${p}`] = linear;
+      });
+      this.routed = new RoutedLinear(linears);
+    }
+  }
+  const model = new Routed();
+  if (dtype === 'f16') model.half(root);
+  onTestFinished(() => model.dispose());
+  const warned = loadWarnings();
+  await model.loadStateDict(
+    await fromSafetensors(bufferSource(mixedQuantFile(quant, floats)), { chunkBytes: 0 }),
+    { root, strict: true },
+  );
+  // matmulGather runs floats only.
+  const quantNames = Object.keys(quant).map((name) => `${name} (RoutedLinear)`);
+  expect(warned()).toEqual(
+    quantNames.length === 0
+      ? []
+      : [
+          'loadStateDict: quantized weights loaded as float, the quantized kernel of their layer ' +
+            `cannot run their shape or group size: ${quantNames.join(', ')}`,
+        ],
+  );
+
+  const x = upload(root, xs, { ...matrix(m, inF), dtype });
+  const idx = upload(root, Float32Array.from(pick), [m, 1]);
+  const got = await toArray(model.routed.forward(x, idx), ex);
+
+  const stored = weights.map((w) => (dtype === 'f16' ? roundF16(w) : w));
+  const want = new Float64Array(m * outF);
+  for (let i = 0; i < m; i++) {
+    const p = pick[i]!;
+    for (let o = 0; o < outF; o++) {
+      let sum = biases[p]![o]!;
+      for (let k = 0; k < inF; k++) sum += xs[i * inF + k]! * stored[p]![o * inF + k]!;
+      want[i * outF + o] = sum;
+    }
+  }
+  const tol = dtype === 'f16' ? { atol: 1e-5 * inF, rtol: 1e-3 } : { atol: 1e-6 * inF, rtol: 1e-5 };
+  expectClose(got, want, tol);
+}
+
+describe('RoutedLinear', () => {
+  const CASES: [name: string, inF: number, outF: number, parts: RoutedPart[], pick: number[]][] = [
+    ['1 part', 16, 8, [{ bias: true }], [0, 0, 0]],
+    [
+      '3 parts, the middle one without a bias, every row its own',
+      24,
+      12,
+      [{ bias: true }, { bias: false }, { bias: true }],
+      [2, 0, 1, 1, 2],
+    ],
+    ['3 parts without a bias, one row', 32, 4, [0, 1, 2].map(() => ({ bias: false })), [1]],
+    // int8 parts load dequantized: matmulGather has no quantized route.
+    [
+      '2 int8 parts',
+      32,
+      16,
+      [
+        { bits: 8, bias: false },
+        { bits: 8, bias: true },
+      ],
+      [1, 0, 1, 0],
+    ],
+  ];
+  it.for(
+    CASES.flatMap(([name, inF, outF, parts, pick]) =>
+      (['f32', 'f16'] as const).map((dtype) => ({ name, inF, outF, parts, pick, dtype })),
+    ),
+  )('$dtype $name', async (c, ctx) => {
+    if (c.dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
+    await checkRoutedLinear(c, c.dtype);
+  });
+
+  it.each([
+    ['no parts', () => new RoutedLinear([]), 'needs at least one part'],
+    [
+      'parts of two shapes',
+      () => new RoutedLinear([new Linear(8, 4), new Linear(8, 8)]),
+      'need one shape',
+    ],
+    ['out not a multiple of 4', () => new RoutedLinear([new Linear(8, 6)]), 'multiple of 4'],
+  ])('throws on %s', (_, make, message) => {
+    expect(make).toThrow(message);
   });
 });
 

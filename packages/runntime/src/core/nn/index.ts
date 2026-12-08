@@ -20,6 +20,7 @@ export {
   Linear,
   MultiHeadAttention,
   RMSNorm,
+  RoutedLinear,
   Snake,
   type MultiHeadAttentionOpts,
 } from './layers.ts';
