@@ -8,16 +8,21 @@ import { BenchBars } from '../../../components/BenchBars.tsx';
 Benchmarks of ruNNtime against the alternatives. Same model, same input,
 same browser, one engine at a time: ruNNtime zoo, ruNNtime through the
 [transformers.js plugin](/zoo/migrating-from-transformers-js/), and stock
-transformers.js on ONNX Runtime, all on WebGPU. All tests were performed
-on an Apple M2 Pro.
+transformers.js on ONNX Runtime, all on WebGPU. Whisper is also measured
+against plain ONNX Runtime Web, model against model. All tests were
+performed on an Apple M2 Pro.
 
 ## Speech to text
 
-[Moonshine](/zoo/speech-to-text/) on 500 utterances of LibriSpeech
-test-clean, 66 minutes of speech. ruNNtime runs the f16 weights in half
-precision, its default. transformers.js runs the fp32 and q4 ONNX exports.
+[Moonshine and Whisper](/zoo/speech-to-text/) on 500 utterances of
+LibriSpeech test-clean, 66 minutes of speech. transformers.js runs the fp32
+and q4 ONNX exports.
 
-### × realtime
+### Moonshine
+
+ruNNtime runs the f16 weights in half precision, its default.
+
+#### × realtime
 
 Seconds of audio transcribed per second. **Higher is better.**
 
@@ -35,7 +40,7 @@ Seconds of audio transcribed per second. **Higher is better.**
   ]}
 />
 
-### ms per token
+#### ms per token
 
 Decode time per generated token. **Lower is better.**
 
@@ -54,7 +59,7 @@ Decode time per generated token. **Lower is better.**
   ]}
 />
 
-### All numbers
+#### All numbers
 
 | Model          | Engine               | Precision | × realtime | ms per token |
 | -------------- | -------------------- | --------- | ---------- | ------------ |
@@ -67,6 +72,70 @@ Decode time per generated token. **Lower is better.**
 | base           | transformers.js      | fp32      | 15         | 16.3         |
 | base           | transformers.js      | q4        | 15         | 15.9         |
 | streaming tiny | ruNNtime             | f16       | 123        | 1.9          |
+
+### Whisper
+
+Tiny, base and small. ruNNtime runs the int8 weights, its default, and the
+f16 weights, both in half precision.
+
+#### × realtime
+
+Seconds of audio transcribed per second. **Higher is better.**
+
+<BenchBars
+  digits={1}
+  rows={[
+    { label: 'ruNNtime tiny', value: 72.8, unit: '×', ours: true },
+    { label: 'transformers.js tiny fp32', value: 20.0, unit: '×' },
+    { label: 'transformers.js tiny q4', value: 20.3, unit: '×' },
+    { label: 'ruNNtime base', value: 45.5, unit: '×', ours: true },
+    { label: 'transformers.js base fp32', value: 14.5, unit: '×' },
+    { label: 'transformers.js base q4', value: 14.9, unit: '×' },
+    { label: 'ruNNtime small', value: 17.4, unit: '×', ours: true },
+    { label: 'transformers.js small fp32', value: 6.8, unit: '×' },
+    { label: 'transformers.js small q4', value: 7.7, unit: '×' },
+  ]}
+/>
+
+#### All numbers
+
+| Model | Engine          | Precision | × realtime | ms per token |
+| ----- | --------------- | --------- | ---------- | ------------ |
+| tiny  | ruNNtime        | int8      | 72.8       | 2.2          |
+| tiny  | ruNNtime        | f16       | 74.8       | 2.1          |
+| tiny  | transformers.js | fp32      | 20.0       | 7.4          |
+| tiny  | transformers.js | q4        | 20.3       | 7.1          |
+| base  | ruNNtime        | int8      | 45.5       | 3.3          |
+| base  | ruNNtime        | f16       | 48.1       | 3.2          |
+| base  | transformers.js | fp32      | 14.5       | 10.5         |
+| base  | transformers.js | q4        | 14.9       | 9.8          |
+| small | ruNNtime        | int8      | 17.4       | 7.7          |
+| small | ruNNtime        | f16       | 18.6       | 7.7          |
+| small | transformers.js | fp32      | 6.8        | 23.3         |
+| small | transformers.js | q4        | 7.7        | 18.7         |
+
+#### The model alone, against ONNX Runtime
+
+Only the model, against plain ONNX Runtime Web on the same ONNX exports:
+both engines get the same audio features, and neither clock holds them or
+the tokenizer. Encoder and decoder step are one call with its inputs on the
+GPU. × realtime is the encoder and the whole decode loop on the 500
+utterances.
+
+| Model | Engine       | Precision | Encoder, ms | Decoder step, ms | × realtime |
+| ----- | ------------ | --------- | ----------- | ---------------- | ---------- |
+| tiny  | ruNNtime     | int8      | 18.7        | 1.64             | 88.6       |
+| tiny  | ruNNtime     | f16       | 16.7        | 1.56             | 94.5       |
+| tiny  | ONNX Runtime | fp16      | 21.9        | 4.15             | 38.6       |
+| tiny  | ONNX Runtime | q4        | 35.4        | 4.93             | 34.1       |
+| base  | ruNNtime     | int8      | 40.1        | 2.35             | 51.4       |
+| base  | ruNNtime     | f16       | 36.1        | 2.29             | 55.3       |
+| base  | ONNX Runtime | fp16      | 46.6        | 6.61             | 24.6       |
+| base  | ONNX Runtime | q4        | 81.7        | 7.28             | 22.0       |
+| small | ruNNtime     | int8      | 149.3       | 5.76             | 18.1       |
+| small | ruNNtime     | f16       | 131.6       | 6.06             | 19.3       |
+| small | ONNX Runtime | fp16      | 167.5       | 16.43            | 9.9        |
+| small | ONNX Runtime | q4        | 294.2       | 13.81            | 9.2        |
 
 ## Text embedding
 
@@ -448,7 +517,7 @@ Through the plugin, ruNNtime keeps transformers.js's tokenizer.
 ## How we measure
 
 - **Machine**: MacBook Pro, Apple M2 Pro, 16 GB, headless Chromium 156,
-  WebGPU on Metal. Measured October 27 and 28, 2026.
+  WebGPU on Metal. Measured October 27 and 28, 2026; Whisper on December 7, 2026.
 - **Setup**: ruNNtime as in [Getting started](/zoo/getting-started/), with
   `subgroups` and `shader-f16`, the hosted weights. transformers.js 4.3.1,
   `device: 'webgpu'`, the `onnx-community`, `Xenova` and `openai` ONNX
@@ -462,6 +531,17 @@ Through the plugin, ruNNtime keeps transformers.js's tokenizer.
   seconds over seconds taken, median over the 500 clips. ms per token is
   decode time over tokens produced, median over clips. Every transcript is
   checked against the reference.
+- **Whisper**: the same 500 utterances, timed the same way, every call in
+  English, on the `onnx-community/whisper-*` exports for transformers.js.
+- **Whisper against ONNX Runtime**: onnxruntime-web 1.31.0-dev.20260914, the
+  version transformers.js 4.3.1 installs, on the same exports, in a greedy
+  loop with the cache on the GPU. Both engines get ruNNtime's audio
+  features, and the clock runs from the features on the GPU to the last
+  token. Encoder and decoder step are medians of single calls with the
+  inputs on the GPU, the step at a cache of 18 tokens, the median of the
+  set. No graph capture: it needs fixed shapes, and the decoder's cache
+  grows with every token, so a Whisper loop does not run with it. Every
+  transcript is checked against the reference.
 - **Text embedding**: the 1000 distinct paragraphs of
   [SQuAD](https://rajpurkar.github.io/SQuAD-explorer/) v1.1 dev, Wikipedia
   text, capped at 512 tokens, the same for every engine. Two passes per
