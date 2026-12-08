@@ -12,7 +12,7 @@ notes, live captions, voice commands and searching through recordings.
 [Moonshine](https://huggingface.co/software-mansion/runntime-moonshine), in
 the classic or the streaming family, for English, and
 [Whisper](https://huggingface.co/software-mansion/runntime-whisper) small for
-English, German, French, Spanish, Italian, Polish and Portuguese.
+99 languages.
 
 ## Quick start
 
@@ -43,8 +43,9 @@ to `transcribe()`, on your GPU.
 
 ## Other languages
 
-Load Whisper and pass the language spoken to each call, as an ISO 639-1
-code. One loaded model serves every language, so switching costs nothing.
+Load Whisper and pass the language spoken to each call, as its ISO 639-1
+code (Hawaiian is `haw`, Javanese `jw`). One loaded model serves every
+language, so switching costs nothing.
 
 ```ts twoslash
 declare const audio: Float32Array;
@@ -57,7 +58,8 @@ const text = await stt.transcribe(audio, { language: 'pl' });
 console.log(text); // "Chociaż ta kępa mchów rosła nad samym strumykiem..."
 ```
 
-`language` takes `'en'`, `'de'`, `'fr'`, `'es'`, `'it'`, `'pl'` or `'pt'`,
+`language` takes one of Whisper's 99 codes, listed under `whisper` in
+[`SpeechLanguagesByArch`](/api/zoo/interfaces/speechlanguagesbyarch/#whisper),
 default `'en'`. `stream({ language })` takes it too. Moonshine speaks
 English only: on a runner loaded from a Moonshine entry of
 `models.speechToText` TypeScript rejects any other language, and at run
@@ -132,8 +134,8 @@ interface SpeechStreamUpdate {
 }
 
 interface SpeechOptions {
-  // On Moonshine only 'en'.
-  readonly language?: 'en' | 'de' | 'fr' | 'es' | 'it' | 'pl' | 'pt';
+  // A code Whisper takes. On Moonshine only 'en'.
+  readonly language?: SpeechLanguage;
 }
 ```
 
@@ -282,9 +284,9 @@ const stt = await createSpeechToText(models.speechToText.MOONSHINE.TINY.DEFAULT,
 
 ## Supported models
 
-| Model                                                                                            | Config                                         | Language                                                      | Parameters | Weights                 |
-| ------------------------------------------------------------------------------------------------ | ---------------------------------------------- | ------------------------------------------------------------- | ---------- | ----------------------- |
-| [moonshine-tiny](https://huggingface.co/software-mansion/runntime-moonshine)                     | `models.speechToText.MOONSHINE.TINY`           | English                                                       | 27M        | f16 54 MB, f32 108 MB   |
-| [moonshine-base](https://huggingface.co/software-mansion/runntime-moonshine)                     | `models.speechToText.MOONSHINE.BASE`           | English                                                       | 61M        | f16 123 MB, f32 246 MB  |
-| [moonshine-streaming-tiny](https://huggingface.co/software-mansion/runntime-moonshine-streaming) | `models.speechToText.MOONSHINE_STREAMING.TINY` | English                                                       | 34M        | f16 88 MB, f32 176 MB   |
-| [whisper-small](https://huggingface.co/software-mansion/runntime-whisper)                        | `models.speechToText.WHISPER.SMALL`            | English, German, French, Spanish, Italian, Polish, Portuguese | 244M       | int8 296 MB, f16 484 MB |
+| Model                                                                                            | Config                                         | Language                         | Parameters | Weights                 |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------- | -------------------------------- | ---------- | ----------------------- |
+| [moonshine-tiny](https://huggingface.co/software-mansion/runntime-moonshine)                     | `models.speechToText.MOONSHINE.TINY`           | English                          | 27M        | f16 54 MB, f32 108 MB   |
+| [moonshine-base](https://huggingface.co/software-mansion/runntime-moonshine)                     | `models.speechToText.MOONSHINE.BASE`           | English                          | 61M        | f16 123 MB, f32 246 MB  |
+| [moonshine-streaming-tiny](https://huggingface.co/software-mansion/runntime-moonshine-streaming) | `models.speechToText.MOONSHINE_STREAMING.TINY` | English                          | 34M        | f16 88 MB, f32 176 MB   |
+| [whisper-small](https://huggingface.co/software-mansion/runntime-whisper)                        | `models.speechToText.WHISPER.SMALL`            | [99 languages](#other-languages) | 244M       | int8 296 MB, f16 484 MB |

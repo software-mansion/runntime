@@ -39,17 +39,15 @@ HOSTED_REVISION = "3cf0eabd47ba01423f771119f768a68f20578b19"
 HOSTED_FILE = "small/int8/model.safetensors"
 HOSTED_SHA256 = "a21c2f2358ff1ab83ac0087dfac515f92317d8a881ccdcd1781ecae221cb7737"
 
-# One clip of each of the first CLIPS speakers.
+# One clip of each of the first speakers of a language: CLIPS of English,
+# OTHER_CLIPS of each of OTHER_LANGUAGES.
 CLIPS = 12
+OTHER_CLIPS = 4
+OTHER_LANGUAGES = ["de", "es", "fr", "pt", "pl", "it"]
 # Samples of the silent clip.
 SILENCE = librispeech.SAMPLE_RATE
 # The joined clip is at least this long.
 JOINED_SECONDS = 60
-LANGUAGE = "en"
-# The decoder prompt: start of transcript, language, task, no timestamps.
-PROMPT = ["<|startoftranscript|>", f"<|{LANGUAGE}|>", "<|transcribe|>", "<|notimestamps|>"]
-# The languages runntime transcribes.
-LANGUAGES = ["en", "de", "es", "fr", "pt", "pl", "it"]
 # The tokens runntime holds as constants, by the name the test reads them under.
 SPECIAL = {
     "startOfTranscript": "<|startoftranscript|>",
@@ -57,6 +55,8 @@ SPECIAL = {
     "transcribe": "<|transcribe|>",
     "noTimestamps": "<|notimestamps|>",
 }
+# The decoder prompt: start of transcript, the language, task, no timestamps.
+PROMPT = [SPECIAL["startOfTranscript"], "<|{}|>", SPECIAL["transcribe"], SPECIAL["noTimestamps"]]
 
 
 def token_id(processor: WhisperProcessor, token: str) -> int:
@@ -67,6 +67,11 @@ def token_id(processor: WhisperProcessor, token: str) -> int:
     if found == tokenizer.unk_token_id and token != tokenizer.unk_token:
         raise RuntimeError(f"the tokenizer has no token {token}")
     return found
+
+
+def prompt_of(processor: WhisperProcessor, language: str) -> list[int]:
+    """The decoder prompt of a clip in `language`."""
+    return [token_id(processor, token.format(language)) for token in PROMPT]
 
 
 def load_hosted(model: WhisperForConditionalGeneration) -> None:
@@ -96,23 +101,27 @@ def model_of(hosted: bool, double: bool = False) -> WhisperForConditionalGenerat
 
 
 def greedy(
-    model: WhisperForConditionalGeneration, clip_ids: list[str], features: list[torch.Tensor], prompt: list[int]
+    model: WhisperForConditionalGeneration,
+    clip_ids: list[str],
+    features: list[torch.Tensor],
+    languages: list[str],
+    prompts: dict[str, list[int]],
 ) -> list[torch.Tensor]:
-    """The tokens of each clip from a greedy run: the prompt, the text and
-    the end of text."""
+    """The tokens of each clip from a greedy run in its language: the
+    prompt, the text and the end of text."""
     tokens = []
-    for clip_id, clip in zip(clip_ids, features, strict=True):
+    for clip_id, clip, language in zip(clip_ids, features, languages, strict=True):
         with torch.inference_mode():
             # As a dict, the sequence keeps the prompt and the end of text.
             generated = model.generate(
                 input_features=clip,
-                language=LANGUAGE,
+                language=language,
                 task="transcribe",
                 return_timestamps=False,
                 return_dict_in_generate=True,
             ).sequences[0]
-        if generated[: len(prompt)].tolist() != prompt:
-            raise RuntimeError(f"{clip_id} starts with another prompt than {PROMPT}")
+        if generated[: len(PROMPT)].tolist() != prompts[language]:
+            raise RuntimeError(f"{clip_id} starts with another prompt than {prompts[language]}")
         # runntime's token cap is the same: a clip that ends here ends there too.
         if generated[-1] != model.config.eos_token_id:
             raise RuntimeError(f"{clip_id} reaches the token cap")
@@ -135,9 +144,9 @@ def teacher_forced(
 
 
 def long_text(model: WhisperForConditionalGeneration, processor: WhisperProcessor, clip: NDArray[np.float32]) -> str:
-    """The text of a clip longer than the model's window, from long-form
-    generation: window after window, each starting at the last timestamp of
-    the one before."""
+    """The text of an English clip longer than the model's window, from
+    long-form generation: window after window, each starting at the last
+    timestamp of the one before."""
     inputs = processor(
         clip,
         sampling_rate=librispeech.SAMPLE_RATE,
@@ -147,7 +156,7 @@ def long_text(model: WhisperForConditionalGeneration, processor: WhisperProcesso
         return_attention_mask=True,
     )
     with torch.inference_mode():
-        generated = model.generate(**inputs, language=LANGUAGE, task="transcribe", return_timestamps=True)[0]
+        generated = model.generate(**inputs, language="en", task="transcribe", return_timestamps=True)[0]
     return processor.decode(generated, skip_special_tokens=True)
 
 
@@ -178,10 +187,17 @@ def main() -> None:
         clip_ids.append(clip_id)
         clips.append(clip)
         transcripts.append(transcript)
+    languages = ["en"] * len(clips)
+    for language in OTHER_LANGUAGES:
+        ids, samples, more = librispeech.mls_clips(language, OTHER_CLIPS, MAX_SECONDS)
+        clip_ids += ids
+        clips += samples
+        transcripts += more
+        languages += [language] * OTHER_CLIPS
     processor = WhisperProcessor.from_pretrained(REFERENCE.repo, revision=REFERENCE.revision)
     rate = librispeech.SAMPLE_RATE
     features = [processor(clip, sampling_rate=rate, return_tensors="pt").input_features for clip in clips]
-    prompt = [token_id(processor, token) for token in PROMPT]
+    prompts = {language: prompt_of(processor, language) for language in ["en", *OTHER_LANGUAGES]}
 
     def texts(tokens: list[torch.Tensor]) -> list[str]:
         return [processor.decode(ids, skip_special_tokens=True) for ids in tokens]
@@ -190,17 +206,17 @@ def main() -> None:
     # of the int8 file is held to it.
     model = model_of(hosted=False)
     long_texts = [long_text(model, processor, clip) for _, clip, _ in long]
-    released = texts(greedy(model, clip_ids, features, prompt)) if hosted else None
+    released = texts(greedy(model, clip_ids, features, languages, prompts)) if hosted else None
     if hosted:
         del model
         gc.collect()
         model = model_of(hosted)
     generation = model.generation_config
-    tokens = greedy(model, clip_ids, features, prompt)
+    tokens = greedy(model, clip_ids, features, languages, prompts)
     outputs = teacher_forced(model, features, tokens)
     picks = allowed(model, outputs)
     for clip_id, ids, (_, scores) in zip(clip_ids, tokens, picks, strict=True):
-        if not np.array_equal(scores.argmax(axis=1), ids[len(prompt) :].numpy()):
+        if not np.array_equal(scores.argmax(axis=1), ids[len(PROMPT) :].numpy()):
             raise RuntimeError(f"{clip_id}: teacher forcing picks other tokens than the greedy run")
     # The same weights in f64 give the reference noise.
     del model
@@ -217,23 +233,25 @@ def main() -> None:
     for i, (clip, ids, (states, logits)) in enumerate(zip(clips, tokens, outputs, strict=True)):
         tensors[f"samples.{i}"] = clip
         # The last prompt token, then the generated ones.
-        tensors[f"tokens.{i}"] = ids[len(prompt) - 1 :].numpy().astype(np.int32)
+        tensors[f"tokens.{i}"] = ids[len(PROMPT) - 1 :].numpy().astype(np.int32)
         tensors[f"encoder.{i}"] = states
         tensors[f"logits.{i}"] = logits
     # A clip past the window has its samples only.
     for i, (_, clip, _) in enumerate(long, len(clips)):
         tensors[f"samples.{i}"] = clip
-    settings: dict[str, str | int] = {"maxSeconds": MAX_SECONDS, "language": LANGUAGE}
+    settings: dict[str, str | int] = {"maxSeconds": MAX_SECONDS, "languages": " ".join(prompts)}
     save(
         f"{REFERENCE.family}-int8" if hosted else REFERENCE.family,
         {
             "clips": clip_ids + [clip_id for clip_id, _, _ in long],
             "transcripts": transcripts + [transcript for _, _, transcript in long],
-            "prompt": prompt,
+            # The language of each clip, and the decoder prompt of each language.
+            "clipLanguages": languages + ["en"] * len(long),
+            "prompts": prompts,
             # What runntime holds as constants: the ids of the tokenizer and
             # the tokens generation never picks.
             "special": {name: token_id(processor, token) for name, token in SPECIAL.items()},
-            "languages": {language: token_id(processor, f"<|{language}|>") for language in LANGUAGES},
+            "languages": {token[2:-2]: found for token, found in generation.lang_to_id.items()},
             "suppress": generation.suppress_tokens,
             "beginSuppress": generation.begin_suppress_tokens,
         },
@@ -242,7 +260,12 @@ def main() -> None:
             "repo": REFERENCE.repo,
             "revision": REFERENCE.revision,
             "dtype": "f32",
-            "inputs": librispeech.ATTRIBUTION | {"count": len(clips) + len(long)},
+            "inputs": {
+                "license": "CC BY 4.0",
+                "count": len(clips) + len(long),
+                "en": librispeech.ATTRIBUTION,
+                "other": librispeech.MLS_ATTRIBUTION,
+            },
             "settings": settings | ({"hosted": HOSTED_REVISION} if hosted else {}),
             # The logit gap is between the two tokens generation may pick.
             "noise": noises(outputs, double, picks),

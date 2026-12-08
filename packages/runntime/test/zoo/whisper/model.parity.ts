@@ -41,8 +41,8 @@ await gpu();
 /** What the reference's tokenizer and generation config give for the
  *  values runntime holds as constants. */
 interface ReferenceTokens {
-  /** The decoder prompt of the reference's clips. */
-  prompt: number[];
+  /** The decoder prompt of each language the reference's clips are in. */
+  prompts: Record<string, number[]>;
   special: {
     startOfTranscript: number;
     endOfText: number;
@@ -55,9 +55,8 @@ interface ReferenceTokens {
   beginSuppress: number[];
 }
 
-/** Throws when a token constant of src/zoo/whisper/config.ts, or the en
- *  prompt built from them in the transcriber's order, is not the
- *  reference's. */
+/** Throws when a token constant of src/zoo/whisper/config.ts, or a prompt
+ *  built from them in the transcriber's order, is not the reference's. */
 function checkTokens(family: string, want: ReferenceTokens): void {
   const { special } = want;
   const pairs: [name: string, got: unknown, want: unknown][] = [
@@ -73,11 +72,12 @@ function checkTokens(family: string, want: ReferenceTokens): void {
     ],
     ['SUPPRESS_TOKENS', SUPPRESS_TOKENS, want.suppress],
     ['BEGIN_SUPPRESS_TOKENS', BEGIN_SUPPRESS_TOKENS, want.beginSuppress],
-    [
-      'the prompt for en',
-      [START_OF_TRANSCRIPT, LANGUAGE_TOKENS.en, TRANSCRIBE, NO_TIMESTAMPS],
-      want.prompt,
-    ],
+    ...Object.entries(LANGUAGE_TOKENS).flatMap(([language, token]): typeof pairs => {
+      const prompt = want.prompts[language];
+      if (prompt === undefined) return [];
+      const built = [START_OF_TRANSCRIPT, token, TRANSCRIBE, NO_TIMESTAMPS];
+      return [[`the prompt for ${language}`, built, prompt]];
+    }),
   ];
   for (const [name, got, wanted] of pairs) {
     if (JSON.stringify(got) !== JSON.stringify(wanted)) {
@@ -158,20 +158,26 @@ async function load(config: SpeechToTextModel, modelPath: ModelPath): Promise<Lo
   }
 }
 
-/** The teacher-forced run of a reference with the decoder prompt `prompt`:
- *  the encoder states of `samples` and every decode step past the prompt.
+/** The teacher-forced run of a reference with the decoder prompt of each
+ *  language in `prompts`: the encoder states of `samples` and every decode
+ *  step past the prompt of `language`.
  *  The decoder takes the prompt before its last token, then `tokens`, which
  *  start at that token, one at a time through its cached step, and picks
  *  with nextTokenId under the suppression biases, as the transcriber does.
  *  The caches need no reset between clips: step t writes row t before
  *  attention reads rows 0 to t. */
 const teacherForced =
-  (prompt: readonly number[]) =>
+  (prompts: Readonly<Record<string, readonly number[]>>) =>
   async (
     { model, half, ex, caches, suppress, suppressFirst }: Loaded,
     samples: Float32Array,
     tokens: Int32Array,
+    language = 'en',
   ): Promise<Forced> => {
+    const prompt = prompts[language];
+    if (prompt === undefined) {
+      throw new Error(`the reference has no prompt for ${language}`);
+    }
     const head = prompt.slice(0, -1);
     if (tokens[0] !== prompt.at(-1)) {
       throw new Error(`a reference clip starts with token ${tokens[0]}, not the prompt's last`);
@@ -236,7 +242,10 @@ const teacherForced =
 for (const manifest of [WHISPER_SMALL_PARITY, WHISPER_SMALL_INT8_PARITY]) {
   const tokens = await readJson<ReferenceTokens>(`${manifest.family}/inputs.json`);
   checkTokens(manifest.family, tokens);
-  const measure = measureSpeech(await readReference(manifest.family), teacherForced(tokens.prompt));
+  const measure = measureSpeech(
+    await readReference(manifest.family),
+    teacherForced(tokens.prompts),
+  );
   await runParity({
     manifest,
     load,
