@@ -103,77 +103,110 @@ export function createTranslator(model: VersorMT, root: TgpuRoot): Translator {
 
     const t0 = performance.now();
     const emb = act(model.embed(source), [n, cfg.embeddingDim]);
-    const memory = model.encode(emb, x, y, slice(encCos, 0, 0, n), slice(encSin, 0, 0, n));
-    const cross = model.crossKV(memory, y);
-    evalValues(
-      cross.flatMap((c) => [c.k, c.v]),
-      ex,
-    );
-    emb.buffer.destroy();
-    const encodeMs = performance.now() - t0;
+    try {
+      const memory = model.encode(emb, x, y, slice(encCos, 0, 0, n), slice(encSin, 0, 0, n));
+      const cross = model.crossKV(memory, y);
+      evalValues(
+        cross.flatMap((c) => [c.k, c.v]),
+        ex,
+      );
+      const encodeMs = performance.now() - t0;
+      try {
+        return await decode(cross, encodeMs);
+      } finally {
+        release(cross);
+      }
+    } finally {
+      // Not before a readback: in a warm-up the encoder's submit waits for
+      // its pipelines to compile, and reads emb when it runs.
+      emb.buffer.destroy();
+      // Each source length leaves its own set of buffers in the pool.
+      ex.trim();
+    }
+  };
 
+  const decode = async (
+    cross: readonly { k: Value; v: Value }[],
+    encodeMs: number,
+  ): Promise<TranslateResult> => {
     const t1 = performance.now();
     const search = new BeamSearch(cfg);
     let pick: number[] | undefined;
     let step = 0;
     for (; step < maxLength - 1 && !search.finished; step++) {
-      if (pick && pick.some((p, b) => p !== b)) evalValues(model.reorder(caches, pick, step), ex);
-      const tokens = search.tokens;
-      const stepEmb = act(model.embed(tokens), [beam, cfg.embeddingDim]);
-      const bosRows = tokens.includes(cfg.bos)
-        ? act(
-            Float32Array.from(tokens, (t) => (t === cfg.bos ? 1 : 0)),
-            [beam, 1],
-          )
-        : undefined;
-      const logits = model.stepLogits(
-        stepEmb,
-        bosRows,
-        slice(decCos, 0, step * beam, (step + 1) * beam),
-        slice(decSin, 0, step * beam, (step + 1) * beam),
-        caches,
-        cross,
-        step,
-      );
-      // The beam needs only each beam's top k. topk scans a row per thread,
-      // so it runs per block of the vocabulary, and the CPU merges the
-      // blocks' candidates. logitStats gives the best token's
-      // log-probability, which fixes the log-sum-exp. The logits stay on the
-      // GPU for a beam whose merge a banned token could change.
-      const local = topk(reshape(logits, [beam * blocks, block]), beam);
-      const flatIds = add(slice(local, 1, 0, beam), blockStarts);
-      const values = gatherRowsFrom(
-        reshape(logits, [beam * vocabSize, 1]),
-        reshape(flatIds, [beam * blocks * beam, 1]),
-      );
-      const stats = logitStats(logits, { blocks: 1, block: vocabSize, argmaxCols: vocabSize });
-      const read = ex.readbackManyOnSubmit([flatIds, values, stats]);
-      evalValues([flatIds, values, stats, logits], ex);
-      const [idData, valueData, statsData] = await read;
-      stepEmb.buffer.destroy();
-      bosRows?.buffer.destroy();
-      const perRow = blocks * beam;
-      const merged = Array.from({ length: beam }, (_, r) =>
-        topFromBlocks(
-          idData!.subarray(r * perRow, (r + 1) * perRow),
-          valueData!.subarray(r * perRow, (r + 1) * perRow),
-          statsData![2 * r + 1]!,
-          r * vocabSize,
-          beam,
-          search.bannedAt(r),
-        ),
-      );
-      const full = merged.includes(undefined)
-        ? await ex.readback(logits.buffer, logits.shape)
-        : undefined;
-      ex.releaseValues([flatIds, values, stats, logits]);
-      pick = search.advance(
-        (r, banned) =>
-          merged[r] ??
-          topFromLogits(full!.subarray(r * vocabSize, (r + 1) * vocabSize), beam, banned),
-      );
+      // This step's uploads, destroyed once its readback has resolved: the
+      // submits that read them have run by then.
+      const uploads: Value[] = [];
+      const upload = (v: Value) => {
+        uploads.push(v);
+        return v;
+      };
+      let outputs: Value[] = [];
+      try {
+        if (pick && pick.some((p, b) => p !== b)) {
+          const order = model.reorderIndex(pick, step);
+          const idx = upload(tensor(root, order, [order.length, 1]));
+          evalValues(model.reorder(caches, idx), ex);
+        }
+        const tokens = search.tokens;
+        const stepEmb = upload(act(model.embed(tokens), [beam, cfg.embeddingDim]));
+        const bosRows = tokens.includes(cfg.bos)
+          ? upload(
+              act(
+                Float32Array.from(tokens, (t) => (t === cfg.bos ? 1 : 0)),
+                [beam, 1],
+              ),
+            )
+          : undefined;
+        const logits = model.stepLogits(
+          stepEmb,
+          bosRows,
+          slice(decCos, 0, step * beam, (step + 1) * beam),
+          slice(decSin, 0, step * beam, (step + 1) * beam),
+          caches,
+          cross,
+          step,
+        );
+        // The beam needs only each beam's top k. topk scans a row per thread,
+        // so it runs per block of the vocabulary, and the CPU merges the
+        // blocks' candidates. logitStats gives the best token's
+        // log-probability, which fixes the log-sum-exp. The logits stay on the
+        // GPU for a beam whose merge a banned token could change.
+        const local = topk(reshape(logits, [beam * blocks, block]), beam);
+        const flatIds = add(slice(local, 1, 0, beam), blockStarts);
+        const values = gatherRowsFrom(
+          reshape(logits, [beam * vocabSize, 1]),
+          reshape(flatIds, [beam * blocks * beam, 1]),
+        );
+        const stats = logitStats(logits, { blocks: 1, block: vocabSize, argmaxCols: vocabSize });
+        outputs = [flatIds, values, stats, logits];
+        const read = ex.readbackManyOnSubmit([flatIds, values, stats]);
+        evalValues(outputs, ex);
+        const [idData, valueData, statsData] = await read;
+        const perRow = blocks * beam;
+        const merged = Array.from({ length: beam }, (_, r) =>
+          topFromBlocks(
+            idData!.subarray(r * perRow, (r + 1) * perRow),
+            valueData!.subarray(r * perRow, (r + 1) * perRow),
+            statsData![2 * r + 1]!,
+            r * vocabSize,
+            beam,
+            search.bannedAt(r),
+          ),
+        );
+        const full = merged.includes(undefined)
+          ? await ex.readback(logits.buffer, logits.shape)
+          : undefined;
+        pick = search.advance(
+          (r, banned) =>
+            merged[r] ??
+            topFromLogits(full!.subarray(r * vocabSize, (r + 1) * vocabSize), beam, banned),
+        );
+      } finally {
+        ex.releaseValues(outputs);
+        for (const v of uploads) v.buffer.destroy();
+      }
     }
-    release(cross);
     return {
       ids: search.result(),
       timings: { encodeMs, decodeMs: performance.now() - t1, steps: step },

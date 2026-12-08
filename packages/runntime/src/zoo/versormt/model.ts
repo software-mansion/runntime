@@ -15,7 +15,7 @@
 import {
   add,
   derive,
-  gatherRows,
+  gatherRowsFrom,
   linear,
   logitStats,
   matmul,
@@ -330,21 +330,30 @@ export class VersorMT extends nn.Module {
     return linear(this.head_proj.forward(x), this.out_table.value, this.head_bias.value);
   }
 
-  /** Beam reorder: beam b's cache rows 0 … t − 1 become those of beam
-   *  pick[b]. Returns the in-place writes, to evaluate in their own submit
-   *  before the next step, since that step reads the caches through other
-   *  views. */
-  reorder(caches: readonly SelfKV[], pick: readonly number[], t: number): Value[] {
+  /** Beam reorder: rewrites every cache's first idx rows in place, row r
+   *  becoming row idx[r]. idx is reorderIndex() uploaded, f32, and stays
+   *  the caller's to destroy once the writes have run. Returns the writes,
+   *  to evaluate in their own submit before the next step, since that step
+   *  reads the caches through other views. */
+  reorder(caches: readonly SelfKV[], idx: Value): Value[] {
     const d = this.cfg.dModel;
-    const beams = pick.length;
-    const idx: number[] = [];
-    for (let s = 0; s < t; s++) for (const p of pick) idx.push(s * beams + p);
     return caches.flatMap(({ k, v }) =>
       [k, v].map((cache) => {
         const rows = materializedRows(cache, cache.shape.elems / d, d);
-        return writeRows(rows, gatherRows(rows, idx), 0);
+        return writeRows(rows, gatherRowsFrom(rows, idx), 0);
       }),
     );
+  }
+
+  /** The cache rows reorder() copies so that beam b's positions 0 … t − 1
+   *  become those of beam pick[b]: row s·beams + b reads s·beams + pick[b]. */
+  reorderIndex(pick: readonly number[], t: number): Float32Array {
+    const beams = pick.length;
+    const idx = new Float32Array(t * beams);
+    for (let s = 0; s < t; s++) {
+      pick.forEach((p, b) => (idx[s * beams + b] = s * beams + p));
+    }
+    return idx;
   }
 
   override forward(): Value {
