@@ -75,6 +75,9 @@ export interface WhisperPerf {
   burst?: number;
   /** Receives the executor's per-submit GPU timings. */
   gpuPerf?: GpuPerfSink;
+  /** Waits for the encoder on the GPU before the decode clock starts, so
+   *  encodeMs and decodeMs each hold their own stage. */
+  syncAfterEncode?: boolean;
 }
 
 /** Samples per second the model takes. */
@@ -158,6 +161,7 @@ export async function createWhisperTranscriber(
         cross.flatMap((c) => [c.k, c.v]),
         ex,
       );
+      if (opts.perf?.syncAfterEncode) await root.device.queue.onSubmittedWorkDone();
       const encodeMs = performance.now() - t1;
 
       const budget =
