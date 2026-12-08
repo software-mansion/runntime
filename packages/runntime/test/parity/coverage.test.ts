@@ -14,6 +14,7 @@ import {
   REVERB_INT4_PARITY,
   REVERB_INT8_PARITY,
 } from '../zoo/reverb/parity.manifest.ts';
+import { VERSORMT_PARITY } from '../zoo/versormt/parity.manifest.ts';
 import {
   WHISPER_BASE_INT8_PARITY,
   WHISPER_BASE_PARITY,
@@ -38,6 +39,7 @@ const MANIFESTS: readonly ParityManifest[] = [
   REVERB_FP16_PARITY,
   REVERB_INT8_PARITY,
   REVERB_INT4_PARITY,
+  VERSORMT_PARITY,
   WHISPER_TINY_PARITY,
   WHISPER_TINY_INT8_PARITY,
   WHISPER_BASE_PARITY,
