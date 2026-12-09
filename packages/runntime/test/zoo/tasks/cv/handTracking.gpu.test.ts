@@ -3,8 +3,9 @@
  *  the hand the runner returns follows from arithmetic. The cases under
  *  'on the pixels of the frame' add a few weights of 1, so a palm is found
  *  where the frame is red and handedness says how green the hand's crop is. */
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { nn } from '../../../../src/core/index.ts';
+import { IDLE_READBACKS } from '../../../../src/zoo/hands/detector.ts';
 import { HandsModel } from '../../../../src/zoo/hands/model.ts';
 import { HAND_LANDMARKS, PALM_VALUES } from '../../../../src/zoo/hands/pipeline.ts';
 import { createHandTracker, type Hand } from '../../../../src/zoo/tasks/cv/handTracking.ts';
@@ -605,6 +606,30 @@ describe('createHandTracker', () => {
 
   it.each([0, 1.5, -1])('refuses maxHands %s', async (maxHands) => {
     await expect(handTracker({ maxHands })).rejects.toThrow(/maxHands/);
+  });
+
+  it('keeps IDLE_READBACKS readback buffers after a burst of calls', async (ctx) => {
+    requireFeature(ctx, root, 'shader-f16');
+    const made = vi.spyOn(root.device, 'createBuffer');
+    const destroyed = vi.spyOn(GPUBuffer.prototype, 'destroy');
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
+    const readbacks = () =>
+      made.mock.results
+        .map((result): GPUBuffer => result.value)
+        .filter((buffer) => buffer.usage & GPUBufferUsage.MAP_READ);
+    const runner = await handTracker();
+    const picture = frame(1);
+    const burst = 24;
+    await Promise.all(Array.from({ length: burst }, () => runner.trackHands(picture)));
+    // Every call was in flight at once, each with a buffer of its own.
+    expect(readbacks().length).toBe(burst);
+    const kept = readbacks().filter((buffer) => !destroyed.mock.contexts.includes(buffer));
+    expect(kept.length).toBe(IDLE_READBACKS);
+    // The buffers kept serve the next calls: none is made for them.
+    await Promise.all(Array.from({ length: IDLE_READBACKS }, () => runner.trackHands(picture)));
+    expect(readbacks().length).toBe(burst);
   });
 
   it.for([

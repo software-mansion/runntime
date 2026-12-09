@@ -82,6 +82,11 @@ const PALM_SIZES = PALM_LEVELS.flatMap(({ stride, anchorsPerCell }) => {
 });
 const PALM_TOTAL = PALM_SIZES.reduce((sum, size) => sum + size, 0);
 
+/** Readback buffers kept for the calls to come. A call in flight beyond
+ *  them makes a buffer of its own and destroys it when it is done, so a
+ *  burst of calls leaves no more than this many behind. */
+export const IDLE_READBACKS = 4;
+
 /** Loads both networks from one checkpoint. Needs `shader-f16`. */
 export async function createHandModels(
   weights: LazyStateDict,
@@ -109,9 +114,9 @@ export async function createHandModels(
   const handsAt = sizeBytes;
   const palmsAt = handsAt + maxHands * HAND_VALUES * BYTES;
   // Every call in flight reads back through a buffer of its own, so a call
-  // can submit before the one before it has read. A buffer is used again
-  // once its call is done: there are as many as calls were ever in flight.
-  const readbacks: GPUBuffer[] = [];
+  // can submit before the one before it has read. Up to IDLE_READBACKS are
+  // used again once their call is done.
+  const readbacks = new Set<GPUBuffer>();
   const idleReadbacks: GPUBuffer[] = [];
   const takeReadback = (): GPUBuffer => {
     const idle = idleReadbacks.pop();
@@ -120,7 +125,7 @@ export async function createHandModels(
       size: palmsAt + PALM_TOTAL * BYTES,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
-    readbacks.push(made);
+    readbacks.add(made);
     return made;
   };
   let disposed = false;
@@ -263,8 +268,13 @@ export async function createHandModels(
       } finally {
         // dispose() has destroyed the buffer of a call it found in flight.
         if (!disposed) {
-          if (staging.mapState === 'mapped') staging.unmap();
-          idleReadbacks.push(staging);
+          if (idleReadbacks.length < IDLE_READBACKS) {
+            if (staging.mapState === 'mapped') staging.unmap();
+            idleReadbacks.push(staging);
+          } else {
+            readbacks.delete(staging);
+            staging.destroy();
+          }
         }
       }
     };
