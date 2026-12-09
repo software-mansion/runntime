@@ -89,8 +89,19 @@ describe('layerNorm', () => {
     expect(c.pending).toMatchObject({ scalar: 1e-6, inputs: [x, weight, bias] });
   });
 
-  it('works without a bias, with eps 1e-5 by default', () => {
-    expect(layerNorm(x, input([8])).pending).toMatchObject({ scalar: 1e-5 });
+  it('works without a bias, with eps 1e-5 and weightOffset 0 by default', () => {
+    expect(layerNorm(x, input([8])).pending).toMatchObject({ scalar: 1e-5, attrs: [0] });
+  });
+
+  it('carries weightOffset', () => {
+    const c = layerNorm(x, input([8]), 1e-5, undefined, { weightOffset: 1 });
+    expect(c.pending).toMatchObject({ attrs: [1] });
+  });
+
+  it.each([NaN, Infinity])('rejects a weightOffset of %s', (weightOffset) => {
+    expect(() => layerNorm(x, input([8]), 1e-5, undefined, { weightOffset })).toThrow(
+      /weightOffset must be finite/,
+    );
   });
 
   it.each(['f32', 'f16'] as const)('keeps an hwc4 image hwc4, over its channels, %s', (dtype) => {

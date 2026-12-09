@@ -71,7 +71,7 @@ export const meanSpec = defineSpec({
 });
 
 export const layerNormSpec = defineSpec({
-  attrs: (p) => ({ eps: p.scalar!, hasBias: p.inputs.length > 2 }),
+  attrs: (p) => ({ eps: p.scalar!, hasBias: p.inputs.length > 2, weightOffset: p.attrs![0]! }),
   cfg: () => undefined,
   pipeline: (root, dtype) => createLayerNormPipeline(root, elemFor(dtype)),
   encode: ({ node, attrs, pipeline, inputs, out, ctx }) => {
@@ -84,7 +84,13 @@ export const layerNormSpec = defineSpec({
       layerNormHandle(
         ctx.root,
         pipeline,
-        { rows, cols, eps: attrs.eps, hasBias: attrs.hasBias ? 1 : 0 },
+        {
+          rows,
+          cols,
+          eps: attrs.eps,
+          hasBias: attrs.hasBias ? 1 : 0,
+          weightOffset: attrs.weightOffset,
+        },
         {
           x: narrowFloat(inputs[0]!, dtype),
           weight: narrowFloat(inputs[1]!, dtype),
