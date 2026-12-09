@@ -32,7 +32,8 @@ import {
 /** What the landmark model read from one crop. */
 export interface HandReading {
   /** x, y and z of the 21 landmarks: x and y from 0 to 1 across the crop,
-   *  z on the scale of x, from the wrist, smaller towards the camera. */
+   *  z the model's depth over the crop's width, from the wrist, smaller
+   *  towards the camera. Over LANDMARK_DEPTH_SCALE it is on the scale of x. */
   readonly landmarks: Float32Array;
   /** How sure the model is that the crop holds a hand, 0 to 1. */
   readonly presence: number;

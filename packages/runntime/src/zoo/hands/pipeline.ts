@@ -24,6 +24,10 @@ export const PALM_LEVELS = [
 export const PALM_KEYPOINTS = 7;
 export const PALM_VALUES = 4 + 2 * PALM_KEYPOINTS;
 
+/** MediaPipe divides the landmark model's z by this, on top of the crop's
+ *  width (`normalize_z` of its hand landmarks graph). */
+export const LANDMARK_DEPTH_SCALE = 0.4;
+
 /** Raw scores are cut to this range before the sigmoid. */
 const SCORE_LIMIT = 100;
 

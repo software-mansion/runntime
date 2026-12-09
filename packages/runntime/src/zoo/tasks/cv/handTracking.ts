@@ -10,6 +10,7 @@ import {
   duplicateHands,
   HAND_LANDMARKS,
   HAND_SKELETON,
+  LANDMARK_DEPTH_SCALE,
   regionFromLandmarks,
   regionFromPalm,
   regionToImage,
@@ -40,7 +41,8 @@ export interface TrackHandsOptions {
 }
 
 /** One landmark of a hand: `x` and `y` in pixels of the frame, `z` its
- *  depth from the wrist on the same scale, smaller towards the camera. */
+ *  depth from the wrist, smaller towards the camera, as MediaPipe scales
+ *  it: its `z` times the frame's width. */
 export interface HandPoint extends Point {
   readonly z: number;
 }
@@ -162,7 +164,7 @@ export async function createHandTracker(
             const region = read[i]!;
             const landmarks = byName(reading.landmarks, (x, y, z) => ({
               ...regionToImage(region, x, y),
-              z: z * region.size,
+              z: (z * region.size) / LANDMARK_DEPTH_SCALE,
             }));
             hands.push({
               presence: reading.presence,

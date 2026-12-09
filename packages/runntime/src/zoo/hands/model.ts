@@ -290,7 +290,8 @@ class HandTail extends Module {
 /** What the landmark model gives for one crop, each f32 `[1, n]`. */
 export interface HandLandmarksOutput {
   /** x, y and z of the 21 landmarks, in pixels of the crop. z is the depth
-   *  from the wrist, smaller towards the camera, on the scale of x. */
+   *  from the wrist, smaller towards the camera. Over LANDMARK_DEPTH_SCALE
+   *  it is on the scale of x. */
   landmarks: Value;
   /** How sure the model is that the crop holds a hand, 0 to 1. */
   presence: Value;

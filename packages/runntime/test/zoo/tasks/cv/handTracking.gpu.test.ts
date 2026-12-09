@@ -245,6 +245,8 @@ describe('createHandTracker', () => {
       atol: 2e-3,
     });
     // A point of the crop, 0 to 1 across it, is that share of the square.
+    // MediaPipe's z is the model's over 224 and over 0.4 (normalize_z), times
+    // the square's width.
     const perPixel = REGION.size / 224;
     expectClose(
       runner.landmarkNames.flatMap((name) => {
@@ -254,7 +256,7 @@ describe('createHandTracker', () => {
       HAND_LANDMARKS.flatMap((_, i) => [
         REGION.xCenter + (LANDMARKS[3 * i]! - 112) * perPixel,
         REGION.yCenter + (LANDMARKS[3 * i + 1]! - 112) * perPixel,
-        LANDMARKS[3 * i + 2]! * perPixel,
+        (LANDMARKS[3 * i + 2]! / 0.4) * perPixel,
       ]),
       { atol: 0.5, rtol: 1e-4 },
     );
