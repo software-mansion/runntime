@@ -19,7 +19,7 @@ sdpa(
     windowRight: number;
     qPosOffset?: number;
     scale?: number; // multiplies q·k, default 1/√headDim
-    sinks?: Value;
+    sinks?: Value; // one natural-log logit per query head
   },
 ): Value
 ```

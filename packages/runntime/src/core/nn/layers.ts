@@ -1213,7 +1213,8 @@ export interface MultiHeadAttentionOpts {
   /** Multiplies q·k before the softmax. Default 1/√headDim, as in PyTorch's
    *  `scaled_dot_product_attention`. */
   scale?: number;
-  /** Registers a per-q-head sink-logit Parameter named `sinks`. */
+  /** Registers a per-q-head sink-logit Parameter named `sinks`, in natural
+   *  log as sdpa takes it. */
   sinks?: boolean;
 }
 

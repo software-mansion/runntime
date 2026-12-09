@@ -24,7 +24,6 @@ import { cachedBindGroup, cachedUniform } from '../../gpu/dispatchCache.ts';
 import { type AttnGeoCfg, type KeyBias, keyBiasAt, keyBiasFields } from './attn.ts';
 import { type Elem, F32_ELEM } from '../elem.ts';
 
-const LN2 = Math.LN2;
 /** Start of the running max, as in the rows kernel. Finite, so exp() never sees Inf. */
 const NEG_SEED = -1e30;
 /** Score of a key the row may not see. Below NEG_SEED, so it never becomes the max. */
@@ -47,7 +46,7 @@ const makeLayout = (elem: Elem) =>
     q: { storage: d.arrayOf(elem.vec4), access: 'readonly' },
     k: { storage: d.arrayOf(elem.vec4), access: 'readonly' },
     v: { storage: d.arrayOf(elem.vec4), access: 'readonly' },
-    sinks: { storage: d.arrayOf(d.f32), access: 'readonly' }, // [qHeads], log2-space; dead when hasSinks=0
+    sinks: { storage: d.arrayOf(d.f32), access: 'readonly' }, // [qHeads], natural-log logits; dead when hasSinks=0
     segs: { storage: d.arrayOf(d.f32), access: 'readonly' }, // [qLen, 2]; dead when hasSegs=0
     out: { storage: d.arrayOf(elem.vec4), access: 'mutable' }, // [qLen, qHeads·hd/4]
     dims: { uniform: Dims },
@@ -170,7 +169,7 @@ function makeAttnFlashKernel(cfg: AttnGeoCfg, elem: Elem) {
       }
       m[j] = d.f32(NEG_SEED);
       if (hasSinks > 0) {
-        m[j] = L.$.sinks[h0 + j]! * LN2;
+        m[j] = L.$.sinks[h0 + j]!;
         l[j] = d.f32(1);
       }
     }
