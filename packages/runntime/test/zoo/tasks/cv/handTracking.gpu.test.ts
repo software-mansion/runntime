@@ -92,6 +92,10 @@ interface TrackerOptions {
   /** Width and height of every palm's box, in pixels of the palm
    *  detector's input. Under PALM_SIZE the networks read the frame. */
   palmSize?: number;
+  /** A tensor to fill with NaN. */
+  notANumber?: string;
+  /** False loads without the run of each network. */
+  warmUp?: boolean;
 }
 
 /** Twice PALM_SCORE: a cell with red 1 scores PALM_SCORE, one with red 0
@@ -124,6 +128,8 @@ async function handTracker({
   maxHands,
   landmarks = LANDMARKS,
   palmSize = PALM_SIZE,
+  notANumber,
+  warmUp,
 }: TrackerOptions = {}) {
   const template = new HandsModel({ root });
   const seesPixels = palmSize !== PALM_SIZE;
@@ -168,6 +174,7 @@ async function handTracker({
     }
     values['landmarks.handedness.weight'] = (i) => (i === 0 ? HANDEDNESS_GAIN : 0);
   }
+  if (notANumber !== undefined) values[notANumber] = () => NaN;
   const tensors = [...template.namedParameters()].map(([name, p]) => {
     const dims = [...(p.shape.dims ?? [p.shape.elems])];
     // A Linear weight is [out, in] there; the model keeps it [in, out].
@@ -181,7 +188,7 @@ async function handTracker({
   });
   template.dispose();
   expect(tensors.map(({ name }) => name)).toEqual(expect.arrayContaining(Object.keys(values)));
-  const runner = await createHandTracker({ modelPath: tensorsFile(tensors), maxHands });
+  const runner = await createHandTracker({ modelPath: tensorsFile(tensors), maxHands }, { warmUp });
   onTestFinished(() => runner.dispose());
   return runner;
 }
@@ -536,6 +543,18 @@ describe('createHandTracker', () => {
       code: 'INVALID_ARGUMENT',
       message: expect.stringMatching(/^frame: /),
     });
+  });
+
+  // The load runs each network once and refuses outputs no frame can give.
+  it.for([
+    { network: 'landmark model', tensor: 'landmarks.presence.bias' },
+    { network: 'palm detector', tensor: 'palm.heads.1.box.bias' },
+  ])('fails the load when the $network gives NaN', async ({ tensor }, ctx) => {
+    requireFeature(ctx, root, 'shader-f16');
+    await expect(handTracker({ notANumber: tensor })).rejects.toMatchObject({
+      code: 'EXECUTION_FAILED',
+    });
+    await handTracker({ notANumber: tensor, warmUp: false });
   });
 
   it.each([0, 1.5, -1])('refuses maxHands %s', async (maxHands) => {

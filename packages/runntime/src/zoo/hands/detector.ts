@@ -10,6 +10,7 @@ import {
   materialized,
   tensor3d,
   uploadF32,
+  warmUp,
   withAsyncCompile,
   type F32Buffer,
   type LazyStateDict,
@@ -162,7 +163,8 @@ export async function createHandModels(
     await palmFrame.ready;
     const handFrame = warm ? withAsyncCompile(root.device, recordHand) : recordHand();
     await handFrame.ready;
-    if (warm) await Promise.all([palmCrop.compile(), handCrops[0]?.compile()]);
+    // Every crop shares the two crop pipelines.
+    if (warm) await palmCrop.compile();
 
     const anchors = palmAnchors();
     // forward() ends every output in toChw or astype to f32.
@@ -215,7 +217,14 @@ export async function createHandModels(
         });
     };
 
-    const run: HandModels['run'] = async (source, regions, findPalms, palmThreshold) => {
+    /** One submit: the values the landmark model gives for each of
+     *  `regions`, HAND_VALUES per region, with `findPalms` the palm
+     *  detector's PALM_TOTAL values, and the image's width and height. */
+    const read = async (
+      source: GPUTexture | GPUExternalTexture,
+      regions: readonly HandRegion[],
+      findPalms: boolean,
+    ) => {
       const count = Math.min(regions.length, maxHands);
       const staging = takeReadback();
       try {
@@ -250,25 +259,12 @@ export async function createHandModels(
         await staging.mapAsync(GPUMapMode.READ);
         const bytes = staging.getMappedRange();
         const [width, height] = new Uint32Array(bytes, 0, 2);
-        const imageSize = [width!, height!] as const;
-        const hands = Array.from({ length: count }, (_, hand): HandReading => {
-          // slice() copies: the mapped range dies with unmap()
-          const values = new Float32Array(
-            bytes,
-            handsAt + hand * HAND_VALUES * BYTES,
-            HAND_VALUES,
-          ).slice();
-          return {
-            landmarks: values.subarray(0, LANDMARK_VALUES).map((v) => v / HAND_INPUT_SIZE),
-            presence: values[LANDMARK_VALUES]!,
-            handedness: values[LANDMARK_VALUES + 1]!,
-            worldLandmarks: values.subarray(LANDMARK_VALUES + 2),
-          };
-        });
-        const palms = findPalms
-          ? palmsFrom(new Float32Array(bytes, palmsAt, PALM_TOTAL), imageSize)(palmThreshold)
-          : [];
-        return { imageSize, hands, palms };
+        // slice() copies: the mapped range dies with unmap()
+        return {
+          imageSize: [width!, height!] as const,
+          hands: new Float32Array(bytes, handsAt, count * HAND_VALUES).slice(),
+          palms: new Float32Array(bytes, palmsAt, findPalms ? PALM_TOTAL : 0).slice(),
+        };
       } finally {
         // dispose() has destroyed the buffer of a call it found in flight.
         if (!disposed) {
@@ -276,6 +272,46 @@ export async function createHandModels(
           idleReadbacks.push(staging);
         }
       }
+    };
+
+    if (warm) {
+      // One run of each network, as the siblings make: a device that
+      // cannot run them fails here, at load, and not with hands of zeros.
+      const blank = root.device.createTexture({
+        size: [1, 1],
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING,
+      });
+      try {
+        const wholeImage = { xCenter: 0.5, yCenter: 0.5, size: 1, rotation: 0 };
+        await warmUp(
+          root.device,
+          async () => (await read(blank, [wholeImage], false)).hands,
+          'hand landmarks warm-up',
+        );
+        await warmUp(
+          root.device,
+          async () => (await read(blank, [], true)).palms,
+          'palm detector warm-up',
+        );
+      } finally {
+        blank.destroy();
+      }
+    }
+
+    const run: HandModels['run'] = async (source, regions, findPalms, palmThreshold) => {
+      const out = await read(source, regions, findPalms);
+      const hands = Array.from({ length: out.hands.length / HAND_VALUES }, (_, hand) => {
+        const values = out.hands.subarray(hand * HAND_VALUES, (hand + 1) * HAND_VALUES);
+        return {
+          landmarks: values.subarray(0, LANDMARK_VALUES).map((v) => v / HAND_INPUT_SIZE),
+          presence: values[LANDMARK_VALUES]!,
+          handedness: values[LANDMARK_VALUES + 1]!,
+          worldLandmarks: values.subarray(LANDMARK_VALUES + 2),
+        };
+      });
+      const palms = findPalms ? palmsFrom(out.palms, out.imageSize)(palmThreshold) : [];
+      return { imageSize: out.imageSize, hands, palms };
     };
     return { maxHands, run, dispose };
   } catch (err) {
