@@ -11,6 +11,7 @@ import {
   regionFromPalm,
   regionToImage,
   withNewHands,
+  worldToImageAxes,
   type HandRegion,
   type Palm,
 } from '../../../src/zoo/hands/pipeline.ts';
@@ -330,6 +331,22 @@ describe('regionToImage', () => {
     ['the top edge of a turned crop', Math.PI / 2, 0.5, 0, 178, 70],
   ])('places %s', (_, rotation, x, y, wantX, wantY) => {
     const point = regionToImage({ xCenter: 100, yCenter: 70, size: 156, rotation }, x, y);
+    expect(point.x).toBeCloseTo(wantX, 10);
+    expect(point.y).toBeCloseTo(wantY, 10);
+  });
+});
+
+describe('worldToImageAxes', () => {
+  // MediaPipe's world landmark projection: (x cos − y sin, x sin + y cos)
+  it.each([
+    ['an upright crop', 0, 3, 4],
+    // The crop's x axis runs down the image, its y axis to the image's left
+    ['a crop turned a quarter clockwise', Math.PI / 2, -4, 3],
+    ['a crop turned half way', Math.PI, -3, -4],
+    // cos 0.8, sin 0.6: (3 · 0.8 − 4 · 0.6, 3 · 0.6 + 4 · 0.8)
+    ['a crop turned by atan(3 / 4)', Math.atan2(3, 4), 0, 5],
+  ])('turns (3, 4) from %s', (_, rotation, wantX, wantY) => {
+    const point = worldToImageAxes(3, 4, rotation);
     expect(point.x).toBeCloseTo(wantX, 10);
     expect(point.y).toBeCloseTo(wantY, 10);
   });

@@ -55,6 +55,22 @@ const uprightHand = (left: number, right: number) =>
     return [...(corners[i] ?? [middle, 120]), i - 10];
   });
 
+/** Landmarks of a hand with its fingers to the crop's right: the wrist at
+ *  (72, 112), the bases of the index, middle and ring fingers on column
+ *  152, on rows 56, 112 and 168, the rest in the crop's middle. Turned
+ *  upright the hand's box is 112 wide and 80 high, around the crop's
+ *  middle. The square to read next is 224 pixels of the crop, turned a
+ *  quarter clockwise, its middle 0.1 · 80 = 8 right of the crop's. */
+const SIDEWAYS_HAND = HAND_LANDMARKS.flatMap((_, i) => {
+  const corners: Record<number, [number, number]> = {
+    0: [72, 112],
+    5: [152, 56],
+    9: [152, 112],
+    13: [152, 168],
+  };
+  return [...(corners[i] ?? [112, 112]), i - 10];
+});
+
 /** The landmark network's four heads, its only Linear layers. */
 const LINEAR_WEIGHT = /^landmarks\.(landmarks|world_landmarks|presence|handedness)\.weight$/;
 
@@ -277,6 +293,43 @@ describe('createHandTracker', () => {
     for (const seed of [2, 3, 4]) {
       expect((await runner.trackHands(frame(seed))).length).toBe(1);
     }
+  });
+
+  it('turns the crop, the landmarks and the world landmarks with the hand', async (ctx) => {
+    requireFeature(ctx, root, 'shader-f16');
+    const runner = await handTracker({ maxHands: 1, landmarks: SIDEWAYS_HAND });
+    await runner.trackHands(frame(1));
+    // Read from the upright square of the palm, which gives the turned one.
+    await runner.trackHands(frame(2));
+    const [hand] = await runner.trackHands(frame(3));
+    const perPixel = REGION.size / 224;
+    // In a square turned a quarter clockwise the crop's x axis runs down
+    // the frame and its y axis to the frame's left.
+    expectClose(
+      runner.landmarkNames.flatMap((name) => {
+        const { x, y } = hand!.landmarks[name];
+        return [x, y];
+      }),
+      HAND_LANDMARKS.flatMap((_, i) => [
+        REGION.xCenter + 8 * perPixel - (SIDEWAYS_HAND[3 * i + 1]! - 112) * perPixel,
+        REGION.yCenter + (SIDEWAYS_HAND[3 * i]! - 112) * perPixel,
+      ]),
+      { atol: 0.5, rtol: 1e-4 },
+    );
+    // MediaPipe turns a world landmark's x and y by the square's rotation:
+    // (x cos − y sin, x sin + y cos), here (−y, x).
+    expectClose(
+      runner.landmarkNames.flatMap((name) => {
+        const { x, y, z } = hand!.worldLandmarks[name];
+        return [x, y, z];
+      }),
+      HAND_LANDMARKS.flatMap((_, i) => [
+        -WORLD_LANDMARKS[3 * i + 1]!,
+        WORLD_LANDMARKS[3 * i]!,
+        WORLD_LANDMARKS[3 * i + 2]!,
+      ]),
+      { atol: 1e-6 },
+    );
   });
 
   it('starts a second hand only on a palm away from the one it follows', async (ctx) => {

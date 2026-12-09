@@ -381,6 +381,14 @@ export function duplicateHands(hands: readonly (readonly Point[])[]): number[] {
   return duplicates;
 }
 
+/** A world landmark's x and y as the image sees them: the landmark model
+ *  gives them along the axes of its crop, which is turned by `rotation`. */
+export function worldToImageAxes(x: number, y: number, rotation: number): Point {
+  const cos = Math.cos(rotation);
+  const sin = Math.sin(rotation);
+  return { x: x * cos - y * sin, y: x * sin + y * cos };
+}
+
 /** A point of the crop of `region`, 0 to 1 across it, in image pixels. */
 export function regionToImage(region: HandRegion, x: number, y: number): Point {
   const cos = Math.cos(region.rotation);

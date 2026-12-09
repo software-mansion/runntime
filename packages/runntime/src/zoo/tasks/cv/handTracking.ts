@@ -15,6 +15,7 @@ import {
   regionFromPalm,
   regionToImage,
   withNewHands,
+  worldToImageAxes,
   type HandLandmark,
   type HandRegion,
 } from '../../hands/pipeline.ts';
@@ -57,7 +58,8 @@ export interface Hand {
   /** The 21 landmarks by name, `wrist` to `pinkyTip`. A landmark outside
    *  the frame keeps its position. */
   readonly landmarks: Readonly<Record<HandLandmark, HandPoint>>;
-  /** The same landmarks in metres, from the middle of the hand. */
+  /** The same landmarks in metres, from the middle of the hand, `x` and
+   *  `y` along the frame's. */
   readonly worldLandmarks: Readonly<Record<HandLandmark, HandPoint>>;
 }
 
@@ -170,7 +172,10 @@ export async function createHandTracker(
               presence: reading.presence,
               handedness: reading.handedness,
               landmarks,
-              worldLandmarks: byName(reading.worldLandmarks, (x, y, z) => ({ x, y, z })),
+              worldLandmarks: byName(reading.worldLandmarks, (x, y, z) => ({
+                ...worldToImageAxes(x, y, region.rotation),
+                z,
+              })),
             });
             points.push(HAND_LANDMARKS.map((name) => landmarks[name]));
           });
