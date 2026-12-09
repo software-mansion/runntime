@@ -28,8 +28,8 @@ export interface HandTrackerModel {
   /** The weights: a safetensors file with MediaPipe's hand detector under
    *  `palm.` and its hand landmarks detector under `landmarks.`. */
   readonly modelPath: ModelPath;
-  /** Hands followed at once. Default 2. Each hand is one more run of the
-   *  landmark model per frame. */
+  /** Hands followed at once, 1 to 16. Default 2. Each hand is one more run
+   *  of the landmark model per frame. */
   readonly maxHands?: number;
 }
 
@@ -86,6 +86,10 @@ export interface HandTracker {
 
 const DEFAULT_MAX_HANDS = 2;
 
+/** The most hands a tracker follows. Every hand takes GPU buffers from load
+ *  on and a run of the landmark model per frame. */
+const MAX_HANDS_LIMIT = 16;
+
 /** `values` as x, y, z per landmark, by name. */
 function byName(
   values: Float32Array,
@@ -127,10 +131,10 @@ export async function createHandTracker(
   const scope = createResourceScope();
   try {
     const { modelPath, maxHands = DEFAULT_MAX_HANDS } = config;
-    if (!Number.isInteger(maxHands) || maxHands < 1) {
+    if (!Number.isInteger(maxHands) || maxHands < 1 || maxHands > MAX_HANDS_LIMIT) {
       throw new RunntimeError(
         'INVALID_ARGUMENT',
-        `maxHands: ${maxHands} is not a positive integer`,
+        `maxHands: expected an integer from 1 to ${MAX_HANDS_LIMIT}, got ${maxHands}`,
       );
     }
     // Cache keys. The whole path, so same-named files stay apart.

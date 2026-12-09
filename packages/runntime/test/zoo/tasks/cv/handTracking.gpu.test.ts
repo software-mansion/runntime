@@ -604,8 +604,16 @@ describe('createHandTracker', () => {
     });
   });
 
-  it.each([0, 1.5, -1])('refuses maxHands %s', async (maxHands) => {
-    await expect(handTracker({ maxHands })).rejects.toThrow(/maxHands/);
+  it.each([0, 1.5, -1, 17, 1e9, NaN])('refuses maxHands %s', async (maxHands) => {
+    await expect(handTracker({ maxHands })).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: expect.stringContaining('maxHands: '),
+    });
+  });
+
+  it('follows 16 hands', async (ctx) => {
+    requireFeature(ctx, root, 'shader-f16');
+    await handTracker({ maxHands: 16 });
   });
 
   it('keeps IDLE_READBACKS readback buffers after a burst of calls', async (ctx) => {
