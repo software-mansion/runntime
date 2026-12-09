@@ -92,9 +92,35 @@ describe('decodePalms', () => {
     expect(found.length).toBe(count);
     for (const { score } of found) expect(Number.isFinite(score)).toBe(true);
   });
+
+  it.each([
+    ['score', (scores: Float32Array) => (scores[0] = NaN)],
+    ['box width', (_: Float32Array, boxes: Float32Array) => (boxes[2] = NaN)],
+    ['keypoint', (_: Float32Array, boxes: Float32Array) => (boxes[PALM_VALUES - 1] = Infinity)],
+  ])('finds no palm on an anchor whose %s is not a finite number', (_, spoil) => {
+    const scores = new Float32Array(ANCHORS).fill(NEVER);
+    const boxes = new Float32Array(ANCHORS * PALM_VALUES).fill(10);
+    scores[0] = logit(0.9);
+    scores[2] = logit(0.8);
+    spoil(scores, boxes);
+    // Anchor 2, centred on (12, 4), is the only palm left
+    const found = decodePalms(boxes, scores, palmAnchors(), 0.5);
+    expect(found.map(({ xCenter, yCenter }) => [xCenter, yCenter])).toEqual([[22, 14]]);
+  });
 });
 
 describe('mergePalms', () => {
+  // MediaPipe's WeightedNonMaxSuppression: a box that overlaps nothing, not
+  // even itself, is kept unmerged, and since nothing was removed the loop
+  // ends, with the palms after it left out.
+  it.each([
+    ['without a width', { ...palm(0.9, 100, 100, 40), width: 0 }],
+    ['with a width that is not a number', { ...palm(0.9, 100, 100, 40), width: NaN }],
+  ])('ends on a box %s, which it keeps as it is', (_, empty) => {
+    const merged = mergePalms([palm(0.95, 20, 20, 40), palm(0.6, 100, 100, 40), empty]);
+    expect(merged).toEqual([palm(0.95, 20, 20, 40), empty]);
+  });
+
   it('averages overlapping palms by score and keeps the best score', () => {
     // Two 40×40 boxes 10 apart share 30×40 of 2·1600 − 1200: an overlap of 0.6
     const merged = mergePalms([palm(0.6, 110, 100, 40), palm(0.9, 100, 100, 40)]);

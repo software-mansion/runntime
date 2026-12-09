@@ -160,7 +160,8 @@ export function palmAnchors(): Float32Array {
 
 /** The palms scored `scoreThreshold` or more, best first, with overlapping
  *  ones merged. `boxes` holds PALM_VALUES per anchor and `scores` one raw
- *  score, both in `anchors` order. */
+ *  score, both in `anchors` order. An anchor whose score or box holds a
+ *  value that is not a finite number is no palm. */
 export function decodePalms(
   boxes: Float32Array,
   scores: Float32Array,
@@ -171,8 +172,10 @@ export function decodePalms(
   for (let anchor = 0; anchor < scores.length; anchor++) {
     const raw = Math.min(Math.max(scores[anchor]!, -SCORE_LIMIT), SCORE_LIMIT);
     const score = 1 / (1 + Math.exp(-raw));
-    if (score < scoreThreshold) continue;
+    // Not `score < scoreThreshold`: that keeps a NaN.
+    if (!(score >= scoreThreshold)) continue;
     const at = anchor * PALM_VALUES;
+    if (!boxes.subarray(at, at + PALM_VALUES).every(Number.isFinite)) continue;
     const x = anchors[anchor * 2]!;
     const y = anchors[anchor * 2 + 1]!;
     found.push({
@@ -213,13 +216,19 @@ function overlap(a: Box, b: Box): number {
 
 /** Merges palms that overlap: each group becomes one palm with the best
  *  score of the group, and the box and keypoints averaged by score. Best
- *  first. */
+ *  first. A box without an area overlaps nothing, itself included: as in
+ *  MediaPipe, the best palm left is then kept as it is and the merge ends
+ *  there, without the palms after it. */
 export function mergePalms(palms: readonly Palm[]): Palm[] {
   let left = [...palms].sort((a, b) => b.score - a.score);
   const merged: Palm[] = [];
   while (left.length > 0) {
     const best = left[0]!;
     const group = left.filter((palm) => overlap(best, palm) > MERGE_OVERLAP);
+    if (group.length === 0) {
+      merged.push(best);
+      break;
+    }
     left = left.filter((palm) => !group.includes(palm));
     const total = group.reduce((sum, palm) => sum + palm.score, 0);
     const average = (value: (palm: Palm) => number) =>
