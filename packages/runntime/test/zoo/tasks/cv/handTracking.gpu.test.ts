@@ -509,6 +509,27 @@ describe('createHandTracker', () => {
       expect(await runner.trackHands(painted([]))).toEqual([]);
     });
 
+    // MediaPipe's palm detector asks for a border of zeros. Were the frame's
+    // edge repeated, the red of this mark would fill the three cells above
+    // the frame, each one more palm.
+    it('finds no palm in the bars around a wide frame', async (ctx) => {
+      requireFeature(ctx, root, 'shader-f16');
+      const runner = await handTracker({
+        maxHands: 4,
+        palmSize: MARK_PALM_SIZE,
+        landmarks: HAND_THAT_STAYS,
+      });
+      const picture = painted([[64, 0]]);
+      await runner.trackHands(picture);
+      const hands = await runner.trackHands(picture);
+      // The mark's middle is (80, 16): the wrist as LEFT_WRIST, 64 higher.
+      expectClose(
+        wrists(hands).flatMap(({ x, y }) => [x, y]),
+        [LEFT_WRIST[0]!, LEFT_WRIST[1]! - 64],
+        { atol: 0.05 },
+      );
+    });
+
     it('finds a second hand while it follows one', async (ctx) => {
       requireFeature(ctx, root, 'shader-f16');
       const runner = await tracker();
