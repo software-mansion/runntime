@@ -162,6 +162,32 @@ describe('createHandTracker', () => {
     expect((await runner.trackHands(frame(3))).length).toBe(1);
   });
 
+  it('takes a TypeGPU texture as the frame', async (ctx) => {
+    requireFeature(ctx, root, 'shader-f16');
+    const runner = await handTracker();
+    const texture = root.createTexture({ size: [WIDTH, HEIGHT], format: 'rgba8unorm' });
+    onTestFinished(() => texture.destroy());
+    const sampled = texture.$usage('sampled');
+    await runner.trackHands(sampled);
+    expect((await runner.trackHands(sampled)).length).toBe(1);
+  });
+
+  it.each([
+    { name: 'an sRGB texture', format: 'rgba8unorm-srgb', usage: GPUTextureUsage.TEXTURE_BINDING },
+    {
+      name: 'a texture without TEXTURE_BINDING',
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.COPY_DST,
+    },
+  ] as const)('refuses $name as the frame', async ({ format, usage }) => {
+    const runner = await handTracker();
+    const texture = root.device.createTexture({ size: [WIDTH, HEIGHT], format, usage });
+    onTestFinished(() => texture.destroy());
+    expect(() => runner.trackHands(texture)).toThrow(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
+    );
+  });
+
   it.each([0, 1.5, -1])('refuses maxHands %s', async (maxHands) => {
     await expect(handTracker(maxHands)).rejects.toThrow(/maxHands/);
   });

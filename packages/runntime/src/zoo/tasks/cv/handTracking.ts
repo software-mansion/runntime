@@ -16,6 +16,7 @@ import {
   type HandRegion,
 } from '../../hands/pipeline.ts';
 import { openWeights, throwIfAborted, type LoadOptions, type ModelPath } from '../../load.ts';
+import { unwrapSource, type GpuImage } from '../gpu.ts';
 import type { Point } from './ops/point.ts';
 
 /** What to load. */
@@ -63,8 +64,10 @@ export interface HandTracker {
   readonly skeleton: readonly (readonly [HandLandmark, HandLandmark])[];
   /** The hands in `frame`, the next frame of one video. A hand that enters
    *  the picture is found on one frame and has its landmarks from the next.
-   *  One submit and one readback per call. */
-  trackHands(frame: GPUTexture | GPUExternalTexture, options?: TrackHandsOptions): Promise<Hand[]>;
+   *  One submit and one readback per call.
+   *  @throws RunntimeError `INVALID_ARGUMENT` for a frame of the wrong
+   *  format or usage. */
+  trackHands(frame: GpuImage, options?: TrackHandsOptions): Promise<Hand[]>;
   /** Forgets the hands followed so far, for a new video. */
   reset(): void;
   /** Frees the weights and every GPU buffer the runner holds. */
@@ -144,9 +147,13 @@ export async function createHandTracker(
       trackHands(frame, options = {}) {
         if (disposed) throw new RunntimeError('RESOURCE_DISPOSED', 'hand tracker is disposed');
         const { palmThreshold = 0.5, presenceThreshold = 0.5 } = options;
+        const source = unwrapSource(frame, 0);
+        if ('tensor' in source) {
+          throw new RunntimeError('INVALID_ARGUMENT', 'frame: expected a texture, got a buffer');
+        }
         // The frame is read now: an external texture is gone after this task.
         const read = regions;
-        const run = models.run(frame, read, read.length < maxHands, palmThreshold);
+        const run = models.run(source.image, read, read.length < maxHands, palmThreshold);
         const job = queue.then(async () => {
           const out = await run;
           const hands: Hand[] = [];
