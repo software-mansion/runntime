@@ -531,9 +531,11 @@ describe('createHandTracker', () => {
     const runner = await handTracker();
     const texture = root.device.createTexture({ size: [WIDTH, HEIGHT], format, usage });
     onTestFinished(() => texture.destroy());
-    expect(() => runner.trackHands(texture)).toThrow(
-      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
-    );
+    // The message names the argument as trackHands does.
+    await expect(runner.trackHands(texture)).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: expect.stringMatching(/^frame: /),
+    });
   });
 
   it.each([0, 1.5, -1])('refuses maxHands %s', async (maxHands) => {
@@ -544,6 +546,8 @@ describe('createHandTracker', () => {
     requireFeature(ctx, root, 'shader-f16');
     const runner = await handTracker();
     runner.dispose();
-    expect(() => runner.trackHands(frame(1))).toThrow(/disposed/);
+    await expect(runner.trackHands(frame(1))).rejects.toMatchObject({
+      code: 'RESOURCE_DISPOSED',
+    });
   });
 });
