@@ -149,7 +149,8 @@ export async function createHandTracker(
         if ('tensor' in source) {
           throw new RunntimeError('INVALID_ARGUMENT', 'frame: expected a texture, got a buffer');
         }
-        // The frame is read now: an external texture is gone after this task.
+        // The frame is submitted in this call, before anything is awaited:
+        // an external texture is gone after this task.
         const read = regions;
         const run = models.run(source.image, read, read.length < maxHands, palmThreshold);
         const job = queue.then(async () => {

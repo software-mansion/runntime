@@ -176,10 +176,14 @@ const frame = (seed: number) => rgbaTexture(root, randomRgba(WIDTH, HEIGHT, seed
  *  detector's 12 × 12 map, 16 input pixels, is 32 frame pixels. */
 const MARK = 32;
 
-/** A frame that is green left of its middle column and black right of it,
- *  with a red square of MARK at each of `marks`, the frame pixel of its top
- *  left corner, a multiple of MARK. A palm is found on each square's middle. */
-function painted(marks: readonly (readonly [number, number])[]): GPUTexture {
+/** The frame pixel of the top left corner of a palm's mark, both multiples
+ *  of MARK. */
+type Mark = readonly [number, number];
+
+/** RGBA bytes of a frame that is green left of its middle column and black
+ *  right of it, with a red square of MARK at each of `marks`. A palm is
+ *  found on each square's middle. */
+function paintedBytes(marks: readonly Mark[]): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(WIDTH * HEIGHT * 4);
   for (let y = 0; y < HEIGHT; y++) {
     for (let x = 0; x < WIDTH; x++) {
@@ -189,7 +193,28 @@ function painted(marks: readonly (readonly [number, number])[]): GPUTexture {
       bytes.set([marked ? 255 : 0, x < WIDTH / 2 ? 255 : 0, 0, 255], (y * WIDTH + x) * 4);
     }
   }
-  return rgbaTexture(root, bytes, WIDTH, HEIGHT);
+  return bytes;
+}
+
+const painted = (marks: readonly Mark[]) => rgbaTexture(root, paintedBytes(marks), WIDTH, HEIGHT);
+
+/** A painted frame as a camera gives it. Its external texture is gone once
+ *  the frame is closed. */
+function paintedVideoFrame(marks: readonly Mark[]): VideoFrame {
+  const canvas = new OffscreenCanvas(WIDTH, HEIGHT);
+  const pixels = new ImageData(new Uint8ClampedArray(paintedBytes(marks)), WIDTH, HEIGHT);
+  canvas.getContext('2d')!.putImageData(pixels, 0, 0);
+  return new VideoFrame(canvas, { timestamp: 0 });
+}
+
+/** The messages of the GPU errors no error scope caught, from now to the
+ *  end of the test. Await the queue's submitted work before reading it. */
+function uncapturedGpuErrors(): string[] {
+  const messages: string[] = [];
+  const listen = (event: GPUUncapturedErrorEvent) => messages.push(event.error.message);
+  root.device.addEventListener('uncapturederror', listen);
+  onTestFinished(() => root.device.removeEventListener('uncapturederror', listen));
+  return messages;
 }
 
 /** The box of a palm found in a painted frame, in input pixels: 32 frame
@@ -345,6 +370,39 @@ describe('createHandTracker', () => {
       await runner.trackHands(picture);
       const [hand] = await runner.trackHands(picture);
       expectClose([hand!.handedness], [sigmoid(HANDEDNESS + HANDEDNESS_GAIN)], { atol: 2e-3 });
+    });
+
+    /** The wrist of a hand found on LEFT_MARK: on the crop's middle column,
+     *  48 of 224 under its middle row, which is 16 above the mark's middle. */
+    const LEFT_WRIST = [64 + MARK / 2, 64 + MARK / 2 - 16 + (48 / 224) * MARK_REGION_SIZE];
+
+    it('reads video frames that are closed as soon as the call returns', async (ctx) => {
+      requireFeature(ctx, root, 'shader-f16');
+      const runner = await tracker();
+      const errors = uncapturedGpuErrors();
+      const track = () => {
+        const videoFrame = paintedVideoFrame([LEFT_MARK]);
+        const hands = runner.trackHands(root.device.importExternalTexture({ source: videoFrame }));
+        videoFrame.close();
+        return hands;
+      };
+      expect(await track()).toEqual([]);
+      expectClose(
+        wrists(await track()).flatMap(({ x, y }) => [x, y]),
+        LEFT_WRIST,
+        { atol: 0.05 },
+      );
+      // Two calls in flight at once: each submits its own frame.
+      const overlapping = await Promise.all([track(), track()]);
+      for (const hands of overlapping) {
+        expectClose(
+          wrists(hands).flatMap(({ x, y }) => [x, y]),
+          LEFT_WRIST,
+          { atol: 0.05 },
+        );
+      }
+      await root.device.queue.onSubmittedWorkDone();
+      expect(errors).toEqual([]);
     });
 
     it('finds a second hand while it follows one', async (ctx) => {

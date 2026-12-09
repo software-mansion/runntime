@@ -1,5 +1,6 @@
 /** The GPU side of MediaPipe Hands: both networks loaded, and one submit
- *  that crops the image for them, runs them and reads everything back. */
+ *  that crops the image for them, runs them and reads everything back.
+ *  Every call submits before it returns, so calls can overlap. */
 
 import {
   createRegionToChw,
@@ -57,7 +58,8 @@ export interface HandModels {
   readonly maxHands: number;
   /** Reads the landmarks in each of `regions`, and with `findPalms` also
    *  finds the palms scored `palmThreshold` or more in the whole image.
-   *  One submit and one readback. */
+   *  One submit, made before the call returns, and one readback. A call
+   *  made while another is in flight is run after it. */
   run(
     source: GPUTexture | GPUExternalTexture,
     regions: readonly HandRegion[],
@@ -106,17 +108,31 @@ export async function createHandModels(
   const sizeBytes = 2 * Uint32Array.BYTES_PER_ELEMENT;
   const handsAt = sizeBytes;
   const palmsAt = handsAt + maxHands * HAND_VALUES * BYTES;
-  const staging = root.device.createBuffer({
-    size: palmsAt + PALM_TOTAL * BYTES,
-    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-  });
+  // Every call in flight reads back through a buffer of its own, so a call
+  // can submit before the one before it has read. A buffer is used again
+  // once its call is done: there are as many as calls were ever in flight.
+  const readbacks: GPUBuffer[] = [];
+  const idleReadbacks: GPUBuffer[] = [];
+  const takeReadback = (): GPUBuffer => {
+    const idle = idleReadbacks.pop();
+    if (idle) return idle;
+    const made = root.device.createBuffer({
+      size: palmsAt + PALM_TOTAL * BYTES,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    readbacks.push(made);
+    return made;
+  };
+  let disposed = false;
   const dispose = () => {
+    disposed = true;
     model.dispose();
     palmInput.destroy();
     handInput.destroy();
     palmCrop.dispose();
     for (const crop of handCrops) crop.dispose();
-    staging.destroy();
+    // A call in flight rejects: destroy() ends its pending map.
+    for (const readback of readbacks) readback.destroy();
     palmExecutor.dispose();
     handExecutor.dispose();
   };
@@ -198,69 +214,67 @@ export async function createHandModels(
         });
     };
 
-    let queue: Promise<unknown> = Promise.resolve();
-    const run: HandModels['run'] = (source, regions, findPalms, palmThreshold) => {
+    const run: HandModels['run'] = async (source, regions, findPalms, palmThreshold) => {
       const count = Math.min(regions.length, maxHands);
-      // Recorded now, while an external texture is alive; the readback waits
-      // for the one before it.
-      const encoder = root.device.createCommandEncoder();
-      let sizeBuffer = palmCrop.size;
-      for (let hand = 0; hand < count; hand++) {
-        const crop = handCrops[hand]!;
-        if (hand === 0) sizeBuffer = crop.size;
-        crop.encode(encoder, source, handInput);
-        handFrame.encodeReplay(encoder);
-        let at = handsAt + hand * HAND_VALUES * BYTES;
-        handBuffers.forEach((buffer, i) => {
-          encoder.copyBufferToBuffer(buffer, 0, staging, at, handSizes[i]! * BYTES);
-          at += handSizes[i]! * BYTES;
-        });
-      }
-      if (findPalms) {
-        palmCrop.encode(encoder, source, palmInput);
-        palmFrame.encodeReplay(encoder);
-        let at = palmsAt;
-        palmBuffers.forEach((buffer, i) => {
-          encoder.copyBufferToBuffer(buffer, 0, staging, at, PALM_SIZES[i]! * BYTES);
-          at += PALM_SIZES[i]! * BYTES;
-        });
-      }
-      encoder.copyBufferToBuffer(root.unwrap(sizeBuffer), 0, staging, 0, sizeBytes);
-      const commands = encoder.finish();
-      const job = queue.then(async () => {
-        // Each crop has one region and a recorded pass reads it on submit, so
-        // it is set here, after the submit of the call before.
-        for (let hand = 0; hand < count; hand++) handCrops[hand]!.setRegion(regions[hand]!);
-        root.device.queue.submit([commands]);
-        await staging.mapAsync(GPUMapMode.READ);
-        try {
-          const bytes = staging.getMappedRange();
-          const [width, height] = new Uint32Array(bytes, 0, 2);
-          const imageSize = [width!, height!] as const;
-          const hands = Array.from({ length: count }, (_, hand): HandReading => {
-            // slice() copies: the mapped range dies with unmap()
-            const values = new Float32Array(
-              bytes,
-              handsAt + hand * HAND_VALUES * BYTES,
-              HAND_VALUES,
-            ).slice();
-            return {
-              landmarks: values.subarray(0, LANDMARK_VALUES).map((v) => v / HAND_INPUT_SIZE),
-              presence: values[LANDMARK_VALUES]!,
-              handedness: values[LANDMARK_VALUES + 1]!,
-              worldLandmarks: values.subarray(LANDMARK_VALUES + 2),
-            };
+      const staging = takeReadback();
+      try {
+        // Recorded, given its regions and submitted before anything is
+        // awaited: an external texture is alive only until this task ends,
+        // and a crop's pass reads the region it has when it is submitted.
+        const encoder = root.device.createCommandEncoder();
+        let sizeBuffer = palmCrop.size;
+        for (let hand = 0; hand < count; hand++) {
+          const crop = handCrops[hand]!;
+          if (hand === 0) sizeBuffer = crop.size;
+          crop.encode(encoder, source, handInput);
+          handFrame.encodeReplay(encoder);
+          let at = handsAt + hand * HAND_VALUES * BYTES;
+          handBuffers.forEach((buffer, i) => {
+            encoder.copyBufferToBuffer(buffer, 0, staging, at, handSizes[i]! * BYTES);
+            at += handSizes[i]! * BYTES;
           });
-          const palms = findPalms
-            ? palmsFrom(new Float32Array(bytes, palmsAt, PALM_TOTAL), imageSize)(palmThreshold)
-            : [];
-          return { imageSize, hands, palms };
-        } finally {
-          staging.unmap();
         }
-      });
-      queue = job.catch(() => undefined);
-      return job;
+        if (findPalms) {
+          palmCrop.encode(encoder, source, palmInput);
+          palmFrame.encodeReplay(encoder);
+          let at = palmsAt;
+          palmBuffers.forEach((buffer, i) => {
+            encoder.copyBufferToBuffer(buffer, 0, staging, at, PALM_SIZES[i]! * BYTES);
+            at += PALM_SIZES[i]! * BYTES;
+          });
+        }
+        encoder.copyBufferToBuffer(root.unwrap(sizeBuffer), 0, staging, 0, sizeBytes);
+        for (let hand = 0; hand < count; hand++) handCrops[hand]!.setRegion(regions[hand]!);
+        root.device.queue.submit([encoder.finish()]);
+        await staging.mapAsync(GPUMapMode.READ);
+        const bytes = staging.getMappedRange();
+        const [width, height] = new Uint32Array(bytes, 0, 2);
+        const imageSize = [width!, height!] as const;
+        const hands = Array.from({ length: count }, (_, hand): HandReading => {
+          // slice() copies: the mapped range dies with unmap()
+          const values = new Float32Array(
+            bytes,
+            handsAt + hand * HAND_VALUES * BYTES,
+            HAND_VALUES,
+          ).slice();
+          return {
+            landmarks: values.subarray(0, LANDMARK_VALUES).map((v) => v / HAND_INPUT_SIZE),
+            presence: values[LANDMARK_VALUES]!,
+            handedness: values[LANDMARK_VALUES + 1]!,
+            worldLandmarks: values.subarray(LANDMARK_VALUES + 2),
+          };
+        });
+        const palms = findPalms
+          ? palmsFrom(new Float32Array(bytes, palmsAt, PALM_TOTAL), imageSize)(palmThreshold)
+          : [];
+        return { imageSize, hands, palms };
+      } finally {
+        // dispose() has destroyed the buffer of a call it found in flight.
+        if (!disposed) {
+          if (staging.mapState === 'mapped') staging.unmap();
+          idleReadbacks.push(staging);
+        }
+      }
     };
     return { maxHands, run, dispose };
   } catch (err) {
