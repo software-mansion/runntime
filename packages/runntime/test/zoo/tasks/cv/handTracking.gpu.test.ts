@@ -225,14 +225,15 @@ describe('createHandTracker', () => {
     expect((await runner.trackHands(sampled)).length).toBe(1);
   });
 
-  it.each([
+  it.for<{ name: string; format: GPUTextureFormat; usage: number }>([
     { name: 'an sRGB texture', format: 'rgba8unorm-srgb', usage: GPUTextureUsage.TEXTURE_BINDING },
     {
       name: 'a texture without TEXTURE_BINDING',
       format: 'rgba8unorm',
       usage: GPUTextureUsage.COPY_DST,
     },
-  ] as const)('refuses $name as the frame', async ({ format, usage }) => {
+  ])('refuses $name as the frame', async ({ format, usage }, ctx) => {
+    requireFeature(ctx, root, 'shader-f16');
     const runner = await handTracker();
     const texture = root.device.createTexture({ size: [WIDTH, HEIGHT], format, usage });
     onTestFinished(() => texture.destroy());
