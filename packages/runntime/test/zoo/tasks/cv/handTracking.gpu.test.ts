@@ -460,6 +460,38 @@ describe('createHandTracker', () => {
       expect(errors).toEqual([]);
     });
 
+    it('follows the hand of the last of two calls made at once', async (ctx) => {
+      requireFeature(ctx, root, 'shader-f16');
+      const runner = await handTracker({
+        maxHands: 1,
+        palmSize: MARK_PALM_SIZE,
+        landmarks: HAND_THAT_STAYS,
+      });
+      // Neither call knows of a hand yet: each finds the palm of its frame.
+      const calls = [
+        runner.trackHands(painted([LEFT_MARK])),
+        runner.trackHands(painted([RIGHT_MARK])),
+      ];
+      expect(await Promise.all(calls)).toEqual([[], []]);
+      // This frame has no palm: the hand is read where the second call
+      // found one.
+      const hands = await runner.trackHands(painted([]));
+      expectClose(
+        wrists(hands).map(({ x }) => x),
+        [288 + MARK / 2],
+        { atol: 0.05 },
+      );
+    });
+
+    it('forgets the palm of a call that reset() was made during', async (ctx) => {
+      requireFeature(ctx, root, 'shader-f16');
+      const runner = await tracker();
+      const call = runner.trackHands(painted([LEFT_MARK]));
+      runner.reset();
+      expect(await call).toEqual([]);
+      expect(await runner.trackHands(painted([]))).toEqual([]);
+    });
+
     it('finds a second hand while it follows one', async (ctx) => {
       requireFeature(ctx, root, 'shader-f16');
       const runner = await tracker();

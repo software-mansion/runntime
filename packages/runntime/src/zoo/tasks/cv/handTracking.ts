@@ -70,7 +70,10 @@ export interface HandTracker {
   readonly skeleton: readonly (readonly [HandLandmark, HandLandmark])[];
   /** The hands in `frame`, the next frame of one video. A hand that enters
    *  the picture is found on one frame and has its landmarks from the next.
-   *  One submit and one readback per call.
+   *  One submit and one readback per call. A call reads the hands where the
+   *  last finished call left them: made before the call before it has
+   *  resolved, it does not know that call's result, and looks where that
+   *  call looked.
    *  @throws RunntimeError `INVALID_ARGUMENT` for a frame of the wrong
    *  format or usage. */
   trackHands(frame: GpuImage, options?: TrackHandsOptions): Promise<Hand[]>;
@@ -141,7 +144,10 @@ export async function createHandTracker(
     let disposed = false;
     /** Where to read each followed hand in the next frame. */
     let regions: HandRegion[] = [];
-    // Calls run one after another: each reads the regions the one before left.
+    /** How many times reset() ran. A call that finishes after a reset()
+     *  made during it leaves `regions` alone. */
+    let resets = 0;
+    // Calls finish one after another, so `regions` end as the last call left them.
     let queue: Promise<unknown> = Promise.resolve();
     return {
       landmarkNames: HAND_LANDMARKS,
@@ -156,6 +162,7 @@ export async function createHandTracker(
         // The frame is submitted in this call, before anything is awaited:
         // an external texture is gone after this task.
         const read = regions;
+        const resetsBefore = resets;
         const run = models.run(source.image, read, read.length < maxHands, palmThreshold);
         const job = queue.then(async () => {
           const out = await run;
@@ -188,8 +195,7 @@ export async function createHandTracker(
             out.palms.map(regionFromPalm),
             maxHands,
           );
-          // A reset() during the run wins.
-          if (regions === read) regions = next;
+          if (resets === resetsBefore) regions = next;
           return once(hands);
         });
         queue = job.catch(() => undefined);
@@ -197,6 +203,7 @@ export async function createHandTracker(
       },
       reset() {
         regions = [];
+        resets++;
       },
       dispose() {
         disposed = true;
