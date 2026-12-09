@@ -18,9 +18,11 @@ import {
   createGeluPipeline,
   createMulScalarPipeline,
   createRsqrtPipeline,
+  createScaledAsinhPipeline,
   createSigmoidPipeline,
   createSiluPipeline,
   createTanhPipeline,
+  scaledAsinhHandle,
   unaryHandle,
 } from '../../kernels/elementwise/unary.ts';
 import {
@@ -105,12 +107,44 @@ export const mulScalarSpec = unarySpec('mulScalar', createMulScalarPipeline, sca
 export const tanhSpec = unarySpec('tanh', createTanhPipeline, scalarOnly);
 export const geluSpec = unarySpec('gelu', createGeluPipeline, scalarOnly);
 export const siluSpec = unarySpec('silu', createSiluPipeline, scalarOnly);
-export const asinhSpec = unarySpec('asinh', createAsinhPipeline, scalarOnly);
 export const eluSpec = unarySpec('elu', createEluPipeline, scalarOnly);
 export const clampScalarSpec = unarySpec('clampScalar', createClampScalarPipeline, (p) => ({
   a: finite(p.attrs![0]!),
   b: finite(p.attrs![1]!),
 }));
+
+/** asinh, with a log-scale input when the op got one. */
+export const asinhSpec = defineSpec({
+  attrs: (p) => ({ scaled: p.inputs.length > 1 }),
+  cfg: (_node, attrs) => ({ scaled: attrs.scaled }),
+  pipeline: (root, dtype, cfg) =>
+    cfg.scaled
+      ? createScaledAsinhPipeline(root, elemFor(dtype))
+      : createAsinhPipeline(root, elemFor(dtype)),
+  encode: ({ node, attrs, pipeline, inputs, out, ctx }) => {
+    const dtype = node.shape.dtype;
+    const x = narrowFloat(inputs[0]!, dtype);
+    if (!attrs.scaled) {
+      const buffers = { x, out: narrowFloat(out, dtype) };
+      return [
+        unaryHandle(ctx.root, pipeline, 'asinh', node.shape.elems, 0, 0, buffers, elemFor(dtype)),
+      ];
+    }
+    return [
+      scaledAsinhHandle(
+        ctx.root,
+        pipeline,
+        node.shape.elems,
+        {
+          x,
+          logScale: narrow(inputs[1]!, 'f32'),
+          out: narrowFloat(out, dtype),
+        },
+        elemFor(dtype),
+      ),
+    ];
+  },
+});
 
 export const swigluChunkSpec = defineSpec({
   attrs: (p) => ({ gateFirst: p.attrs?.[0] === 1 }),

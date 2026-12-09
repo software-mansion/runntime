@@ -146,6 +146,25 @@ describe('sub', () => {
   });
 });
 
+describe('asinh', () => {
+  it('takes a one-element f32 logScale as its second input, for f32 and f16 x', () => {
+    for (const dtype of ['f32', 'f16'] as const) {
+      const x = input([4, 7], dtype);
+      const logScale = input([1]);
+      const y = asinh(x, { logScale });
+      expect(y.shape).toEqual(meta([4, 7], dtype));
+      expect(y.pending).toMatchObject({ op: 'asinh', inputs: [x, logScale] });
+    }
+  });
+
+  it.each([
+    { name: 'an f16 logScale', logScale: input([1], 'f16') },
+    { name: 'a logScale of two elements', logScale: input([2]) },
+  ])('rejects $name', ({ logScale }) => {
+    expect(() => asinh(input([4, 7]), { logScale })).toThrow(/logScale must be one f32 element/);
+  });
+});
+
 describe('unary ops', () => {
   it.each([
     ['rsqrt', rsqrt],

@@ -181,9 +181,20 @@ export function elu(x: Value): Value {
   return pending({ ...x.shape }, 'elu', [x]);
 }
 
-/** out = asinh(x) = ln(x + √(x²+1)), elementwise. */
-export function asinh(x: Value): Value {
-  return pending({ ...x.shape }, 'asinh', [x]);
+/** out = asinh(x) = ln(x + √(x²+1)), elementwise.
+ *
+ *  `logScale` is a one-element f32 Value holding ln s, as a checkpoint
+ *  stores a learnt positive scale: out = asinh(s · x), with the exp and the
+ *  multiply inside the same dispatch. */
+export function asinh(x: Value, opts: { logScale?: Value } = {}): Value {
+  const { logScale } = opts;
+  if (!logScale) return pending({ ...x.shape }, 'asinh', [x]);
+  if (logScale.shape.dtype !== 'f32' || logScale.shape.elems !== 1) {
+    throw new Error(
+      `asinh: logScale must be one f32 element, got (${logScale.shape.elems},${logScale.shape.dtype})`,
+    );
+  }
+  return pending({ ...x.shape }, 'asinh', [x, logScale]);
 }
 
 /** out = min(max(x, lo), hi). Pass ±Infinity for a one-sided clamp. */
