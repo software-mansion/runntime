@@ -567,6 +567,21 @@ describe('createHandTracker', () => {
     await handTracker({ notANumber: tensor, warmUp: false });
   });
 
+  it.for([
+    { palmThreshold: NaN },
+    { palmThreshold: -1 },
+    { presenceThreshold: 2 },
+    { presenceThreshold: NaN },
+  ])('refuses the options %o', async (options, ctx) => {
+    requireFeature(ctx, root, 'shader-f16');
+    const runner = await handTracker();
+    const [name] = Object.keys(options);
+    await expect(runner.trackHands(frame(1), options)).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: expect.stringContaining(`${name}: `),
+    });
+  });
+
   it.each([0, 1.5, -1])('refuses maxHands %s', async (maxHands) => {
     await expect(handTracker({ maxHands })).rejects.toThrow(/maxHands/);
   });

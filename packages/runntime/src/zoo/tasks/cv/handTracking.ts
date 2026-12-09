@@ -75,7 +75,7 @@ export interface HandTracker {
    *  resolved, it does not know that call's result, and looks where that
    *  call looked.
    *  Rejects with a RunntimeError: `INVALID_ARGUMENT` for a frame of the
-   *  wrong format or usage, `RESOURCE_DISPOSED` after dispose() or when
+   *  wrong format or usage or a threshold out of range, `RESOURCE_DISPOSED` after dispose() or when
    *  dispose() runs during the call. */
   trackHands(frame: GpuImage, options?: TrackHandsOptions): Promise<Hand[]>;
   /** Forgets the hands followed so far, for a new video. */
@@ -156,6 +156,14 @@ export async function createHandTracker(
       async trackHands(frame, options = {}) {
         if (disposed) throw new RunntimeError('RESOURCE_DISPOSED', 'hand tracker is disposed');
         const { palmThreshold = 0.5, presenceThreshold = 0.5 } = options;
+        for (const [name, threshold] of Object.entries({ palmThreshold, presenceThreshold })) {
+          if (typeof threshold !== 'number' || !(threshold >= 0 && threshold <= 1)) {
+            throw new RunntimeError(
+              'INVALID_ARGUMENT',
+              `${name}: expected a number from 0 to 1, got ${threshold}`,
+            );
+          }
+        }
         const source = unwrapSource(frame, 0, 'frame');
         if ('tensor' in source) {
           throw new RunntimeError('INVALID_ARGUMENT', 'frame: expected a texture, got a buffer');
