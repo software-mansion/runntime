@@ -2,7 +2,6 @@
  *  matmulGather, and the fused gemv+argmax argmaxDot. */
 
 import { pending, Value } from '../value.ts';
-import { cat } from './shape.ts';
 import { MOE_SLOTS } from '../../kernels/matmul/moeQuantW.ts';
 import {
   MATMUL_QUANT_TILED_BK,
@@ -209,100 +208,111 @@ export function matmulGather(a: Value, w: Value, expertIdx: Value, opts: { bias:
   ]);
 }
 
-/** One routed layer's weights for all E experts: quantW w [E·K, N], f32
- *  scales [E·KG, N] and f32 bias [E, N]. */
+/** One routed layer's weights for all E experts, in the layout a checkpoint
+ *  quantized by `runntime quantize` holds them. w is the ints of [E·K, C] as
+ *  quantW words: row-major with the input index in the row (x @ W[e]), `bits`
+ *  per value, lowest bits first, so int8 bytes are the words as stored. One
+ *  scale covers `groupSize` consecutive columns of a row: scales is f32
+ *  [E·C/groupSize, K], the file's [E·K, C/groupSize] with the group ahead of
+ *  K. bias is f32 [E, C]. */
 export interface QuantExpertWeight {
   w: Value;
   scales: Value;
   bias: Value;
 }
 
-/** MoE input projections and clamped SwiGLU for top-4 routing. route is
- *  topk's [T, 8]: 4 expert ids, then 4 gate weights. For token t and slot s
- *  with expert e, row t·4 + s of the [T·4, N] result is
- *  swiglu(x[t]·glu.w[e] + glu.bias[e], x[t]·lin.w[e] + lin.bias[e]). */
+/** MoE input projections for top-4 routing, before the activation. route is
+ *  topk's [T, 8]: 4 expert ids, then 4 gate weights. gateUp holds both
+ *  projections side by side, C = 2N: glu in columns [0, N), lin in [N, 2N).
+ *  For token t and slot s with expert e, row t·4 + s of the [T·4, 2N] result
+ *  is x[t]·gateUp.w[e] + gateUp.bias[e]. moeDown applies the clamped SwiGLU. */
 export function moeUp(
   x: Value,
   route: Value,
-  glu: QuantExpertWeight,
-  lin: QuantExpertWeight,
+  gateUp: QuantExpertWeight,
   opts: { bits: 8 | 4; groupSize: number },
 ): Value {
-  const [t] = want2d('moeUp', x, ['f32']);
-  const { n, experts } = checkExpertWeight('moeUp', glu, x, route, t, opts);
-  checkExpertWeight('moeUp', lin, x, route, t, opts);
-  if (lin.w.shape.dims![0] !== glu.w.shape.dims![0] || lin.w.shape.dims![1] !== n) {
-    throw new Error('moeUp: glu and lin weights must have the same shape');
-  }
+  const [t, k] = want2d('moeUp', x, ['f32']);
+  const cols = checkExpertWeight('moeUp', gateUp, k, route, t, opts);
+  if (cols % 8 !== 0)
+    throw new Error(`moeUp: the weight's ${cols} columns must be 2N, N a multiple of 4`);
   return pending(
-    { elems: t * MOE_SLOTS * n, dtype: 'f32', dims: [t * MOE_SLOTS, n] },
+    { elems: t * MOE_SLOTS * cols, dtype: 'f32', dims: [t * MOE_SLOTS, cols] },
     'moeUp',
-    [x, route, glu.w, glu.scales, lin.w, lin.scales, cat([glu.bias, lin.bias], 0)],
+    [x, route, gateUp.w, gateUp.scales, gateUp.bias],
     undefined,
-    [opts.bits, opts.groupSize, experts],
+    [opts.bits, opts.groupSize],
   );
 }
 
-/** MoE output projection. Mixes the 4 slots by gate weight and adds the
- *  residual: out[t] = residual[t] + Σ_s gate_s·(act[t·4 + s]·w[e_s] + bias[e_s]).
- *  act is moeUp's [T·4, K] result; out is [T, N]. */
+/** MoE output projection on moeUp's [T·4, 2K] result. Applies the clamped
+ *  SwiGLU, act = swiglu(glu, lin) of its two halves, mixes the 4 slots by
+ *  gate weight and adds the residual:
+ *  out[t] = residual[t] + Σ_s gate_s·(act[t·4 + s]·w[e_s] + bias[e_s]).
+ *  down has C = N columns; out is [T, N]. */
 export function moeDown(
-  act: Value,
+  gluLin: Value,
   route: Value,
-  out: QuantExpertWeight,
+  down: QuantExpertWeight,
   residual: Value,
   opts: { bits: 8 | 4; groupSize: number },
 ): Value {
-  const [rows] = want2d('moeDown', act, ['f32']);
+  const [rows, width] = want2d('moeDown', gluLin, ['f32']);
   if (rows % MOE_SLOTS !== 0) {
-    throw new Error(`moeDown: act rows ${rows} must be a multiple of ${MOE_SLOTS}`);
+    throw new Error(`moeDown: gluLin rows ${rows} must be a multiple of ${MOE_SLOTS}`);
   }
   const t = rows / MOE_SLOTS;
-  const { n, experts } = checkExpertWeight('moeDown', out, act, route, t, opts);
+  const n = checkExpertWeight('moeDown', down, width / 2, route, t, opts);
   if (residual.shape.dtype !== 'f32' || residual.shape.elems !== t * n) {
     throw new Error(`moeDown: residual must be f32 [${t}, ${n}]`);
   }
   return pending(
     { elems: t * n, dtype: 'f32', dims: [t, n] },
     'moeDown',
-    [act, route, out.w, out.scales, out.bias, residual],
+    [gluLin, route, down.w, down.scales, down.bias, residual],
     undefined,
-    [opts.bits, opts.groupSize, experts],
+    [opts.bits, opts.groupSize],
   );
 }
 
-/** Checks one routed layer's weights against its input a [*, K] and the
- *  route of t tokens. Returns N and the expert count. */
+/** Checks one routed layer's weights against an input of k values per row
+ *  and the route of t tokens. Returns C, the weight's columns. */
 function checkExpertWeight(
   op: string,
   { w, scales, bias }: QuantExpertWeight,
-  a: Value,
+  k: number,
   route: Value,
   t: number,
   opts: { bits: 8 | 4; groupSize: number },
-): { n: number; experts: number } {
+): number {
   const { bits, groupSize } = opts;
   if (bits !== 8 && bits !== 4) throw new Error(`${op}: bits must be 8 or 4, got ${bits}`);
-  const k = a.shape.dims![1]!;
   const wd = w.shape.dims;
   if (w.shape.dtype !== 'quantW' || wd?.length !== 2 || wd[0]! % k !== 0) {
-    throw new Error(`${op}: w must be a quantW [E·${k}, N] weight`);
+    throw new Error(`${op}: w must be a quantW [E·${k}, C] weight`);
   }
-  const [r, n] = [wd[0]!, wd[1]!];
+  const [r, cols] = [wd[0]!, wd[1]!];
   const experts = r / k;
-  if (w.shape.elems !== (r * n * bits) / 32) {
+  if (w.shape.elems !== (r * cols * bits) / 32) {
     throw new Error(`${op}: quantW weight elems ${w.shape.elems} != rows·cols·${bits}/32`);
   }
-  if (k % 4 !== 0 || n % 4 !== 0)
-    throw new Error(`${op}: K ${k} and N ${n} must be multiples of 4`);
-  if (groupSize <= 0 || groupSize % 4 !== 0 || k % groupSize !== 0) {
-    throw new Error(`${op}: groupSize ${groupSize} must be a multiple of 4 that divides K ${k}`);
+  // A weight row is whole words.
+  const wordCols = 32 / bits;
+  if (k % 4 !== 0 || cols % wordCols !== 0) {
+    throw new Error(
+      `${op}: K ${k} must be a multiple of 4 and the weight's ${cols} columns of ${wordCols}`,
+    );
   }
-  if (scales.shape.dtype !== 'f32' || scales.shape.elems !== (experts * k * n) / groupSize) {
-    throw new Error(`${op}: scales must be f32 [${(experts * k) / groupSize}, ${n}]`);
+  if (groupSize <= 0 || groupSize % 4 !== 0 || cols % groupSize !== 0) {
+    throw new Error(
+      `${op}: groupSize ${groupSize} must be a multiple of 4 that divides the weight's ${cols} columns`,
+    );
   }
-  if (bias.shape.dtype !== 'f32' || bias.shape.elems !== experts * n) {
-    throw new Error(`${op}: bias must be f32 [${experts}, ${n}]`);
+  if (scales.shape.dtype !== 'f32' || scales.shape.elems !== (experts * cols * k) / groupSize) {
+    throw new Error(`${op}: scales must be f32 [${(experts * cols) / groupSize}, ${k}]`);
+  }
+  if (bias.shape.dtype !== 'f32' || bias.shape.elems !== experts * cols) {
+    throw new Error(`${op}: bias must be f32 [${experts}, ${cols}]`);
   }
   if (
     route.shape.dtype !== 'f32' ||
@@ -311,7 +321,7 @@ function checkExpertWeight(
   ) {
     throw new Error(`${op}: route must be topk's f32 [${t}, ${2 * MOE_SLOTS}] output`);
   }
-  return { n, experts };
+  return cols;
 }
 
 /** Fused gemv and argmax for greedy decoding: w [V,N] · x [1,N] to the argmax

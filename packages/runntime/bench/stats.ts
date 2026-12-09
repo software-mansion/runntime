@@ -114,7 +114,8 @@ const COLUMNS: { name: string; isNumber?: boolean; cell: (r: Measured) => string
   {
     name: 'max abs(A−B)',
     isNumber: true,
-    cell: (r) => (r.maxAbsDiff === 0 ? '0' : r.maxAbsDiff!.toExponential(1)),
+    // The results file holds Infinity, outputs of different sizes, as null.
+    cell: (r) => (r.maxAbsDiff === 0 ? '0' : (r.maxAbsDiff ?? Infinity).toExponential(1)),
   },
 ];
 const HEADER = COLUMNS.map((c) => c.name);

@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { pending } from '../../../src/core/graph/value.ts';
 import { bufferSource, fromSafetensors } from '../../../src/core/weights/safetensors.ts';
 import { EagerModel } from '../../../src/zoo/privacy-filter/model.ts';
-import { transformHfPrivacyFilterStateDict } from '../../../src/zoo/privacy-filter/stateDictHooks.ts';
 import { quantFile, quantizeWeight, type QuantEntry } from '../../core/weights/checkpoint.ts';
+import { chunksFetched, onceInFileOrder } from '../chunkedLoad.ts';
 import { stackedParts } from '../stackedParts.ts';
 import { hfShapes, zeroFile } from './checkpoints.ts';
 
@@ -13,8 +13,7 @@ describe('EagerModel', () => {
   it('stacks q, k and v in that order', async () => {
     const dims = { blocks: 2, experts: 2, vocab: 8, logits: 4 };
     const sd = await fromSafetensors(bufferSource(zeroFile(hfShapes(dims))));
-    transformHfPrivacyFilterStateDict(sd);
-    expect(await stackedParts(new EagerModel({ ...dims, weightFormat: 'f32' }), sd)).toEqual({
+    expect(await stackedParts(new EagerModel(dims), sd)).toEqual({
       'model.layers.0.self_attn.qkv': ['q_proj', 'k_proj', 'v_proj'],
       'model.layers.1.self_attn.qkv': ['q_proj', 'k_proj', 'v_proj'],
     });
@@ -34,12 +33,26 @@ describe('EagerModel', () => {
       } else floats[name] = { data, shape };
     }
     const sd = await fromSafetensors(bufferSource(quantFile(bits, 32, quant, floats)));
-    transformHfPrivacyFilterStateDict(sd);
-    const model = new EagerModel({ ...dims, weightFormat: 'f32' });
+    const model = new EagerModel(dims);
     await model.loadStateDict(sd, { upload: (_data, shape) => pending(shape, 'reshape', []) });
     const scales = [...model.storageParameters()]
       .map(([name]) => name)
       .filter((name) => name.endsWith('weightScale'));
     expect(scales).toEqual(['model.layers.0.self_attn.qkv.weightScale']);
+  });
+
+  // The experts split gate_up_proj and its bias into halves before the load.
+  // Each must still bind where the file holds it, or the loader fetches an
+  // evicted chunk again.
+  it('fetches each chunk of the official checkpoint once', async () => {
+    const dims = { blocks: 2, experts: 2, vocab: 8, logits: 4 };
+    // A block is about 15 MB, so the file spans far more chunks than the 4
+    // the source keeps. A chunk holds o_proj.weight, which sits between the
+    // k and q biases that one tensor reads.
+    const chunks = await chunksFetched(new EagerModel(dims), zeroFile(hfShapes(dims)), 2 ** 21);
+    expect(chunks.length).toBeGreaterThan(12);
+    // Once each, but not in order: the stacked q, k and v bias reads the v
+    // bias, a chunk past the q weight that binds next.
+    expect([...chunks].sort((a, b) => a - b)).toEqual(onceInFileOrder(chunks));
   });
 });

@@ -7,7 +7,7 @@ import { RunntimePrivacyFilterForTokenClassification } from './model.ts';
 import { cacheKey, loadStreamedWeights } from '../weights.ts';
 import type { RunntimeModelLoader } from '../registry.ts';
 
-/** The hosted int8 export, 1.55 GB. */
+/** The hosted int8 file, 1.56 GB. */
 const PRIVACY_FILTER_WEIGHTS_URL = models.privacyFilter.PRIVACY_FILTER.DEFAULT.modelPath;
 
 export const PRIVACY_FILTER_MODEL_IDS = ['openai/privacy-filter'];

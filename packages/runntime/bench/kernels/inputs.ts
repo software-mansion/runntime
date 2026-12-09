@@ -102,6 +102,109 @@ export function quantWeight(
   return { w, scales };
 }
 
+/** Int [k, c] of expert e of the benchmark's routed layers, over the signed
+ *  range of 2·half values. */
+const expertInt = (e: number, k: number, c: number, half: number) =>
+  ((e * 131 + k * 37 + c * 11) % (2 * half)) - half;
+
+/** One scale for all of expert e's ints: a layout with groups of rows and
+ *  one with groups of columns both hold it. */
+const expertScale = (e: number) => 1e-3 * (1 + (e % 7));
+
+/** One routed layer of moeUp or moeDown for E experts, in the layout
+ *  `runntime quantize` writes: the ints of [E·K, cols] row-major at `bits`
+ *  each, lowest bits first, f32 scales [E·cols/groupSize, K] and `bias`
+ *  [E, cols]. */
+export function expertWeight(
+  version: Version,
+  [e, k, cols]: readonly [number, number, number],
+  bits: 8 | 4,
+  groupSize: number,
+  bias: Float32Array,
+): { w: Value; scales: Value; bias: Value } {
+  const half = 2 ** (bits - 1);
+  const words = new Uint32Array((e * k * cols * bits) / 32);
+  for (let i = 0; i < e * k * cols; i++) {
+    const row = Math.floor(i / cols);
+    const int = expertInt(Math.floor(row / k), row % k, i % cols, half);
+    const bit = i * bits;
+    words[bit >> 5] = words[bit >> 5]! | ((int & (2 * half - 1)) << (bit & 31));
+  }
+  const w = version.freeAfterCase(
+    version.lib.materialized(
+      { elems: words.length, dtype: 'quantW', dims: [e * k, cols] },
+      version.lib.uploadU32(version.root, words),
+    ),
+  );
+  const groups = cols / groupSize;
+  const scales = Float32Array.from({ length: e * groups * k }, (_, i) =>
+    expertScale(Math.floor(i / (groups * k))),
+  );
+  return {
+    w,
+    scales: version.upload(scales, mat(e * groups, k)),
+    bias: version.upload(bias, mat(e, cols)),
+  };
+}
+
+/** Columns [from, from + n) of expertWeight's layer, for a base whose moeUp
+ *  and moeDown read quantW tiles: the same ints packed by this checkout's
+ *  packer, f32 scales [E, n] in groups of K rows and that part of `bias`. */
+export function tiledExpertWeight(
+  version: Version,
+  [e, k, cols]: readonly [number, number, number],
+  [from, n]: readonly [number, number],
+  bits: 8 | 4,
+  bias: Float32Array,
+): { w: Value; scales: Value; bias: Value } {
+  const half = 2 ** (bits - 1);
+  const words = new Uint32Array((e * k * n * bits) / 32);
+  // packQuantW takes one expert's ints output-first, [n, k].
+  const ints = new Int8Array(n * k);
+  for (let x = 0; x < e; x++) {
+    for (let i = 0; i < n * k; i++) ints[i] = expertInt(x, i % k, from + Math.floor(i / k), half);
+    words.set(packQuantW(ints, k, n, bits), (x * words.length) / e);
+  }
+  const w = version.freeAfterCase(
+    version.lib.materialized(
+      { elems: words.length, dtype: 'quantW', dims: [e * k, n] },
+      version.lib.uploadU32(version.root, words),
+    ),
+  );
+  const scales = Float32Array.from({ length: e * n }, (_, i) => expertScale(Math.floor(i / n)));
+  const part = Float32Array.from({ length: e * n }, (_, i) => {
+    return bias[Math.floor(i / n) * cols + from + (i % n)]!;
+  });
+  return { w, scales: version.upload(scales, mat(e, n)), bias: version.upload(part, mat(e, n)) };
+}
+
+/** topk's packed [tokens, 8] output from recorded expert ids, base64 of one
+ *  byte per id, 4 per token, with equal gate weights. */
+export function recordedRoute(base64: string): Float32Array {
+  const ids = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  const route = new Float32Array(ids.length * 2);
+  for (let i = 0; i < ids.length; i++) {
+    const t = Math.floor(i / 4);
+    route[t * 8 + (i % 4)] = ids[i]!;
+    route[t * 8 + 4 + (i % 4)] = 0.25;
+  }
+  return route;
+}
+
+/** topk's packed [tokens, 8] output over `experts` experts: 4 expert ids,
+ *  then 4 gate weights. No expert repeats within about 32 tokens, which real
+ *  text never does: the worst case for the experts' weights in cache. */
+export function expertRoute(tokens: number, experts: number): Float32Array {
+  const route = new Float32Array(tokens * 8);
+  for (let t = 0; t < tokens; t++) {
+    for (let slot = 0; slot < 4; slot++) {
+      route[t * 8 + slot] = (t * 7919 + slot * 31) % experts;
+      route[t * 8 + 4 + slot] = 0.25;
+    }
+  }
+  return route;
+}
+
 /** Integer ids in [0, n) as f32, the form gatherRowsFrom and matmulGather take. */
 export function ids(count: number, n: number): Float32Array {
   return Float32Array.from({ length: count }, (_, i) => (i * 7919) % n);

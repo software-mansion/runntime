@@ -23,8 +23,11 @@ import type { TranslationModel } from './tasks/nlp/translation.ts';
 
 const HUB = 'https://huggingface.co/software-mansion';
 
-const weights = (repo: string, size: string, precision: string) =>
-  `${HUB}/runntime-${repo}/resolve/main/${size}/${precision}/model.safetensors`;
+/** A hosted model file. `revision` is a branch of the Hub repo: a model whose
+ *  file changed layout reads it from the branch of the version that changed
+ *  it, so older versions keep loading theirs from main. */
+const weights = (repo: string, size: string, precision: string, revision = 'main') =>
+  `${HUB}/runntime-${repo}/resolve/${revision}/${size}/${precision}/model.safetensors`;
 const tokenizer = (repo: string) => `${HUB}/runntime-${repo}/resolve/main/tokenizer.json`;
 
 /** DEFAULT, F16 and F32 entries of one size of a model that ships both
@@ -90,7 +93,7 @@ const WHISPER_BASE = whisper('base');
 const WHISPER_SMALL = whisper('small');
 
 const PRIVACY_FILTER_INT8 = {
-  modelPath: weights('privacy-filter', 'base', 'int8g640'),
+  modelPath: weights('privacy-filter', 'base', 'int8g128', 'v0.5.0'),
 } satisfies PrivacyFilterModel;
 
 const YOLO26_N = { modelPath: weights('yolo26', 'n', 'f16') } satisfies ObjectDetectorModel;
@@ -160,7 +163,7 @@ export const models = {
   },
   privacyFilter: {
     /** OpenAI's privacy-filter: 1.5B parameters, 50M active per token,
-     *  int8 weights in groups of 640. The one hosted format. */
+     *  the expert weights in int8, in groups of 128. The one hosted format. */
     PRIVACY_FILTER: { DEFAULT: PRIVACY_FILTER_INT8 },
   },
   translation: {

@@ -7,12 +7,12 @@ import { asLoadError, rethrowRunError } from '../../errors.ts';
 import { models } from '../../models.ts';
 import { createDetector } from '../../privacy-filter/detector.ts';
 
-/** What to load. With no config, the int8 export from the Hugging Face
+/** What to load. With no config, the int8 file from the Hugging Face
  *  Hub, models.privacyFilter.PRIVACY_FILTER.DEFAULT. */
 export interface PrivacyFilterModel {
-  /** The safetensors checkpoint: the hosted int8 export, or your own int8,
-   *  f16 or bf16 export of the official file. The weight format comes from
-   *  the file. */
+  /** The safetensors checkpoint: the hosted int8 file, or the official
+   *  file, as it is or quantized by `runntime quantize`. The weight format
+   *  comes from the file. */
   readonly modelPath?: ModelPath;
 }
 

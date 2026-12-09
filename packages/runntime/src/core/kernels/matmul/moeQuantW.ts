@@ -1,15 +1,29 @@
-/** MoE expert matmuls on quantW weights. The routing comes straight from
- *  topk's packed output [T, 2·SLOTS]: expert ids, then gate weights.
+/** MoE expert matmuls on quantized weights in the checkpoint's layout, the
+ *  one `runntime quantize` writes: the ints of [E·K, C] row-major with the
+ *  input index in the row (x @ W[e]), `bits` per value, lowest bits first, so
+ *  int8 bytes upload as the file has them. One scale covers `groupSize`
+ *  consecutive columns of a row. The scales are f32 [E·C/groupSize, K], the
+ *  file's [E·K, C/groupSize] with the group ahead of K, so the scales of 4
+ *  consecutive weight rows are one vec4.
  *
- *  moeUp runs both input projections and the clamped SwiGLU for every
- *  (token, slot) in one dispatch. moeDown runs the output projection for
- *  every slot, mixes the slots by gate weight and adds the residual.
+ *  The routing comes straight from topk's packed output [T, 2·SLOTS]: expert
+ *  ids, then gate weights.
  *
- *  A workgroup computes UNITS groups of 4 output columns for one row. K is
- *  split across K_LANES lanes, so neighbouring lanes read neighbouring weight
- *  tiles, and a fixed tree in workgroup memory adds the lanes up. Sums in f32.
+ *  moeUp reads gate_up_proj whole, C = 2N: glu in columns [0, N), lin in
+ *  [N, 2N), bias [E, 2N]. It writes both projections of every (token, slot),
+ *  before the activation. moeDown, C = N, applies the clamped SwiGLU to them as
+ *  it reads them, runs the output projection for every slot, mixes the slots
+ *  by gate weight and adds the residual.
  *
- *  Based on webgpu-kernels/com.microsoft.QMoE (qmoe-fc1-activation-gemv). */
+ *  A workgroup computes UNITS groups of 4 output columns for one row. The
+ *  units sit side by side in a subgroup, so its loads from a weight row are one
+ *  contiguous run. K is split across K_LANES lanes, and a fixed tree in
+ *  workgroup memory adds the lanes up. Sums in f32.
+ *
+ *  The rows in flight at once decide how many experts the cache has to hold,
+ *  and a row's workgroups run side by side. glu and lin get workgroups of their
+ *  own, twice the workgroups per row and half the rows in flight, so the
+ *  SwiGLU, which needs both, waits for moeDown. */
 
 import tgpu, { d, std } from 'typegpu';
 import type { TgpuRoot } from 'typegpu';
@@ -27,10 +41,11 @@ import { deqVec4 } from '../quantCommon.ts';
 /** Experts per token: the k of the topk that feeds these kernels. */
 export const MOE_SLOTS = 4;
 
-/** Units per workgroup. A unit computes 4 output columns of one row. */
-const UNITS = 8;
+/** Units per workgroup. A unit computes 4 output columns of one row; 32 of
+ *  them read 128 contiguous bytes of an int8 weight row. */
+const UNITS = 32;
 /** Threads that split one unit's K between them. */
-const K_LANES = 32;
+const K_LANES = 8;
 /** Threads per workgroup. */
 const WG = K_LANES * UNITS;
 
@@ -44,61 +59,56 @@ const Dims = d.struct({ tokens: d.u32 });
 
 const Config = d.struct({
   k: d.u32,
-  n: d.u32,
-  n4: d.u32, // n/4 — 4-column groups per row
+  n4: d.u32, // n/4 — 4-column groups per output row
   k4count: d.u32, // k/4 — 4-row chunks per column
-  tileWords: d.u32, // bits/2 — words per 16-value tile
-  g4: d.u32, // groupSize/4 — chunks per scale group
-  kg: d.u32, // k/groupSize — scale rows per expert
   bits: d.u32,
-  experts: d.u32,
+  rowWords: d.u32, // words per weight row: n·bits/32
+  groupSize: d.u32,
+  rowGroups: d.u32, // n/groupSize — scale groups per weight row
 });
 // Degenerate defaults, so an unconfigured pipeline fails a correctness check.
 const config = tgpu.accessor(Config, {
   k: 0,
-  n: 0,
   n4: 0,
   k4count: 0,
-  tileWords: 0,
-  g4: 1,
-  kg: 0,
   bits: 0,
-  experts: 0,
+  rowWords: 0,
+  groupSize: 1,
+  rowGroups: 0,
 });
 
-const partialA = tgpu.workgroupVar(d.arrayOf(d.vec4f, WG));
-const partialB = tgpu.workgroupVar(d.arrayOf(d.vec4f, WG));
+const partial = tgpu.workgroupVar(d.arrayOf(d.vec4f, WG));
+/** moeDown's activations of one slot, times its gate, for WG chunks of K. */
+const activated = tgpu.workgroupVar(d.arrayOf(d.vec4f, WG));
 
-/** Dots x with each of the 4 columns of one 16-value weight tile. */
-const tileDots = (w0: number, w1: number, w2: number, w3: number, x: d.v4f) => {
+/** Columns col to col + 3 of a weight row, as ints, from the word that holds
+ *  them. */
+const rowInts = (word: number, col: number) => {
+  'use gpu';
+  return deqVec4(word, (col * config.$.bits) % 32, config.$.bits);
+};
+
+/** Index of the word of weight row `row` that holds columns col to col + 3. */
+const wordAt = (row: number, col: number) => {
+  'use gpu';
+  return row * config.$.rowWords + std.intdiv(col * config.$.bits, 32);
+};
+
+/** Index of the first vec4 of scales, over K, of column col of `expert`. */
+const scalesAt = (expert: number, col: number) => {
   'use gpu';
   const C = config.$;
-  const b4 = C.bits * 4;
-  return d.vec4f(
-    std.dot(x, deqVec4(w0, 0, C.bits)),
-    std.dot(x, deqVec4(w1, b4 % 32, C.bits)),
-    std.dot(x, deqVec4(w2, (2 * b4) % 32, C.bits)),
-    std.dot(x, deqVec4(w3, (3 * b4) % 32, C.bits)),
-  );
+  return (expert * C.rowGroups + std.intdiv(col, C.groupSize)) * C.k4count;
 };
 
-/** Word offset of column c inside a weight tile. */
-const colWord = (c: number) => {
-  'use gpu';
-  return std.intdiv(d.u32(c) * config.$.bits * 4, 32);
-};
-
-/** Adds partialA (and partialB) over the K lanes of each unit, so lane 0
- *  holds the total. It has barriers: every thread must call it. */
-const mergeLanes = (lid: number, lane: number, both: boolean) => {
+/** Adds partial over the K lanes of each unit, so lane 0 holds the total.
+ *  It has barriers: every thread must call it. */
+const mergeLanes = (lid: number, lane: number) => {
   'use gpu';
   std.workgroupBarrier();
   for (const stride of tgpu.unroll(LANE_STRIDES)) {
     if (lane < stride) {
-      partialA.$[lid] = partialA.$[lid]! + partialA.$[lid + stride]!;
-      if (both) {
-        partialB.$[lid] = partialB.$[lid]! + partialB.$[lid + stride]!;
-      }
+      partial.$[lid] = partial.$[lid]! + partial.$[lid + stride * UNITS]!;
     }
     std.workgroupBarrier();
   }
@@ -108,77 +118,55 @@ const mergeLanes = (lid: number, lane: number, both: boolean) => {
 export const moeUpLayout = tgpu.bindGroupLayout({
   x: { storage: d.arrayOf(d.vec4f), access: 'readonly' }, // [T, K]
   route: { storage: d.arrayOf(d.f32), access: 'readonly' }, // [T, 2·SLOTS]
-  gluW: { storage: d.arrayOf(d.u32), access: 'readonly' },
-  gluScales: { storage: d.arrayOf(d.vec4f), access: 'readonly' }, // [E·KG, N]
-  linW: { storage: d.arrayOf(d.u32), access: 'readonly' },
-  linScales: { storage: d.arrayOf(d.vec4f), access: 'readonly' },
-  // glu rows, then lin rows: [2E, N]. One buffer instead of two keeps the
-  // kernel at 8 storage buffers, the WebGPU default limit.
-  bias: { storage: d.arrayOf(d.vec4f), access: 'readonly' },
-  out: { storage: d.arrayOf(d.vec4f), access: 'mutable' }, // [T·SLOTS, N]
+  w: { storage: d.arrayOf(d.u32), access: 'readonly' }, // [E·K, 2N]
+  scales: { storage: d.arrayOf(d.vec4f), access: 'readonly' }, // [E·2N/groupSize, K]
+  bias: { storage: d.arrayOf(d.vec4f), access: 'readonly' }, // [E, 2N]
+  out: { storage: d.arrayOf(d.vec4f), access: 'mutable' }, // [T·SLOTS, 2N]
   dims: { uniform: Dims },
 });
 
+// Runs with n = 2N: a unit is 4 columns of glu or of lin.
 const moeUpKernel = tgpu.computeFn({
   in: { wid: d.builtin.workgroupId, lid: d.builtin.localInvocationIndex },
   workgroupSize: [WG],
 })(({ wid, lid }) => {
   'use gpu';
   const C = config.$;
-  const lane = lid % K_LANES;
-  const unit = wid.x * UNITS + std.intdiv(lid, K_LANES);
+  const lane = std.intdiv(lid, UNITS);
+  const unit = wid.x * UNITS + (lid % UNITS);
+  const col = unit * 4;
   // The grid is at most 65535 rows high; longer inputs loop.
   const rows = moeUpLayout.$.dims.tokens * MOE_SLOTS;
   for (let row = wid.y; row < rows; row += MAX_WORKGROUPS_PER_DIM) {
     const t = std.intdiv(row, MOE_SLOTS);
     const expert = d.u32(moeUpLayout.$.route[t * 2 * MOE_SLOTS + (row % MOE_SLOTS)]!);
 
-    let glu = d.vec4f();
-    let lin = d.vec4f();
+    let acc = d.vec4f();
     if (unit < C.n4) {
-      const wBase = (expert * C.n4 + unit) * C.k4count * C.tileWords;
-      const sRow = expert * C.kg;
+      const scales = scalesAt(expert, col);
       for (let k4 = lane; k4 < C.k4count; k4 += K_LANES) {
-        const x = moeUpLayout.$.x[t * C.k4count + k4]!;
-        const s = (sRow + std.intdiv(k4, C.g4)) * C.n4 + unit;
-        const tb = wBase + k4 * C.tileWords;
-        const g = tileDots(
-          moeUpLayout.$.gluW[tb]!,
-          moeUpLayout.$.gluW[tb + colWord(1)]!,
-          moeUpLayout.$.gluW[tb + colWord(2)]!,
-          moeUpLayout.$.gluW[tb + colWord(3)]!,
-          x,
-        );
-        const l = tileDots(
-          moeUpLayout.$.linW[tb]!,
-          moeUpLayout.$.linW[tb + colWord(1)]!,
-          moeUpLayout.$.linW[tb + colWord(2)]!,
-          moeUpLayout.$.linW[tb + colWord(3)]!,
-          x,
-        );
-        glu += g * moeUpLayout.$.gluScales[s]!;
-        lin += l * moeUpLayout.$.linScales[s]!;
+        const x = moeUpLayout.$.x[t * C.k4count + k4]! * moeUpLayout.$.scales[scales + k4]!;
+        for (const r of tgpu.unroll(std.range(4))) {
+          const wRow = expert * C.k + k4 * 4 + r;
+          acc += rowInts(moeUpLayout.$.w[wordAt(wRow, col)]!, col) * x[r]!;
+        }
       }
     }
-    partialA.$[lid] = d.vec4f(glu);
-    partialB.$[lid] = d.vec4f(lin);
-    mergeLanes(lid, lane, true);
+    partial.$[lid] = d.vec4f(acc);
+    mergeLanes(lid, lane);
 
     if (lane === 0 && unit < C.n4) {
-      const b = expert * C.n4 + unit;
-      moeUpLayout.$.out[row * C.n4 + unit] = clampedSwiglu(
-        partialA.$[lid]! + moeUpLayout.$.bias[b]!,
-        partialB.$[lid]! + moeUpLayout.$.bias[C.experts * C.n4 + b]!,
-      );
+      moeUpLayout.$.out[row * C.n4 + unit] =
+        partial.$[lid]! + moeUpLayout.$.bias[expert * C.n4 + unit]!;
     }
   }
 });
 
 export const moeDownLayout = tgpu.bindGroupLayout({
-  act: { storage: d.arrayOf(d.vec4f), access: 'readonly' }, // [T·SLOTS, K]
+  act: { storage: d.arrayOf(d.vec4f), access: 'readonly' }, // [T·SLOTS, 2K]: glu, lin
   route: { storage: d.arrayOf(d.f32), access: 'readonly' }, // [T, 2·SLOTS]
-  w: { storage: d.arrayOf(d.u32), access: 'readonly' },
-  scales: { storage: d.arrayOf(d.vec4f), access: 'readonly' }, // [E·KG, N]
+  w: { storage: d.arrayOf(d.u32), access: 'readonly' }, // [E·K, N]
+  scales: { storage: d.arrayOf(d.vec4f), access: 'readonly' }, // [E·N/groupSize, K]
   bias: { storage: d.arrayOf(d.vec4f), access: 'readonly' }, // [E, N]
   residual: { storage: d.arrayOf(d.vec4f), access: 'readonly' }, // [T, N]
   out: { storage: d.arrayOf(d.vec4f), access: 'mutable' }, // [T, N]
@@ -191,41 +179,45 @@ const moeDownKernel = tgpu.computeFn({
 })(({ wid, lid }) => {
   'use gpu';
   const C = config.$;
-  const lane = lid % K_LANES;
-  const unit = wid.x * UNITS + std.intdiv(lid, K_LANES);
+  const lane = std.intdiv(lid, UNITS);
+  const unit = wid.x * UNITS + (lid % UNITS);
+  const col = unit * 4;
   // The grid is at most 65535 rows high; longer inputs loop.
   for (let t = wid.y; t < moeDownLayout.$.dims.tokens; t += MAX_WORKGROUPS_PER_DIM) {
     const r = t * 2 * MOE_SLOTS;
 
     let acc = d.vec4f();
-    if (unit < C.n4) {
-      for (const s of tgpu.unroll(std.range(MOE_SLOTS))) {
-        const expert = d.u32(moeDownLayout.$.route[r + s]!);
-        const gate = moeDownLayout.$.route[r + MOE_SLOTS + s]!;
-        const wBase = (expert * C.n4 + unit) * C.k4count * C.tileWords;
-        const sRow = expert * C.kg;
-        const aRow = (t * MOE_SLOTS + s) * C.k4count;
-        let dot = d.vec4f();
-        for (let k4 = lane; k4 < C.k4count; k4 += K_LANES) {
-          const tb = wBase + k4 * C.tileWords;
-          const sc = (sRow + std.intdiv(k4, C.g4)) * C.n4 + unit;
-          const v = tileDots(
-            moeDownLayout.$.w[tb]!,
-            moeDownLayout.$.w[tb + colWord(1)]!,
-            moeDownLayout.$.w[tb + colWord(2)]!,
-            moeDownLayout.$.w[tb + colWord(3)]!,
-            moeDownLayout.$.act[aRow + k4]!,
-          );
-          dot += v * moeDownLayout.$.scales[sc]!;
+    for (const s of tgpu.unroll(std.range(MOE_SLOTS))) {
+      const expert = d.u32(moeDownLayout.$.route[r + s]!);
+      const gate = moeDownLayout.$.route[r + MOE_SLOTS + s]!;
+      const scales = scalesAt(expert, col);
+      const glu = (t * MOE_SLOTS + s) * 2 * C.k4count;
+      // The workgroup activates WG chunks of 4 inputs at a time, each once.
+      for (let base = d.u32(0); base < C.k4count; base += WG) {
+        std.workgroupBarrier();
+        if (base + lid < C.k4count) {
+          const g = glu + base + lid;
+          activated.$[lid] =
+            clampedSwiglu(moeDownLayout.$.act[g]!, moeDownLayout.$.act[g + C.k4count]!) * gate;
         }
-        acc += dot * gate;
+        std.workgroupBarrier();
+        if (unit < C.n4) {
+          const end = std.min(base + WG, C.k4count);
+          for (let k4 = base + lane; k4 < end; k4 += K_LANES) {
+            const a = activated.$[k4 - base]! * moeDownLayout.$.scales[scales + k4]!;
+            for (const j of tgpu.unroll(std.range(4))) {
+              const wRow = expert * C.k + k4 * 4 + j;
+              acc += rowInts(moeDownLayout.$.w[wordAt(wRow, col)]!, col) * a[j]!;
+            }
+          }
+        }
       }
     }
-    partialA.$[lid] = d.vec4f(acc);
-    mergeLanes(lid, lane, false);
+    partial.$[lid] = d.vec4f(acc);
+    mergeLanes(lid, lane);
 
     if (lane === 0 && unit < C.n4) {
-      let sum = partialA.$[lid]! + moeDownLayout.$.residual[t * C.n4 + unit]!;
+      let sum = partial.$[lid]! + moeDownLayout.$.residual[t * C.n4 + unit]!;
       for (const s of tgpu.unroll(std.range(MOE_SLOTS))) {
         const expert = d.u32(moeDownLayout.$.route[r + s]!);
         sum +=
@@ -236,13 +228,13 @@ const moeDownKernel = tgpu.computeFn({
   }
 });
 
-/** Load-time shape of a routed expert matmul: [K] in, [N] out per row. */
+/** Load-time shape of a routed expert matmul: [K] in, [n] out per row, n the
+ *  weight's columns: 2N for moeUp, N for moeDown. */
 export interface MoeQuantCfg {
   k: number;
   n: number;
   bits: number;
   groupSize: number;
-  experts: number;
 }
 
 const unitGroups = (n: number) => Math.ceil(n / 4 / UNITS);
@@ -250,14 +242,12 @@ const unitGroups = (n: number) => Math.ceil(n / 4 / UNITS);
 const withConfig = (root: TgpuRoot, cfg: MoeQuantCfg) =>
   root.with(config, {
     k: cfg.k,
-    n: cfg.n,
     n4: cfg.n / 4,
     k4count: cfg.k / 4,
-    tileWords: cfg.bits / 2,
-    g4: cfg.groupSize / 4,
-    kg: cfg.k / cfg.groupSize,
     bits: cfg.bits,
-    experts: cfg.experts,
+    rowWords: (cfg.n * cfg.bits) / 32,
+    groupSize: cfg.groupSize,
+    rowGroups: cfg.n / cfg.groupSize,
   });
 
 export function createMoeUpPipeline(root: TgpuRoot, cfg: MoeQuantCfg) {
@@ -275,10 +265,8 @@ export function moeUpHandle(
   buffers: {
     x: F32Buffer;
     route: F32Buffer;
-    gluW: U32Buffer;
-    gluScales: F32Buffer;
-    linW: U32Buffer;
-    linScales: F32Buffer;
+    w: U32Buffer;
+    scales: F32Buffer;
     bias: F32Buffer;
     out: F32Buffer;
   },
