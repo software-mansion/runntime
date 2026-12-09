@@ -78,7 +78,14 @@ export const HANDS_LANDMARKS_PARITY = {
         worldCosineDistance: COSINE_WITHIN_F16_NOISE,
         // On every crop.
         presenceError: WITHIN_F16_NOISE,
+        // On the crops that hold a hand: the runner returns no handedness
+        // for the others.
         handednessError: WITHIN_F16_NOISE,
+        handednessErrorEveryCrop: {
+          ...WITHIN_F16_NOISE,
+          knownIssue:
+            'on a crop with no hand handedness sits mid-sigmoid, and the conv kernels sum in f16, which moves the pooled features 3 to 4.5 times as far as the f16 run the noise comes from: 4.6 times the noise on crop 8 (reference 0.4637, torch f16 0.4646, here 0.4753)',
+        },
       },
     },
   ],

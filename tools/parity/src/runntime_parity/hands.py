@@ -9,7 +9,9 @@ photos of hands, each cropped around the hand the palm detector scores best,
 and the same crop of every COCO image, most of which hold no hand. Presence
 is compared on every crop, the landmarks and handedness on the crops the
 reference finds a hand in: without a hand they say nothing of anything, and
-the runner drops them.
+the runner drops them. Handedness is measured on every crop too, as
+handednessErrorEveryCrop: without a hand it sits in the middle of the
+sigmoid, where a rounding of the features moves it most.
 
 LiteRT has no f64 run. The reference noise is how far LiteRT is from the
 same networks written in torch and run in f64 on the converted weights of
@@ -486,6 +488,7 @@ def main() -> None:
                     "worldError": noise(run["worldLandmarks"][present], double["worldLandmarks"][present]),
                     "presenceError": noise(run["presence"], double["presence"]),
                     "handednessError": noise(run["handedness"][present], double["handedness"][present]),
+                    "handednessErrorEveryCrop": noise(run["handedness"], double["handedness"]),
                 }
                 for key, run in (("noise", reference), ("noiseF16", half))
             },

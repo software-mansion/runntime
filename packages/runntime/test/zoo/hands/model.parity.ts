@@ -201,6 +201,7 @@ function byAnchor(maps: readonly Float32Array[], values: number): Float32Array {
       const worldCosineDistance = over(...worldLandmarks, cosineDistance);
       const presenceError = over(got.presence, want.presence, maxAbsError);
       const handednessError = over(present(got.handedness), present(want.handedness), maxAbsError);
+      const handednessErrorEveryCrop = over(got.handedness, want.handedness, maxAbsError);
       return {
         cells: {
           'landmarks: 1 − cos, from the middle (mean / p99 / max)':
@@ -214,13 +215,17 @@ function byAnchor(maps: readonly Float32Array[], values: number): Float32Array {
           ),
           'crops with a hand': `${landmarks[0].length} of ${count}`,
           'presence: error (mean / p99 / max)': summaryCell(presenceError),
-          'handedness: error (mean / p99 / max)': summaryCell(handednessError),
+          'handedness on the crops with a hand: error (mean / p99 / max)':
+            summaryCell(handednessError),
+          'handedness on every crop: error (mean / p99 / max)':
+            summaryCell(handednessErrorEveryCrop),
         },
         metrics: {
           landmarksCosineDistance: landmarksCosineDistance.max,
           worldCosineDistance: worldCosineDistance.max,
           presenceError: presenceError.max,
           handednessError: handednessError.max,
+          handednessErrorEveryCrop: handednessErrorEveryCrop.max,
         },
       };
     },
