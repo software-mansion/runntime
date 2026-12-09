@@ -36,8 +36,8 @@ export interface HandTrackerModel {
 export interface TrackHandsOptions {
   /** A palm scored below this, 0 to 1, starts no hand. Default 0.5. */
   readonly palmThreshold?: number;
-  /** A hand whose presence falls below this, 0 to 1, is lost, and the palm
-   *  detector looks for it again. Default 0.5. */
+  /** A hand is kept while its presence is over this, 0 to 1. Otherwise it
+   *  is lost, and the palm detector looks for it again. Default 0.5. */
   readonly presenceThreshold?: number;
 }
 
@@ -173,7 +173,8 @@ export async function createHandTracker(
           const hands: Hand[] = [];
           const points: Point[][] = [];
           out.hands.forEach((reading, i) => {
-            if (reading.presence < presenceThreshold) return;
+            // As MediaPipe: a presence on the threshold is not over it.
+            if (!(reading.presence > presenceThreshold)) return;
             const region = read[i]!;
             const landmarks = byName(reading.landmarks, (x, y, z) => ({
               ...regionToImage(region, x, y),

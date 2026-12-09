@@ -380,6 +380,16 @@ describe('createHandTracker', () => {
     expect(await runner.trackHands(frame(2), { presenceThreshold: 0.99 })).toEqual([]);
   });
 
+  // MediaPipe keeps a hand whose presence is over the threshold.
+  it('drops a hand whose presence is the threshold', async (ctx) => {
+    requireFeature(ctx, root, 'shader-f16');
+    const runner = await handTracker({ maxHands: 1 });
+    await runner.trackHands(frame(1));
+    const [hand] = await runner.trackHands(frame(2));
+    const hands = await runner.trackHands(frame(3), { presenceThreshold: hand!.presence });
+    expect(hands).toEqual([]);
+  });
+
   it('finds no palm scored under the threshold', async (ctx) => {
     requireFeature(ctx, root, 'shader-f16');
     const runner = await handTracker();

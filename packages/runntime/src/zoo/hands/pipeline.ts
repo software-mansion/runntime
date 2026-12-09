@@ -19,9 +19,11 @@ export const PALM_LEVELS = [
   { stride: 16, anchorsPerCell: 6 },
 ] as const;
 
-/** Values per anchor: a box as centre x, centre y, width, height, then the
- *  palm's 7 keypoints as x, y. */
+/** Keypoints the palm detector gives for a palm. */
 export const PALM_KEYPOINTS = 7;
+
+/** Values per anchor: a box as centre x, centre y, width, height, then the
+ *  palm's keypoints as x, y. */
 export const PALM_VALUES = 4 + 2 * PALM_KEYPOINTS;
 
 /** MediaPipe divides the landmark model's z by this, on top of the crop's
@@ -123,7 +125,8 @@ const MIDDLE_BASE = 9;
 const RING_BASE = 13;
 const PINKY_BASE = 17;
 
-/** One palm, in pixels of the palm detector's input. */
+/** One palm, its box and keypoints in pixels: of the palm detector's input
+ *  as decodePalms gives it, of the image as the hand models do. */
 export interface Palm {
   /** The score, 0 to 1. */
   readonly score: number;
@@ -317,10 +320,12 @@ export function regionFromLandmarks(landmarks: readonly Point[]): HandRegion {
   );
 }
 
-/** The regions to read next: `followed`, then each of `found` that
- *  overlaps none of the regions before it by more than SAME_HAND_OVERLAP,
- *  at most `maxHands` in all. The overlap is of the squares upright: like
- *  MediaPipe, it leaves their turn out. */
+/** The regions to read next: `followed`, then each of the first `maxHands`
+ *  of `found` that overlaps none of the regions before it by more than
+ *  SAME_HAND_OVERLAP, at most `maxHands` in all. MediaPipe cuts the
+ *  detector's list to `num_hands` before this and the result after. The
+ *  overlap is of the squares upright: like MediaPipe, it leaves their turn
+ *  out. */
 export function withNewHands(
   followed: readonly HandRegion[],
   found: readonly HandRegion[],
@@ -333,7 +338,7 @@ export function withNewHands(
     height: size,
   });
   const regions = [...followed];
-  for (const region of found) {
+  for (const region of found.slice(0, maxHands)) {
     const known = regions.some(
       (other) => overlap(upright(other), upright(region)) > SAME_HAND_OVERLAP,
     );

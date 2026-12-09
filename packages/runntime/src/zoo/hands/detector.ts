@@ -46,8 +46,6 @@ export interface HandReading {
 
 /** What one submit read. */
 export interface HandsOutput {
-  /** Width and height of the image, in pixels. */
-  readonly imageSize: readonly [number, number];
   /** One reading per region, in the regions' order. */
   readonly hands: HandReading[];
   /** The palms in the image, in image pixels, best first. Empty when the
@@ -56,10 +54,9 @@ export interface HandsOutput {
 }
 
 export interface HandModels {
-  /** How many regions one submit can read. */
-  readonly maxHands: number;
-  /** Reads the landmarks in each of `regions`, and with `findPalms` also
-   *  finds the palms scored `palmThreshold` or more in the whole image.
+  /** Reads the landmarks in each of the first `maxHands` of `regions`, and
+   *  with `findPalms` also finds the palms scored `palmThreshold` or more
+   *  in the whole image.
    *  One submit, made before the call returns, and one readback. A call
    *  made while another is in flight is run after it. */
   run(
@@ -106,7 +103,8 @@ export async function createHandModels(
   const handCrops = Array.from({ length: maxHands }, () =>
     createRegionToChw(root, HAND_INPUT_SIZE, { outside: 'edge' }),
   );
-  // The image size, then every hand, then the palm detector's outputs.
+  // The image size, which only the palms need, then every hand, then the
+  // palm detector's outputs.
   const sizeBytes = 2 * Uint32Array.BYTES_PER_ELEMENT;
   const handsAt = sizeBytes;
   const palmsAt = handsAt + maxHands * HAND_VALUES * BYTES;
@@ -218,8 +216,8 @@ export async function createHandModels(
     };
 
     /** One submit: the values the landmark model gives for each of
-     *  `regions`, HAND_VALUES per region, with `findPalms` the palm
-     *  detector's PALM_TOTAL values, and the image's width and height. */
+     *  `regions`, HAND_VALUES per region, and with `findPalms` the palm
+     *  detector's PALM_TOTAL values and the image's width and height. */
     const read = async (
       source: GPUTexture | GPUExternalTexture,
       regions: readonly HandRegion[],
@@ -232,11 +230,8 @@ export async function createHandModels(
         // awaited: an external texture is alive only until this task ends,
         // and a crop's pass reads the region it has when it is submitted.
         const encoder = root.device.createCommandEncoder();
-        let sizeBuffer = palmCrop.size;
         for (let hand = 0; hand < count; hand++) {
-          const crop = handCrops[hand]!;
-          if (hand === 0) sizeBuffer = crop.size;
-          crop.encode(encoder, source, handInput);
+          handCrops[hand]!.encode(encoder, source, handInput);
           handFrame.encodeReplay(encoder);
           let at = handsAt + hand * HAND_VALUES * BYTES;
           handBuffers.forEach((buffer, i) => {
@@ -252,8 +247,8 @@ export async function createHandModels(
             encoder.copyBufferToBuffer(buffer, 0, staging, at, PALM_SIZES[i]! * BYTES);
             at += PALM_SIZES[i]! * BYTES;
           });
+          encoder.copyBufferToBuffer(root.unwrap(palmCrop.size), 0, staging, 0, sizeBytes);
         }
-        encoder.copyBufferToBuffer(root.unwrap(sizeBuffer), 0, staging, 0, sizeBytes);
         for (let hand = 0; hand < count; hand++) handCrops[hand]!.setRegion(regions[hand]!);
         root.device.queue.submit([encoder.finish()]);
         await staging.mapAsync(GPUMapMode.READ);
@@ -311,9 +306,9 @@ export async function createHandModels(
         };
       });
       const palms = findPalms ? palmsFrom(out.palms, out.imageSize)(palmThreshold) : [];
-      return { imageSize: out.imageSize, hands, palms };
+      return { hands, palms };
     };
-    return { maxHands, run, dispose };
+    return { run, dispose };
   } catch (err) {
     dispose();
     throw err;

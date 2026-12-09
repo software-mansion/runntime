@@ -269,6 +269,13 @@ describe('withNewHands', () => {
     const regions = withNewHands([square(0)], [square(200), square(400)], maxHands);
     expect(regions.map((region) => region.xCenter)).toEqual(centers);
   });
+
+  // MediaPipe cuts the palms to the first `num_hands` before it compares
+  // them: the first two are the followed hand, the one at 400 is not seen.
+  it('looks at no more palms than hands it reads', () => {
+    const found = [square(10), square(20), square(400)];
+    expect(withNewHands([square(0)], found, 2)).toEqual([square(0)]);
+  });
 });
 
 describe('duplicateHands', () => {
