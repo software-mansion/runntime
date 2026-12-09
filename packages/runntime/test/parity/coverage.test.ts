@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEPTHART_B_PARITY, DEPTHART_S_PARITY } from '../zoo/depthart/parity.manifest.ts';
 import { EMBEDDINGGEMMA2_PARITY } from '../zoo/embeddinggemma2/parity.manifest.ts';
+import { HANDS_LANDMARKS_PARITY, HANDS_PALM_PARITY } from '../zoo/hands/parity.manifest.ts';
 import { MINILM_PARITY } from '../zoo/minilm/parity.manifest.ts';
 import { MOBILENETV4_PARITY } from '../zoo/mobilenetv4/parity.manifest.ts';
 import { MOONSHINE_STREAMING_TINY_PARITY } from '../zoo/moonshine-streaming/parity.manifest.ts';
@@ -40,6 +41,8 @@ const MANIFESTS: readonly ParityManifest[] = [
   DEPTHART_S_PARITY,
   DEPTHART_B_PARITY,
   EMBEDDINGGEMMA2_PARITY,
+  HANDS_PALM_PARITY,
+  HANDS_LANDMARKS_PARITY,
   MINILM_PARITY,
   MOBILENETV4_PARITY,
   MOONSHINE_TINY_PARITY,

@@ -1,10 +1,15 @@
-/** The two networks of MediaPipe Hands against the LiteRT run of the
- *  released files, on the same seeded input. */
-import { describe, expect, inject, it } from 'vitest';
-import { uploadF32 } from '../../../src/core/gpu/buffers.ts';
-import { evalValues, gpuExecutor } from '../../../src/core/gpu/eval.ts';
-import { materialized, tensor3d, type Value } from '../../../src/core/graph/value.ts';
-import { fromSafetensors } from '../../../src/core/weights/safetensors.ts';
+/** The two networks of MediaPipe Hands against LiteRT's run of the released
+ *  files, each on the reference's own model inputs. Landmarks are compared
+ *  on the crops the reference finds a hand in: without a hand they are not
+ *  a position of anything, and the runner drops them. */
+import {
+  evalValues,
+  gpuExecutor,
+  materialized,
+  tensor3d,
+  uploadF32,
+  type Value,
+} from '../../../src/core/internal.ts';
 import { HandsModel } from '../../../src/zoo/hands/model.ts';
 import {
   HAND_INPUT_SIZE,
@@ -12,107 +17,209 @@ import {
   PALM_LEVELS,
   PALM_VALUES,
 } from '../../../src/zoo/hands/pipeline.ts';
+import { openWeights } from '../../../src/zoo/load.ts';
 import { gpu } from '../../gpu.ts';
-import { readTensors } from '../../parity/harness.ts';
+import {
+  readTensors,
+  reversedWeights,
+  rows,
+  runParity,
+  summaryCell,
+  type Measured,
+} from '../../parity/harness.ts';
+import { cosine, maxAbsError, summarize } from '../../parity/metrics.ts';
+import { HANDS_LANDMARKS_PARITY, HANDS_PALM_PARITY } from './parity.manifest.ts';
 
 const { root } = await gpu();
-const reference = await readTensors('hands/reference.safetensors');
-const model = new HandsModel({ root });
-await model.loadStateDict(
-  await fromSafetensors(`/@fs${inject('parityDir')}/hands/hands.f16.safetensors`),
-);
 
-/** The reference input, stored row by row with the channels last, as the
- *  `[3, size, size]` image the models read. */
-function image(name: string, size: number) {
-  const pixels = reference.get(name)!;
-  const planes = new Float32Array(3 * size * size);
-  for (let pixel = 0; pixel < size * size; pixel++) {
-    for (let channel = 0; channel < 3; channel++) {
-      planes[channel * size * size + pixel] = pixels[pixel * 3 + channel]!;
-    }
+async function load(modelPath: Parameters<typeof openWeights>[0]): Promise<HandsModel> {
+  const model = new HandsModel({ root });
+  try {
+    await model.loadStateDict(await openWeights(modelPath));
+  } catch (err) {
+    model.dispose();
+    throw err;
   }
-  return materialized(tensor3d(3, size, size), uploadF32(root, planes));
+  return model;
 }
 
-/** Every output of one forward pass, read in one submit. */
-function read(outputs: readonly Value[]): Promise<Float32Array[]> {
+/** What `forward` gives for one reference input, `[3, size, size]`, every
+ *  output read in one submit. */
+async function run(
+  input: Float32Array,
+  size: number,
+  forward: (image: Value) => Value[],
+): Promise<Float32Array[]> {
   const executor = gpuExecutor(root);
-  const values = executor.readbackManyOnSubmit(outputs);
-  evalValues(outputs, executor);
-  return values.finally(() => executor.dispose());
+  const pixels = uploadF32(root, input);
+  try {
+    const outputs = forward(materialized(tensor3d(3, size, size), pixels));
+    const values = executor.readbackManyOnSubmit(outputs);
+    evalValues(outputs, executor);
+    return await values;
+  } finally {
+    executor.dispose();
+    pixels.destroy();
+  }
 }
 
-/** The largest difference between two arrays of one length. */
-function maxError(got: ArrayLike<number>, want: ArrayLike<number>): number {
-  expect(got.length).toBe(want.length);
-  let worst = 0;
-  for (let i = 0; i < want.length; i++) worst = Math.max(worst, Math.abs(got[i]! - want[i]!));
-  return worst;
+/** The mean / p99 / max of `distance` over the inputs. */
+const over = (
+  got: readonly Float32Array[],
+  want: readonly Float32Array[],
+  distance: (got: Float32Array, want: Float32Array) => number,
+) => summarize(got.map((values, i) => distance(values, want[i]!)));
+
+const cosineDistance = (got: Float32Array, want: Float32Array) => 1 - cosine(got, want);
+
+/** Raw scores with their mean subtracted: nearly every anchor holds no
+ *  palm, and that shared level would hide a difference. */
+function centered(scores: Float32Array): Float32Array {
+  const mean = scores.reduce((sum, v) => sum + v, 0) / scores.length;
+  return scores.map((v) => v - mean);
 }
 
-describe('MediaPipe Hands', () => {
-  it('finds the palm scores and boxes LiteRT finds', async () => {
-    const levels = model.palm.forward(image('hand_detector.input', PALM_INPUT_SIZE));
-    const wantBoxes = reference.get('hand_detector.Identity')!;
-    const wantScores = reference.get('hand_detector.Identity_1')!;
-    const maps = await read(levels.flatMap(({ score, box }) => [score, box]));
-    let anchor = 0;
-    let scoreError = 0;
-    let boxError = 0;
-    for (const [i, { stride, anchorsPerCell }] of PALM_LEVELS.entries()) {
-      const cells = (PALM_INPUT_SIZE / stride) ** 2;
-      const scores = maps[2 * i]!;
-      const boxes = maps[2 * i + 1]!;
-      // LiteRT lists a cell's anchors together, the model one plane per value
-      for (let cell = 0; cell < cells; cell++) {
-        for (let at = 0; at < anchorsPerCell; at++, anchor++) {
-          scoreError = Math.max(
-            scoreError,
-            Math.abs(scores[at * cells + cell]! - wantScores[anchor]!),
-          );
-          for (let value = 0; value < PALM_VALUES; value++) {
-            boxError = Math.max(
-              boxError,
-              Math.abs(
-                boxes[(at * PALM_VALUES + value) * cells + cell]! -
-                  wantBoxes[anchor * PALM_VALUES + value]!,
-              ),
-            );
-          }
-        }
+/** Landmarks, x, y and z each, with x and y counted from the crop's middle. */
+const fromMiddle = (landmarks: Float32Array) =>
+  landmarks.map((v, i) => (i % 3 === 2 ? v : v - HAND_INPUT_SIZE / 2));
+
+/** The palm detector's maps as LiteRT lists them: the anchors level by
+ *  level and cell by cell, a cell's anchors together. `maps` holds one
+ *  plane per anchor and value, `[anchors · values, cells, cells]`. */
+function byAnchor(maps: readonly Float32Array[], values: number): Float32Array {
+  const out: number[] = [];
+  PALM_LEVELS.forEach(({ stride, anchorsPerCell }, level) => {
+    const cells = (PALM_INPUT_SIZE / stride) ** 2;
+    for (let cell = 0; cell < cells; cell++) {
+      for (let plane = 0; plane < anchorsPerCell * values; plane++) {
+        out.push(maps[level]![plane * cells + cell]!);
       }
     }
-    console.log('palm detector', { scoreError, boxError });
-    // Raw scores span −16 to −3 and box values ±130 pixels on this input.
-    // The model runs in f16 and LiteRT in f32: the limits are twice what
-    // that rounding gives here, 0.13 and 0.58
-    expect(scoreError).toBeLessThan(0.25);
-    expect(boxError).toBeLessThan(1);
   });
+  return Float32Array.from(out);
+}
 
-  it('finds the landmarks LiteRT finds', async () => {
-    const out = model.landmarks.forward(image('hand_landmarks_detector.input', HAND_INPUT_SIZE));
-    const [landmarks, presence, handedness, worldLandmarks] = await read([
-      out.landmarks,
-      out.presence,
-      out.handedness,
-      out.worldLandmarks,
-    ]);
-    const errors = {
-      landmarks: maxError(landmarks!, reference.get('hand_landmarks_detector.Identity')!),
-      presence: maxError(presence!, reference.get('hand_landmarks_detector.Identity_1')!),
-      handedness: maxError(handedness!, reference.get('hand_landmarks_detector.Identity_2')!),
-      worldLandmarks: maxError(
-        worldLandmarks!,
-        reference.get('hand_landmarks_detector.Identity_3')!,
-      ),
-    };
-    console.log('hand landmarks', errors);
-    // Landmarks are pixels of a 224 pixel crop, world landmarks metres
-    expect(errors.landmarks).toBeLessThan(1);
-    expect(errors.presence).toBeLessThan(0.01);
-    expect(errors.handedness).toBeLessThan(0.01);
-    expect(errors.worldLandmarks).toBeLessThan(0.002);
+{
+  const { family } = HANDS_PALM_PARITY;
+  const reference = await readTensors(`${family}/reference.safetensors`);
+  const { count } = HANDS_PALM_PARITY.inputs;
+  const pixels = rows(reference.get('pixels')!, count);
+  const wantScores = rows(reference.get('scores')!, count);
+  const wantBoxes = rows(reference.get('boxes')!, count);
+
+  await runParity({
+    manifest: HANDS_PALM_PARITY,
+    load: (_config, modelPath) => load(modelPath),
+    async measure(model): Promise<Measured> {
+      const scores: Float32Array[] = [];
+      const boxes: Float32Array[] = [];
+      for (const input of pixels) {
+        const maps = await run(input, PALM_INPUT_SIZE, (image) =>
+          model.palm.forward(image).flatMap(({ score, box }) => [score, box]),
+        );
+        scores.push(byAnchor([maps[0]!, maps[2]!], 1));
+        boxes.push(byAnchor([maps[1]!, maps[3]!], PALM_VALUES));
+      }
+      const scoreCosineDistance = over(scores, wantScores, (got, want) =>
+        cosineDistance(centered(got), centered(want)),
+      );
+      const boxCosineDistance = over(boxes, wantBoxes, cosineDistance);
+      return {
+        cells: {
+          'scores: 1 − cos, centered (mean / p99 / max)': summaryCell(scoreCosineDistance),
+          'scores: max error (mean / p99 / max)': summaryCell(
+            over(scores, wantScores, maxAbsError),
+          ),
+          'boxes: 1 − cos (mean / p99 / max)': summaryCell(boxCosineDistance),
+          'boxes: max error, pixels (mean / p99 / max)': summaryCell(
+            over(boxes, wantBoxes, maxAbsError),
+          ),
+        },
+        metrics: {
+          scoreCosineDistance: scoreCosineDistance.max,
+          boxCosineDistance: boxCosineDistance.max,
+        },
+      };
+    },
+    broken: {
+      label: 'the first conv reversed',
+      weights: (modelPath) => reversedWeights(modelPath, 'palm.stem.conv.weight'),
+    },
   });
-});
+}
+
+{
+  const { family } = HANDS_LANDMARKS_PARITY;
+  const reference = await readTensors(`${family}/reference.safetensors`);
+  const { count } = HANDS_LANDMARKS_PARITY.inputs;
+  const pixels = rows(reference.get('pixels')!, count);
+  const want = {
+    landmarks: rows(reference.get('landmarks')!, count),
+    presence: rows(reference.get('presence')!, count),
+    handedness: rows(reference.get('handedness')!, count),
+    worldLandmarks: rows(reference.get('worldLandmarks')!, count),
+  };
+  const present = <T>(perCrop: readonly T[]) =>
+    perCrop.filter((_, i) => want.presence[i]![0]! >= HANDS_LANDMARKS_PARITY.settings.presence);
+
+  await runParity({
+    manifest: HANDS_LANDMARKS_PARITY,
+    load: (_config, modelPath) => load(modelPath),
+    async measure(model): Promise<Measured> {
+      const got: { [Output in keyof typeof want]: Float32Array[] } = {
+        landmarks: [],
+        presence: [],
+        handedness: [],
+        worldLandmarks: [],
+      };
+      for (const input of pixels) {
+        const [landmarks, presence, handedness, worldLandmarks] = await run(
+          input,
+          HAND_INPUT_SIZE,
+          (image) => {
+            const out = model.landmarks.forward(image);
+            return [out.landmarks, out.presence, out.handedness, out.worldLandmarks];
+          },
+        );
+        got.landmarks.push(landmarks!);
+        got.presence.push(presence!);
+        got.handedness.push(handedness!);
+        got.worldLandmarks.push(worldLandmarks!);
+      }
+      const landmarks = [present(got.landmarks), present(want.landmarks)] as const;
+      const worldLandmarks = [present(got.worldLandmarks), present(want.worldLandmarks)] as const;
+      const landmarksCosineDistance = over(...landmarks, (a, b) =>
+        cosineDistance(fromMiddle(a), fromMiddle(b)),
+      );
+      const worldCosineDistance = over(...worldLandmarks, cosineDistance);
+      const presenceError = over(got.presence, want.presence, maxAbsError);
+      const handednessError = over(got.handedness, want.handedness, maxAbsError);
+      return {
+        cells: {
+          'landmarks: 1 − cos, from the middle (mean / p99 / max)':
+            summaryCell(landmarksCosineDistance),
+          'landmarks: max error, pixels (mean / p99 / max)': summaryCell(
+            over(...landmarks, maxAbsError),
+          ),
+          'world landmarks: 1 − cos (mean / p99 / max)': summaryCell(worldCosineDistance),
+          'world landmarks: max error, metres (mean / p99 / max)': summaryCell(
+            over(...worldLandmarks, maxAbsError),
+          ),
+          'crops with a hand': `${landmarks[0].length} of ${count}`,
+          'presence: error (mean / p99 / max)': summaryCell(presenceError),
+          'handedness: error (mean / p99 / max)': summaryCell(handednessError),
+        },
+        metrics: {
+          landmarksCosineDistance: landmarksCosineDistance.max,
+          worldCosineDistance: worldCosineDistance.max,
+          presenceError: presenceError.max,
+          handednessError: handednessError.max,
+        },
+      };
+    },
+    broken: {
+      label: 'the first conv reversed',
+      weights: (modelPath) => reversedWeights(modelPath, 'landmarks.stem.conv.weight'),
+    },
+  });
+}
