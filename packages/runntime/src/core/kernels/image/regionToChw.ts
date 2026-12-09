@@ -147,9 +147,9 @@ export function createRegionToChw(
     /** The square every recorded pass crops from the next submit on. Until
      *  the first call it is the smallest upright square around the whole
      *  image: the image scaled to fit, centred, with 0 or its edge around
-     *  it. A pass
-     *  reads the region when it runs, not when it is recorded, so call this
-     *  right before the submit, with nothing awaited in between. */
+     *  it. A pass reads the region when it runs, not when it is recorded,
+     *  so call this right before the submit, with nothing awaited in
+     *  between. */
     setRegion(region: ImageRegion): void {
       const step = region.size / outSize;
       const cos = Math.cos(region.rotation);

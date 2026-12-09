@@ -74,9 +74,10 @@ export interface HandTracker {
    *  last finished call left them: made before the call before it has
    *  resolved, it does not know that call's result, and looks where that
    *  call looked.
-   *  Rejects with a RunntimeError: `INVALID_ARGUMENT` for a frame of the
-   *  wrong format or usage or a threshold out of range, `RESOURCE_DISPOSED` after dispose() or when
-   *  dispose() runs during the call. */
+   *  @throws RunntimeError `INVALID_ARGUMENT` for a frame of the wrong
+   *  format or usage, or a threshold out of range. `RESOURCE_DISPOSED`
+   *  after dispose(), or when dispose() runs during the call. Both reject
+   *  the promise. */
   trackHands(frame: GpuImage, options?: TrackHandsOptions): Promise<Hand[]>;
   /** Forgets the hands followed so far, for a new video. */
   reset(): void;
