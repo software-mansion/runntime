@@ -340,6 +340,33 @@ describe('createHandTracker', () => {
     );
   });
 
+  it('reads each of two calls in flight from its own square', async (ctx) => {
+    requireFeature(ctx, root, 'shader-f16');
+    // A hand whose box is 10 pixels of the crop right of its middle: every
+    // read moves the square 10 to the right, at the same size.
+    const runner = await handTracker({ maxHands: 1, landmarks: uprightHand(66, 178) });
+    const perPixel = REGION.size / 224;
+    await runner.trackHands(frame(1));
+    await runner.trackHands(frame(2));
+    // The square is now one step right of the palm's. `second` is made
+    // while `first` is in flight and reads the same square. `third` is made
+    // when `first` is done, which moved the square a step, and while
+    // `second` is in flight.
+    const first = runner.trackHands(frame(3));
+    const second = runner.trackHands(frame(4));
+    let third: Promise<Hand[]> | undefined;
+    await first.then(() => {
+      third = runner.trackHands(frame(5));
+    });
+    const steps = await Promise.all([first, second, third!]);
+    // The wrist is on the box's middle column, 10 right of the square's.
+    expectClose(
+      steps.map(([hand]) => hand!.landmarks.wrist.x),
+      [1, 1, 2].map((step) => REGION.xCenter + (step * 10 + 10) * perPixel),
+      { atol: 0.5, rtol: 1e-4 },
+    );
+  });
+
   it('starts a second hand only on a palm away from the one it follows', async (ctx) => {
     requireFeature(ctx, root, 'shader-f16');
     // A box 112 wide around column 154: the next square has the size of the
