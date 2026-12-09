@@ -256,7 +256,11 @@ export function mergePalms(palms: readonly Palm[]): Palm[] {
 }
 
 /** The turn that puts `to` straight above `from` on screen, in radians
- *  between -π and π. */
+ *  between -π and π. Straight above is π / 2, which differs from MediaPipe's
+ *  Tasks graph on purpose: that graph passes 90 to a field read as radians,
+ *  so its square for a palm is turned 90 − π / 2 radians further, 26.6°
+ *  less whole turns. It matters on the frame a hand is found only: the
+ *  square after it comes from the landmarks. */
 function rotationOf(from: Point, to: Point): number {
   const rotation = Math.PI / 2 - Math.atan2(-(to.y - from.y), to.x - from.x);
   return rotation - 2 * Math.PI * Math.floor((rotation + Math.PI) / (2 * Math.PI));
@@ -394,7 +398,9 @@ export function worldToImageAxes(x: number, y: number, rotation: number): Point 
   return { x: x * cos - y * sin, y: x * sin + y * cos };
 }
 
-/** A point of the crop of `region`, 0 to 1 across it, in image pixels. */
+/** A point of the crop of `region`, 0 to 1 across it, in image pixels. The
+ *  crop samples the image at the centres of its pixels, as MediaPipe's GPU
+ *  path does, so 0 and 1 are the square's edges. */
 export function regionToImage(region: HandRegion, x: number, y: number): Point {
   const cos = Math.cos(region.rotation);
   const sin = Math.sin(region.rotation);
