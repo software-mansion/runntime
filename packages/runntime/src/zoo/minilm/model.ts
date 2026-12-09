@@ -3,8 +3,8 @@
  *
  *  Attention is one fused qkv matmul sliced back into q/k/v, with an unbounded
  *  window both ways and the default 1/√headDim score scale. Positions are a
- *  learned table with the constant token-type row folded in. Module fields are named like the
- *  checkpoint (BertModel), so `LayerNorm` is capitalized. */
+ *  learned table, and every token is token type 0. Module fields are named
+ *  like the checkpoint (BertModel), so `LayerNorm` is capitalized. */
 
 import {
   add,
@@ -17,27 +17,33 @@ import {
 } from '../../core/internal.ts';
 import { MINILM_L6, type MinilmConfig } from './config.ts';
 
-import { transformMinilmStateDict } from './stateDictHooks.ts';
+/** Rows of BertModel's token-type table; MiniLM reads row 0 only. */
+const TOKEN_TYPES = 2;
+
+/** BertModel tensors the model never reads: the pooler and the position
+ *  ids, which are 0 to maxPositions − 1. */
+const UNREAD = ['pooler.dense.weight', 'pooler.dense.bias', 'embeddings.position_ids'];
 
 class MinilmEmbeddings extends nn.Module<
   [readonly number[] | Value, (readonly number[] | Value)?],
   Value
 > {
   readonly word_embeddings: nn.Embedding;
-  /** The checkpoint's table plus its token-type row 0, summed at load. */
   readonly position_embeddings: nn.Embedding;
+  readonly token_type_embeddings: nn.Embedding;
   readonly LayerNorm: nn.LayerNorm;
   constructor(cfg: MinilmConfig) {
     super();
     this.word_embeddings = new nn.Embedding(cfg.vocab, cfg.hidden);
     this.position_embeddings = new nn.Embedding(cfg.maxPositions, cfg.hidden);
+    this.token_type_embeddings = new nn.Embedding(TOKEN_TYPES, cfg.hidden);
     this.LayerNorm = new nn.LayerNorm(cfg.hidden, cfg.eps, { bias: true });
   }
   forward(ids: readonly number[], lengths?: readonly number[]): Value;
   forward(ids: Value, positions: Value): Value;
   forward(ids: readonly number[] | Value, second?: readonly number[] | Value): Value {
     if (!Array.isArray(ids)) {
-      return this.LayerNorm.forward(
+      return this.normalize(
         add(
           this.word_embeddings.forward(ids as Value),
           this.position_embeddings.forward(second as Value),
@@ -48,9 +54,15 @@ class MinilmEmbeddings extends nn.Module<
     const positions = lengths
       ? lengths.flatMap((len) => Array.from({ length: len }, (_, i) => i))
       : Array.from({ length: ids.length }, (_, i) => i);
-    return this.LayerNorm.forward(
+    return this.normalize(
       add(this.word_embeddings.forward(ids), this.position_embeddings.forward(positions)),
     );
+  }
+  /** LayerNorm of the word and position sum plus token type 0, in its dispatch. */
+  private normalize(x: Value): Value {
+    return this.LayerNorm.forward(x, {
+      addRow: { table: this.token_type_embeddings.weight.value, row: 0 },
+    });
   }
 }
 
@@ -192,6 +204,6 @@ export class MinilmModel extends nn.Module<
     return h;
   }
   override transformStateDict(sd: LazyStateDict, prefix: string): void {
-    transformMinilmStateDict(sd, prefix, this.cfg);
+    for (const name of UNREAD) sd.tensors.delete(prefix ? `${prefix}.${name}` : name);
   }
 }
