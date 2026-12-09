@@ -132,6 +132,18 @@ describe('mergePalms', () => {
     expect(merged[0]!.yCenter).toBeCloseTo(100, 10);
   });
 
+  // MediaPipe merges palms that overlap by more than 0.3. Two 40×40 boxes
+  // `apart` share (40 − apart) of (40 + apart) columns.
+  it.each([
+    // 20 / 60 = 0.33
+    { apart: 20, count: 1 },
+    // 18 / 62 = 0.29
+    { apart: 22, count: 2 },
+  ])('merges boxes $apart apart into $count', ({ apart, count }) => {
+    const merged = mergePalms([palm(0.9, 100, 100, 40), palm(0.6, 100 + apart, 100, 40)]);
+    expect(merged.length).toBe(count);
+  });
+
   it('keeps palms that overlap less than the limit apart, best first', () => {
     // 30 apart the boxes share 10×40 of 2800: an overlap of 0.14
     const merged = mergePalms([palm(0.6, 130, 100, 40), palm(0.9, 100, 100, 40)]);
@@ -181,6 +193,40 @@ describe('regionFromLandmarks', () => {
     expect(region.rotation).toBeCloseTo(0, 10);
     expect(region.xCenter).toBeCloseTo(100, 10);
     expect(region.yCenter).toBeCloseTo(140, 10);
+    expect(region.size).toBeCloseTo(200, 10);
+  });
+});
+
+describe('regionFromLandmarks on a turned hand', () => {
+  /** A hand by its own axes: `across` to its right and `along` from its
+   *  fingers to its wrist, from `middle`, with the fingers pointing along
+   *  `fingers`, a unit vector on screen. The wrist is 50 along, the bases
+   *  of the index, middle and ring fingers 50 the other way and 20 apart,
+   *  the rest on `middle`: a box 40 wide and 100 high. */
+  const hand = (middle: [number, number], fingers: [number, number]) => {
+    const at = (across: number, along: number) => ({
+      x: middle[0] - across * fingers[1] - along * fingers[0],
+      y: middle[1] + across * fingers[0] - along * fingers[1],
+    });
+    const landmarks = HAND_LANDMARKS.map(() => at(0, 0));
+    landmarks[0] = at(0, 50);
+    landmarks[5] = at(-20, -50);
+    landmarks[9] = at(0, -50);
+    landmarks[13] = at(20, -50);
+    return landmarks;
+  };
+
+  // The square is 100 × 2, moved a tenth of 100 towards the fingers, and
+  // turned as the fingers are from straight up.
+  it.each<{ name: string; fingers: [number, number]; rotation: number }>([
+    { name: 'right', fingers: [1, 0], rotation: Math.PI / 2 },
+    { name: 'up and right, 3 across for 4 up', fingers: [0.6, -0.8], rotation: Math.atan2(3, 4) },
+    { name: 'down and left', fingers: [-0.6, 0.8], rotation: Math.atan2(3, 4) - Math.PI },
+  ])('fits the box of a hand that points $name', ({ fingers, rotation }) => {
+    const region = regionFromLandmarks(hand([200, 300], fingers));
+    expect(region.rotation).toBeCloseTo(rotation, 10);
+    expect(region.xCenter).toBeCloseTo(200 + 10 * fingers[0], 10);
+    expect(region.yCenter).toBeCloseTo(300 + 10 * fingers[1], 10);
     expect(region.size).toBeCloseTo(200, 10);
   });
 });
