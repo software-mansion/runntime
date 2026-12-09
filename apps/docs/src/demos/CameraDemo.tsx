@@ -23,6 +23,15 @@ type CameraDemoProps<T> =
       stats: (results: T) => string;
     }
   | {
+      /** Calls a model that follows one video on the GPU, like a hand
+       *  tracker, with the next frame. Replaces `run`. A still has no next
+       *  frame, so the sample picture is not offered. */
+      track: (frame: GPUExternalTexture) => Promise<T>;
+      draw: (ctx: CanvasRenderingContext2D, results: T) => void;
+      /** Rendered in the footer next to the frame rate. */
+      stats: (results: T) => string;
+    }
+  | {
       /** Records the model from the frame into the canvas texture, with no
        *  CPU copy. Replaces `run` and `draw`. */
       encode: (source: GPUExternalTexture, target: GPUTexture) => void;
@@ -32,7 +41,8 @@ type CameraDemoProps<T> =
 
 /** A camera loop, or the sample picture, with a model's results drawn over
  *  every frame. `run` calls the model, `draw` paints its results after the
- *  frame; `encode` does both on the GPU. Frames wait for the previous run,
+ *  frame; `track` is `run` for a model that reads the frame on the GPU;
+ *  `encode` does both on the GPU. Frames wait for the previous run,
  *  so the loop never queues up. */
 export function CameraDemo<T>(props: CameraDemoProps<T>) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -94,7 +104,7 @@ export function CameraDemo<T>(props: CameraDemoProps<T>) {
         setSummary(props.stats);
         return;
       }
-      const { run, draw, stats } = props;
+      const { draw, stats } = props;
       const grab = (grabRef.current ??= new OffscreenCanvas(w, h));
       grab.width = w;
       grab.height = h;
@@ -107,7 +117,19 @@ export function CameraDemo<T>(props: CameraDemoProps<T>) {
       gctx.drawImage(image, 0, 0, w, h);
       gctx.restore();
       const start = performance.now();
-      const results = await run(imageBufferFromImageData(gctx.getImageData(0, 0, w, h)));
+      let results: T;
+      if ('track' in props) {
+        const { device } = await initEngine();
+        // From the grab canvas, so the model reads the mirrored frame drawn below.
+        const frame = new VideoFrame(grab, { timestamp: 0 });
+        try {
+          results = await props.track(device.importExternalTexture({ source: frame }));
+        } finally {
+          frame.close();
+        }
+      } else {
+        results = await props.run(imageBufferFromImageData(gctx.getImageData(0, 0, w, h)));
+      }
       setRunMs(performance.now() - start);
       canvas.width = w;
       canvas.height = h;
@@ -214,9 +236,11 @@ export function CameraDemo<T>(props: CameraDemoProps<T>) {
             <button className="demo-button" onClick={() => void startCamera(facing)}>
               <span className="demo-glyph">●</span>Start camera
             </button>
-            <button className="demo-button demo-button-quiet" onClick={() => void showSample()}>
-              Sample picture
-            </button>
+            {!('track' in props) && (
+              <button className="demo-button demo-button-quiet" onClick={() => void showSample()}>
+                Sample picture
+              </button>
+            )}
           </>
         )}
       </div>
@@ -224,7 +248,11 @@ export function CameraDemo<T>(props: CameraDemoProps<T>) {
       <canvas ref={canvasRef} className="demo-canvas" hidden={source === 'idle'} />
       {source !== 'idle' && results !== undefined && 'below' in props && props.below?.(results)}
       {source === 'idle' && !error && (
-        <p className="demo-note">Start the camera to see live results, or try the sample.</p>
+        <p className="demo-note">
+          {'track' in props
+            ? 'Start the camera to see live results.'
+            : 'Start the camera to see live results, or try the sample.'}
+        </p>
       )}
 
       {error && <p className="demo-error">{error}</p>}
