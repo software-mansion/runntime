@@ -62,9 +62,10 @@ export const HANDS_LANDMARKS_PARITY = {
     license: 'Apache-2.0, CC BY 2.0',
     count: 31,
   },
-  // The reference presence from which a crop holds a hand: MediaPipe's
-  // default min_hand_presence_confidence.
-  settings: { presence: 0.5 },
+  // The reference presence from which a crop holds a hand, MediaPipe's
+  // default min_hand_presence_confidence, and how many crops hold one: the
+  // landmarks and handedness are compared on those.
+  settings: { presence: 0.5, handCrops: 11 },
   variants: [
     {
       name: 'FULL',

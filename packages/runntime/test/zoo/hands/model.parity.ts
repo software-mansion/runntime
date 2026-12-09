@@ -187,13 +187,20 @@ function byAnchor(maps: readonly Float32Array[], values: number): Float32Array {
         got.worldLandmarks.push(worldLandmarks!);
       }
       const landmarks = [present(got.landmarks), present(want.landmarks)] as const;
+      // Without this a reference with no hand would pass on no comparison.
+      const { handCrops } = HANDS_LANDMARKS_PARITY.settings;
+      if (landmarks[1].length !== handCrops) {
+        throw new Error(
+          `${landmarks[1].length} reference crops hold a hand, the manifest says ${handCrops}`,
+        );
+      }
       const worldLandmarks = [present(got.worldLandmarks), present(want.worldLandmarks)] as const;
       const landmarksCosineDistance = over(...landmarks, (a, b) =>
         cosineDistance(fromMiddle(a), fromMiddle(b)),
       );
       const worldCosineDistance = over(...worldLandmarks, cosineDistance);
       const presenceError = over(got.presence, want.presence, maxAbsError);
-      const handednessError = over(got.handedness, want.handedness, maxAbsError);
+      const handednessError = over(present(got.handedness), present(want.handedness), maxAbsError);
       return {
         cells: {
           'landmarks: 1 − cos, from the middle (mean / p99 / max)':

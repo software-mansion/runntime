@@ -7,9 +7,9 @@ The palm detector reads COCO images, fitted into its square input as
 MediaPipe fits them. The hand landmarks detector reads MediaPipe's own test
 photos of hands, each cropped around the hand the palm detector scores best,
 and the same crop of every COCO image, most of which hold no hand. Presence
-and handedness are compared on every crop, the landmarks on the crops the
-reference finds a hand in: without a hand they are not a position of
-anything, and the runner drops them.
+is compared on every crop, the landmarks and handedness on the crops the
+reference finds a hand in: without a hand they say nothing of anything, and
+the runner drops them.
 
 LiteRT has no f64 run. The reference noise is how far LiteRT is from the
 same networks written in torch and run in f64 on the converted weights of
@@ -336,14 +336,17 @@ def hand_input(
     middle = (center - along * box[3] * PALM_REGION_SHIFT) * to_image + offset
     # The crop's corners in the image: top left, top right, bottom left.
     # `along` points to the fingers, the top of the crop.
+    # `across` points to the hand's right on screen, the right of the crop.
     corners = [
-        middle + along * side / 2 + across * side / 2,
         middle + along * side / 2 - across * side / 2,
-        middle - along * side / 2 + across * side / 2,
+        middle + along * side / 2 + across * side / 2,
+        middle - along * side / 2 - across * side / 2,
     ]
     target = [(0, 0), (HAND_SIZE, 0), (0, HAND_SIZE)]
     warp = cv2.getAffineTransform(np.asarray(corners, dtype=np.float32), np.asarray(target, dtype=np.float32))
-    crop = cv2.warpAffine(image, warp, (HAND_SIZE, HAND_SIZE), flags=cv2.INTER_LINEAR)
+    # Outside the image the crop repeats the image's edge: the default border
+    # of MediaPipe's ImageToTensorCalculator, which the landmarks graph keeps.
+    crop = cv2.warpAffine(image, warp, (HAND_SIZE, HAND_SIZE), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     return chw(crop)
 
 
@@ -455,6 +458,9 @@ def main() -> None:
     double, half = (dict(zip(reference, outputs, strict=True)) for outputs in runs("landmarks", hand_pixels))
     agree(reference, double)
     present = reference["presence"][:, 0] >= PRESENCE
+    # The landmark metrics are over these crops: the test checks that it
+    # compares as many.
+    hand_crops = int(present.sum())
     save(
         "hands-landmarks",
         {"crops": len(hand_pixels)},
@@ -479,12 +485,12 @@ def main() -> None:
                     "landmarksError": noise(run["landmarks"][present], double["landmarks"][present]),
                     "worldError": noise(run["worldLandmarks"][present], double["worldLandmarks"][present]),
                     "presenceError": noise(run["presence"], double["presence"]),
-                    "handednessError": noise(run["handedness"], double["handedness"]),
+                    "handednessError": noise(run["handedness"][present], double["handedness"][present]),
                 }
                 for key, run in (("noise", reference), ("noiseF16", half))
             },
         )
-        | {"settings": {"presence": PRESENCE}},
+        | {"settings": {"presence": PRESENCE, "handCrops": hand_crops}},
         libraries,
     )
 
