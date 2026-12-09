@@ -95,8 +95,8 @@ initRunntime(await tgpu.init({ device: { optionalFeatures: ['subgroups', 'shader
 `initRunntime()` connects the engine to a WebGPU device. Both features are
 requested as optional, so the call succeeds on devices without them. Many
 kernels run much faster with `subgroups`. Every vision model - object
-detection, instance segmentation, pose, depth estimation and image
-classification - runs in half precision and needs `shader-f16`. Without it
+detection, instance segmentation, pose, hand tracking, depth estimation and
+image classification - runs in half precision and needs `shader-f16`. Without it
 the `create` call throws `UNSUPPORTED_DEVICE`, see
 [Error handling](/zoo/error-handling/). Embedding, speech to
 text, text to speech, the privacy filter and translation run in f32 on such devices. If your
@@ -120,6 +120,8 @@ free it:
   an image, each with a pixel mask.
 - [Pose & keypoints](/zoo/pose-and-keypoints/) - finds people and their
   body landmarks in an image.
+- [Hand tracking](/zoo/hand-tracking/) - follows hands and their 21
+  landmarks through a video.
 - [Depth estimation](/zoo/depth-estimation/) - how far each pixel of an
   image is.
 - [Image classification](/zoo/image-classification/) - what an image shows.
