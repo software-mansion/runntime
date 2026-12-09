@@ -3,7 +3,6 @@ import { MOONSHINE_STREAMING_TINY } from '../../../src/zoo/moonshine-streaming/c
 import { MoonshineStreamingModel } from '../../../src/zoo/moonshine-streaming/model.ts';
 import { chunksFetched, onceInFileOrder, zeroCheckpoint } from '../chunkedLoad.ts';
 import { stackedParts } from '../stackedParts.ts';
-import { moonshineFile } from '../moonshine/hostedFile.ts';
 import { frontendFrames } from '../../../src/zoo/moonshine-streaming/frontend.ts';
 import type { Value } from '../../../src/core/graph/value.ts';
 import { input, materializedInput } from '../../core/graph/values.ts';
@@ -24,8 +23,9 @@ const model = () =>
   });
 
 /** The hosted file: every tensor the model reads, as the checkpoint stores
- *  it, and no tied `proj_out.weight`. */
-const hostedFile = () => zeroCheckpoint(model(), [], {});
+ *  it, and the tied `proj_out.weight`, which it does not. */
+const hostedFile = () =>
+  zeroCheckpoint(model(), [], { 'proj_out.weight': [size.vocab, size.hidden] });
 
 /** Every pending node under `output`, each once. */
 function nodes(output: Value): Value[] {
@@ -67,15 +67,6 @@ describe('MoonshineStreamingModel', () => {
     const m = model().half();
     expect(m.model.encoder.embedder.comp.log_k.shape.dtype).toBe('f32');
     expect(m.model.encoder.final_norm.gamma.shape.dtype).toBe('f16');
-  });
-
-  // An HF checkpoint holds the tied LM head, which the embedding serves.
-  it('warns about the tied proj_out.weight of an HF checkpoint, which it does not read', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    await chunksFetched(model(), moonshineFile(model(), size), 2048);
-    expect(warn).toHaveBeenCalledExactlyOnceWith(
-      'loadStateDict: state dict has tensors the model does not read: proj_out.weight.',
-    );
   });
 
   it('stacks q, k and v, and the cross-attention k and v, in that order', async () => {
