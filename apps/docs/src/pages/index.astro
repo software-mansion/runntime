@@ -76,6 +76,7 @@ const zooSample = zooSampleSource.split('// ---cut---\n')[1]!.trim();
 const tasks = [
   ['Embedding', 'createEmbedder', 'EmbeddingGemma 2, all-MiniLM-L6-v2', 'zoo/embedding/'],
   ['Privacy filter', 'createPrivacyFilter', 'OpenAI privacy-filter (int8)', 'zoo/privacy-filter/'],
+  ['Translation', 'createTranslation', 'versorMT-EU10', 'zoo/translation/'],
   [
     'Speech to text',
     'createSpeechToText',
