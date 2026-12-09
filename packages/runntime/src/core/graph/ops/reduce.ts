@@ -43,8 +43,18 @@ export function softmax(
  *
  *  An hwc4 image [C, H, W] normalizes each pixel over its channels and stays
  *  hwc4, like torch's LayerNorm on the image permuted to [H, W, C]. Throws
- *  unless its C is a multiple of 4: a padding lane would take the bias. */
-export function layerNorm(x: Value, weight: Value, eps = 1e-5, bias?: Value): Value {
+ *  unless its C is a multiple of 4: a padding lane would take the bias.
+ *
+ *  `addRow` normalizes x + table[row] instead, the row added to every row
+ *  of x in the same dispatch: a constant embedding row, like BERT's token
+ *  type 0. The table is [R, N] in x's dtype, and x has to be a matrix. */
+export function layerNorm(
+  x: Value,
+  weight: Value,
+  eps = 1e-5,
+  bias?: Value,
+  opts: { addRow?: { table: Value; row: number } } = {},
+): Value {
   let n: number;
   let out: ValueMeta;
   if (isHwc4(x)) {
@@ -72,7 +82,19 @@ export function layerNorm(x: Value, weight: Value, eps = 1e-5, bias?: Value): Va
   }
   if (!(eps > 0)) throw new Error(`layerNorm: eps must be positive, got ${eps}`);
   const inputs = bias !== undefined ? [x, weight, bias] : [x, weight];
-  return pending(out, 'layerNorm', inputs, eps);
+  const { addRow } = opts;
+  if (!addRow) return pending(out, 'layerNorm', inputs, eps);
+  if (isHwc4(x)) throw new Error('layerNorm: addRow needs a matrix x, got an hwc4 image');
+  const [tableRows, tableCols] = want2d('layerNorm', addRow.table, FLOAT_DTYPES);
+  if (addRow.table.shape.dtype !== dtype || tableCols !== n) {
+    throw new Error(
+      `layerNorm: addRow table must be ${dtype} [R, ${n}], got [${tableRows}, ${tableCols}] ${addRow.table.shape.dtype}`,
+    );
+  }
+  if (!Number.isInteger(addRow.row) || addRow.row < 0 || addRow.row >= tableRows) {
+    throw new Error(`layerNorm: addRow row ${addRow.row} out of range for ${tableRows} rows`);
+  }
+  return pending(out, 'layerNorm', [...inputs, addRow.table], eps, [addRow.row]);
 }
 
 /** RMSNorm over the last dim in one dispatch: x · rsqrt(mean(x²) + eps) ·

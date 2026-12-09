@@ -17,16 +17,27 @@ import { type Elem, F32_ELEM } from '../elem.ts';
  *  cancellation. The tree pairing is fixed, so results are deterministic per
  *  (cols, workgroup size).
  *
- *  Everything rides the uniform, so one pipeline serves every width, eps and
+ *  The added-row pipeline adds the row of `addRow` starting at addRowOffset
+ *  to each row of x as it is read, before the statistics. It is a pipeline
+ *  of its own, so the plain one reads nothing more.
+ *
+ *  The rest rides the uniform, so one pipeline serves every width, eps and
  *  bias form. */
 
-const Dims = d.struct({ rows: d.u32, cols: d.u32, eps: d.f32, hasBias: d.u32 });
+const Dims = d.struct({
+  rows: d.u32,
+  cols: d.u32,
+  eps: d.f32,
+  hasBias: d.u32,
+  addRowOffset: d.u32,
+});
 
 const makeLayout = (elem: Elem) =>
   tgpu.bindGroupLayout({
     x: { storage: d.arrayOf(elem.scalar), access: 'readonly' },
     weight: { storage: d.arrayOf(elem.scalar), access: 'readonly' },
     bias: { storage: d.arrayOf(elem.scalar), access: 'readonly' }, // dead when hasBias=0
+    addRow: { storage: d.arrayOf(elem.scalar), access: 'readonly' }, // dead in the plain pipeline
     out: { storage: d.arrayOf(elem.scalar), access: 'mutable' },
     dims: { uniform: Dims },
   });
@@ -38,9 +49,28 @@ const TREE_STRIDES = Array.from(
 
 const partial = tgpu.workgroupVar(d.arrayOf(d.f32, WORKGROUP_SIZE));
 
-function makeVariant(elem: Elem) {
+const layouts = new Map<string, ReturnType<typeof makeLayout>>();
+function layoutFor(elem: Elem): ReturnType<typeof makeLayout> {
+  let l = layouts.get(elem.key);
+  if (!l) {
+    l = makeLayout(elem);
+    layouts.set(elem.key, l);
+  }
+  return l;
+}
+
+function makeVariant(elem: Elem, addRow: boolean) {
   const f16 = elem.key === 'f16';
-  const L = makeLayout(elem);
+  const L = layoutFor(elem);
+  /** x[base + j] in f32, plus the added row's column j in the added-row pipeline. */
+  const readX = (base: number, j: number): number => {
+    'use gpu';
+    let v = d.f32(L.$.x[base + j]!);
+    if (addRow) {
+      v += d.f32(L.$.addRow[L.$.dims.addRowOffset + j]!);
+    }
+    return v;
+  };
   const kernel = tgpu.computeFn({
     in: { wid: d.builtin.workgroupId, lid: d.builtin.localInvocationId },
     workgroupSize: [WORKGROUP_SIZE],
@@ -59,11 +89,7 @@ function makeVariant(elem: Elem) {
     // bound is workgroup-uniform).
     let sum = d.f32(0);
     for (let j = tid; j < D.cols; j += WORKGROUP_SIZE) {
-      if (f16) {
-        sum += d.f32(L.$.x[base + j]!);
-      } else {
-        sum += L.$.x[base + j]!;
-      }
+      sum += readX(base, j);
     }
     partial.$[tid] = sum;
     std.workgroupBarrier();
@@ -80,13 +106,8 @@ function makeVariant(elem: Elem) {
     // Biased variance around the mean, same tree.
     let vs = d.f32(0);
     for (let j = tid; j < D.cols; j += WORKGROUP_SIZE) {
-      if (f16) {
-        const c = d.f32(L.$.x[base + j]!) - m;
-        vs += c * c;
-      } else {
-        const c = L.$.x[base + j]! - m;
-        vs += c * c;
-      }
+      const c = readX(base, j) - m;
+      vs += c * c;
     }
     partial.$[tid] = vs;
     std.workgroupBarrier();
@@ -100,17 +121,13 @@ function makeVariant(elem: Elem) {
 
     // Normalize: threads stride the columns again (x is L1-hot by now).
     for (let j = tid; j < D.cols; j += WORKGROUP_SIZE) {
+      let v = (readX(base, j) - m) * inv * d.f32(L.$.weight[j]!);
+      if (D.hasBias > 0) {
+        v += d.f32(L.$.bias[j]!);
+      }
       if (f16) {
-        let v = (d.f32(L.$.x[base + j]!) - m) * inv * d.f32(L.$.weight[j]!);
-        if (D.hasBias > 0) {
-          v += d.f32(L.$.bias[j]!);
-        }
         L.$.out[base + j] = d.f16(v);
       } else {
-        let v = (L.$.x[base + j]! - m) * inv * L.$.weight[j]!;
-        if (D.hasBias > 0) {
-          v += L.$.bias[j]!;
-        }
         L.$.out[base + j] = v;
       }
     }
@@ -119,35 +136,43 @@ function makeVariant(elem: Elem) {
 }
 
 const variants = new Map<string, ReturnType<typeof makeVariant>>();
-export function layerNormVariant(elem: Elem): ReturnType<typeof makeVariant> {
-  let v = variants.get(elem.key);
+export function layerNormVariant(elem: Elem, addRow = false): ReturnType<typeof makeVariant> {
+  const key = `${elem.key}:${addRow}`;
+  let v = variants.get(key);
   if (!v) {
-    v = makeVariant(elem);
-    variants.set(elem.key, v);
+    v = makeVariant(elem, addRow);
+    variants.set(key, v);
   }
   return v;
 }
 
-export const layerNormLayout = layerNormVariant(F32_ELEM).layout;
+export const layerNormLayout = layoutFor(F32_ELEM);
 
-export function createLayerNormPipeline(root: TgpuRoot, elem: Elem = F32_ELEM) {
-  return root.createComputePipeline({ compute: layerNormVariant(elem).kernel });
+export function createLayerNormPipeline(root: TgpuRoot, elem: Elem = F32_ELEM, addRow = false) {
+  return root.createComputePipeline({ compute: layerNormVariant(elem, addRow).kernel });
 }
 
 export function layerNormHandle(
   root: TgpuRoot,
   pipeline: ReturnType<typeof createLayerNormPipeline>,
-  args: { rows: number; cols: number; eps: number; hasBias: number },
-  buffers: { x: FloatBuffer; weight: FloatBuffer; bias: FloatBuffer; out: FloatBuffer },
+  args: {
+    rows: number;
+    cols: number;
+    eps: number;
+    hasBias: number;
+    addRowOffset: number;
+  },
+  buffers: {
+    x: FloatBuffer;
+    weight: FloatBuffer;
+    bias: FloatBuffer;
+    addRow: FloatBuffer;
+    out: FloatBuffer;
+  },
   elem: Elem = F32_ELEM,
 ): KernelHandle {
-  const dims = cachedUniform(root, Dims, {
-    rows: args.rows,
-    cols: args.cols,
-    eps: args.eps,
-    hasBias: args.hasBias,
-  });
-  const bindGroup = cachedBindGroup(root, layerNormVariant(elem).layout, { ...buffers, dims });
+  const dims = cachedUniform(root, Dims, args);
+  const bindGroup = cachedBindGroup(root, layoutFor(elem), { ...buffers, dims });
   // One workgroup per row — not one thread.
   return makeHandle(pipeline, 'layerNorm', bindGroup, args.rows);
 }

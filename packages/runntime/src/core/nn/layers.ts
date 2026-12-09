@@ -997,8 +997,9 @@ export class LayerNorm extends Module {
       this.bias = new Parameter({ elems: n, dtype: 'f32', dims: [n] });
     }
   }
-  forward(x: Value): Value {
-    return layerNorm(x, this.weight.value, this.eps, this.bias?.value);
+  /** `addRow` normalizes x plus that table row, as `layerNorm` does. */
+  forward(x: Value, opts: { addRow?: { table: Value; row: number } } = {}): Value {
+    return layerNorm(x, this.weight.value, this.eps, this.bias?.value, opts);
   }
 }
 

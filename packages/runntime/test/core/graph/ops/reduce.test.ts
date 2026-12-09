@@ -131,6 +131,46 @@ describe('layerNorm', () => {
   ])('rejects $name', ({ weight = input([8]), bias, eps = 1e-5, error }) => {
     expect(() => layerNorm(x, weight, eps, bias)).toThrow(error);
   });
+
+  // The table goes last and the row rides attrs, so a bias stays input 2.
+  it.each([
+    { name: 'with a bias', bias: input([8]) },
+    { name: 'without a bias', bias: undefined },
+  ])('takes an added row $name', ({ bias }) => {
+    const weight = input([8]);
+    const table = input([2, 8]);
+    const c = layerNorm(x, weight, 1e-5, bias, { addRow: { table, row: 1 } });
+    expect(c.shape).toEqual(meta([4, 8]));
+    expect(c.pending).toMatchObject({
+      inputs: bias ? [x, weight, bias, table] : [x, weight, table],
+      attrs: [1],
+    });
+  });
+
+  it.each([
+    {
+      name: 'an added row on an hwc4 image',
+      x: hwc4Input(8, 3, 5, 'f32'),
+      error: /addRow needs a matrix x, got an hwc4 image/,
+    },
+    {
+      name: 'an added-row table of the wrong width',
+      table: input([2, 4]),
+      error: /addRow table must be f32 \[R, 8\], got \[2, 4\] f32/,
+    },
+    {
+      name: 'an f16 added-row table on f32',
+      table: input([2, 8], 'f16'),
+      error: /addRow table must be f32 \[R, 8\], got \[2, 8\] f16/,
+    },
+    { name: 'an added row past the table', row: 2, error: /addRow row 2 out of range for 2 rows/ },
+    { name: 'a negative added row', row: -1, error: /addRow row -1 out of range/ },
+    { name: 'a fractional added row', row: 0.5, error: /addRow row 0.5 out of range/ },
+  ])('rejects $name', ({ x: xIn = x, table = input([2, 8]), row = 0, error }) => {
+    expect(() => layerNorm(xIn, input([8]), 1e-5, undefined, { addRow: { table, row } })).toThrow(
+      error,
+    );
+  });
 });
 
 describe('rmsNorm', () => {
