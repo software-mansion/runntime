@@ -143,7 +143,15 @@ function pipelinesFor(root: TgpuRoot): Pipelines {
  *  takes one of these per square. */
 export function createRegionToChw(root: TgpuRoot, outSize: number) {
   const pipelines = pipelinesFor(root);
-  const params = root.createBuffer(Params).$usage('uniform');
+  const params = root
+    .createBuffer(Params, {
+      outSize,
+      wholeImage: 1,
+      center: d.vec2f(),
+      across: d.vec2f(),
+      down: d.vec2f(),
+    })
+    .$usage('uniform');
   // An external texture has no size on the CPU, so work that maps results
   // back onto the image reads it from here.
   const size: U32Buffer = root.createBuffer(d.arrayOf(d.u32, 2)).$usage('storage');
@@ -153,27 +161,26 @@ export function createRegionToChw(root: TgpuRoot, outSize: number) {
     /** `[width, height]` of the image the last encode() read, written by
      *  the pass that encode() records. */
     size,
-    /** Resamples `region` of `src` into `out`, `[3, outSize, outSize]` f32.
-     *  Without a region the square is the smallest upright one around the
-     *  whole image: the image scaled to fit, centred, with 0 around it. The
-     *  region is read when the encoder is submitted, so encode at most once
-     *  per submit. */
-    encode(
-      encoder: GPUCommandEncoder,
-      src: GPUTexture | GPUExternalTexture,
-      out: F32Buffer,
-      region?: ImageRegion,
-    ): void {
-      const step = region ? region.size / outSize : 0;
-      const cos = region ? Math.cos(region.rotation) : 1;
-      const sin = region ? Math.sin(region.rotation) : 0;
+    /** The square every recorded pass crops from the next submit on. Until
+     *  the first call it is the smallest upright square around the whole
+     *  image: the image scaled to fit, centred, with 0 around it. A pass
+     *  reads the region when it runs, not when it is recorded, so call this
+     *  right before the submit, with nothing awaited in between. */
+    setRegion(region: ImageRegion): void {
+      const step = region.size / outSize;
+      const cos = Math.cos(region.rotation);
+      const sin = Math.sin(region.rotation);
       params.write({
         outSize,
-        wholeImage: region ? 0 : 1,
-        center: d.vec2f(region?.xCenter ?? 0, region?.yCenter ?? 0),
+        wholeImage: 0,
+        center: d.vec2f(region.xCenter, region.yCenter),
         across: d.vec2f(cos * step, sin * step),
         down: d.vec2f(-sin * step, cos * step),
       });
+    },
+    /** Records the pass that resamples the square of `src` into `out`,
+     *  `[3, outSize, outSize]` f32. Record at most one per submit. */
+    encode(encoder: GPUCommandEncoder, src: GPUTexture | GPUExternalTexture, out: F32Buffer): void {
       const io = cachedBindGroup(root, ioLayout, { out, size, params });
       const workgroups = Math.ceil((outSize * outSize) / WORKGROUP_SIZE);
       const pass = encoder.beginComputePass();

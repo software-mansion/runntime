@@ -93,7 +93,8 @@ async function run(src: GPUTexture | GPUExternalTexture, outSize: number, region
     out.destroy();
   });
   const encoder = root.device.createCommandEncoder();
-  crop.encode(encoder, src, out, region);
+  crop.encode(encoder, src, out);
+  if (region) crop.setRegion(region);
   root.device.queue.submit([encoder.finish()]);
   return { values: await out.read(), size: await crop.size.read() };
 }
@@ -215,8 +216,46 @@ describe('regionToChw kernel', () => {
       for (const out of outs) out.destroy();
     });
     const encoder = root.device.createCommandEncoder();
-    regions.forEach((region, i) => crops[i]!.encode(encoder, texture, outs[i]!, region));
+    regions.forEach((region, i) => {
+      crops[i]!.encode(encoder, texture, outs[i]!);
+      crops[i]!.setRegion(region);
+    });
     root.device.queue.submit([encoder.finish()]);
+    for (const [i, region] of regions.entries()) {
+      expectClose(await outs[i]!.read(), cropRef(bytes, w, h, 8, region), {
+        atol: 1e-4,
+        rtol: 1e-4,
+      });
+    }
+  });
+
+  // A caller that records a frame's pass while its texture is alive and
+  // submits after the frame before it: each submit crops its own region.
+  it('crops the region set before each submit when two passes are recorded first', async () => {
+    const [w, h] = [32, 24];
+    const bytes = randomRgba(w, h, 4);
+    const texture = sourceTexture(bytes, w, h);
+    const regions = [
+      { xCenter: 8, yCenter: 8, size: 10, rotation: 0 },
+      { xCenter: 22, yCenter: 14, size: 14, rotation: 0.9 },
+    ];
+    const crop = createRegionToChw(root, 8);
+    const outs = regions.map(() =>
+      root.createBuffer(d.arrayOf(d.f32, 3 * 8 * 8)).$usage('storage'),
+    );
+    onTestFinished(() => {
+      crop.dispose();
+      for (const out of outs) out.destroy();
+    });
+    const recorded = outs.map((out) => {
+      const encoder = root.device.createCommandEncoder();
+      crop.encode(encoder, texture, out);
+      return encoder.finish();
+    });
+    for (const [i, region] of regions.entries()) {
+      crop.setRegion(region);
+      root.device.queue.submit([recorded[i]!]);
+    }
     for (const [i, region] of regions.entries()) {
       expectClose(await outs[i]!.read(), cropRef(bytes, w, h, 8, region), {
         atol: 1e-4,
