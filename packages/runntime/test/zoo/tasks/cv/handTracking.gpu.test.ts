@@ -336,6 +336,17 @@ describe('createHandTracker', () => {
       );
     });
 
+    it("reads the frame's edge where a hand's square leaves the frame", async (ctx) => {
+      requireFeature(ctx, root, 'shader-f16');
+      const runner = await tracker();
+      // The square of this hand is around (16, 0): three quarters of it lie
+      // outside the frame, next to its green half.
+      const picture = painted([[0, 0]]);
+      await runner.trackHands(picture);
+      const [hand] = await runner.trackHands(picture);
+      expectClose([hand!.handedness], [sigmoid(HANDEDNESS + HANDEDNESS_GAIN)], { atol: 2e-3 });
+    });
+
     it('finds a second hand while it follows one', async (ctx) => {
       requireFeature(ctx, root, 'shader-f16');
       const runner = await tracker();

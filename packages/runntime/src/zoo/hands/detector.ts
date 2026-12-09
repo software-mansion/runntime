@@ -96,9 +96,11 @@ export async function createHandModels(
   const handExecutor = gpuExecutor(root);
   const palmInput = uploadF32(root, new Float32Array(3 * PALM_INPUT_SIZE * PALM_INPUT_SIZE));
   const handInput = uploadF32(root, new Float32Array(3 * HAND_INPUT_SIZE * HAND_INPUT_SIZE));
+  // As MediaPipe crops: the palm detector's input has 0 around the image,
+  // a hand's square that leaves the image repeats the image's edge.
   const palmCrop = createRegionToChw(root, PALM_INPUT_SIZE);
   const handCrops = Array.from({ length: maxHands }, () =>
-    createRegionToChw(root, HAND_INPUT_SIZE),
+    createRegionToChw(root, HAND_INPUT_SIZE, { outside: 'edge' }),
   );
   // The image size, then every hand, then the palm detector's outputs.
   const sizeBytes = 2 * Uint32Array.BYTES_PER_ELEMENT;
