@@ -1,11 +1,13 @@
 /** createHandTracker on weights that are zero but for the biases of the
  *  heads, so both networks give the same known outputs for any frame and
- *  the hand the runner returns follows from arithmetic. */
+ *  the hand the runner returns follows from arithmetic. The cases under
+ *  'on the pixels of the frame' add a few weights of 1, so a palm is found
+ *  where the frame is red and handedness says how green the hand's crop is. */
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { nn } from '../../../../src/core/index.ts';
 import { HandsModel } from '../../../../src/zoo/hands/model.ts';
 import { HAND_LANDMARKS, PALM_VALUES } from '../../../../src/zoo/hands/pipeline.ts';
-import { createHandTracker } from '../../../../src/zoo/tasks/cv/handTracking.ts';
+import { createHandTracker, type Hand } from '../../../../src/zoo/tasks/cv/handTracking.ts';
 import { expectClose, gpu, requireFeature } from '../../../gpu.ts';
 import { tensorsFile } from '../../randomWeights.ts';
 import { randomRgba, rgbaTexture } from './images.ts';
@@ -66,16 +68,55 @@ const REGION = {
   size: 2 * PALM_SIZE * 2.6,
 };
 
+/** With `PALM_SIZE` every anchor holds the same palm. With a smaller box a
+ *  palm sits only where the frame is red: see SEES_PIXELS. */
+interface TrackerOptions {
+  maxHands?: number;
+  landmarks?: number[];
+  /** Width and height of every palm's box, in pixels of the palm
+   *  detector's input. Under PALM_SIZE the networks read the frame. */
+  palmSize?: number;
+}
+
+/** Twice PALM_SCORE: a cell with red 1 scores PALM_SCORE, one with red 0
+ *  scores −PALM_SCORE, a sigmoid under 0.0001. */
+const PALM_GAIN = 2 * PALM_SCORE;
+/** Handedness is sigmoid(HANDEDNESS + HANDEDNESS_GAIN · green). */
+const HANDEDNESS_GAIN = 2;
+
+/** The landmark network's blocks that change the size or the channels of
+ *  their map. The others add their input to their output, so with weights
+ *  of zero they pass it on. */
+const HAND_BLOCKS_WITHOUT_SKIP = [0, 1, 3, 5, 8, 11];
+
+/** The convs that pass channel 0 of their input to channel 0 of their
+ *  output, through the middle tap, when that weight is 1: the landmark
+ *  network from its first conv to the map its heads average. */
+const PASSES_CHANNEL_0 = new Set([
+  'landmarks.stem.conv.weight',
+  // Block 0 does not widen: it has no expand conv.
+  'landmarks.blocks.0.depthwise.weight',
+  'landmarks.blocks.0.project.weight',
+  ...HAND_BLOCKS_WITHOUT_SKIP.slice(1).flatMap((block) =>
+    ['expand', 'depthwise', 'project'].map((conv) => `landmarks.blocks.${block}.${conv}.weight`),
+  ),
+  'landmarks.tail.expand.weight',
+  'landmarks.tail.depthwise.weight',
+]);
+
 async function handTracker({
   maxHands,
   landmarks = LANDMARKS,
-}: { maxHands?: number; landmarks?: number[] } = {}) {
+  palmSize = PALM_SIZE,
+}: TrackerOptions = {}) {
   const template = new HandsModel({ root });
-  const biases: Record<string, (i: number) => number> = {
-    'palm.heads.0.score.bias': () => PALM_SCORE,
-    'palm.heads.1.score.bias': () => PALM_SCORE,
-    'palm.heads.0.box.bias': (i) => PALM_BOX[i % PALM_VALUES] ?? 0,
-    'palm.heads.1.box.bias': (i) => PALM_BOX[i % PALM_VALUES] ?? 0,
+  const seesPixels = palmSize !== PALM_SIZE;
+  const palmBox = PALM_BOX.map((value) => (value === PALM_SIZE ? palmSize : value));
+  const values: Record<string, (i: number) => number> = {
+    'palm.heads.0.score.bias': () => (seesPixels ? -PALM_SCORE : PALM_SCORE),
+    'palm.heads.1.score.bias': () => (seesPixels ? -PALM_SCORE : PALM_SCORE),
+    'palm.heads.0.box.bias': (i) => palmBox[i % PALM_VALUES] ?? 0,
+    'palm.heads.1.box.bias': (i) => palmBox[i % PALM_VALUES] ?? 0,
     'landmarks.landmarks.bias': (i) => landmarks[i]!,
     'landmarks.world_landmarks.bias': (i) => WORLD_LANDMARKS[i]!,
     'landmarks.presence.bias': () => PRESENCE,
@@ -92,6 +133,25 @@ async function handTracker({
     const taps = stride === 2 ? size - 1 : size;
     convShapes.set(`${name}.weight`, [layer.outChannels, layer.inChannels / groups, taps, taps]);
   }
+  if (seesPixels) {
+    // The palm detector. Its first conv writes the red of the input pixel
+    // under its middle tap to channel 0. Every block adds its input to its
+    // output, so with weights of zero channel 0 reaches the 12 × 12 map as
+    // the most red in each cell of 16 input pixels, and the six anchors of
+    // a cell score −PALM_SCORE + PALM_GAIN · red.
+    values['palm.stem.conv.weight'] = (i) => (i === (5 * 5 - 1) / 2 ? 1 : 0);
+    values['palm.heads.1.score.weight'] = (i) => (i % 256 === 0 ? PALM_GAIN : 0);
+    // The landmark network. Its first conv takes green, the second input
+    // channel, and the convs of PASSES_CHANNEL_0 hand it on, so the heads
+    // read in feature 0 the mean green of 7 × 7 pixels of the crop.
+    for (const name of PASSES_CHANNEL_0) {
+      const [, , taps] = convShapes.get(name)!;
+      const middle = (taps! * taps! - 1) / 2;
+      const at = name === 'landmarks.stem.conv.weight' ? taps! * taps! + middle : middle;
+      values[name] = (i) => (i === at ? 1 : 0);
+    }
+    values['landmarks.handedness.weight'] = (i) => (i === 0 ? HANDEDNESS_GAIN : 0);
+  }
   const tensors = [...template.namedParameters()].map(([name, p]) => {
     const dims = [...(p.shape.dims ?? [p.shape.elems])];
     // A Linear weight is [out, in] there; the model keeps it [in, out].
@@ -100,17 +160,52 @@ async function handTracker({
     return {
       name,
       shape,
-      data: Float32Array.from({ length: elems }, (_, i) => biases[name]?.(i) ?? 0),
+      data: Float32Array.from({ length: elems }, (_, i) => values[name]?.(i) ?? 0),
     };
   });
   template.dispose();
-  expect(tensors.map(({ name }) => name)).toEqual(expect.arrayContaining(Object.keys(biases)));
+  expect(tensors.map(({ name }) => name)).toEqual(expect.arrayContaining(Object.keys(values)));
   const runner = await createHandTracker({ modelPath: tensorsFile(tensors), maxHands });
   onTestFinished(() => runner.dispose());
   return runner;
 }
 
 const frame = (seed: number) => rgbaTexture(root, randomRgba(WIDTH, HEIGHT, seed), WIDTH, HEIGHT);
+
+/** Side of a palm's mark in a painted frame: one cell of the palm
+ *  detector's 12 × 12 map, 16 input pixels, is 32 frame pixels. */
+const MARK = 32;
+
+/** A frame that is green left of its middle column and black right of it,
+ *  with a red square of MARK at each of `marks`, the frame pixel of its top
+ *  left corner, a multiple of MARK. A palm is found on each square's middle. */
+function painted(marks: readonly (readonly [number, number])[]): GPUTexture {
+  const bytes = new Uint8Array(WIDTH * HEIGHT * 4);
+  for (let y = 0; y < HEIGHT; y++) {
+    for (let x = 0; x < WIDTH; x++) {
+      const marked = marks.some(
+        ([left, top]) => x >= left && x < left + MARK && y >= top && y < top + MARK,
+      );
+      bytes.set([marked ? 255 : 0, x < WIDTH / 2 ? 255 : 0, 0, 255], (y * WIDTH + x) * 4);
+    }
+  }
+  return rgbaTexture(root, bytes, WIDTH, HEIGHT);
+}
+
+/** The box of a palm found in a painted frame, in input pixels: 32 frame
+ *  pixels. The square of its hand is 2.6 times that, 83.2 frame pixels,
+ *  with its middle 16 above the mark's. */
+const MARK_PALM_SIZE = 16;
+const MARK_REGION_SIZE = 2 * MARK_PALM_SIZE * 2.6;
+
+/** A hand whose next square is the square it was read from: a box 112 wide
+ *  around the crop's middle column. */
+const HAND_THAT_STAYS = uprightHand(56, 168);
+
+/** Marks whose hands' squares lie whole in the green half and whole in the
+ *  black half. */
+const LEFT_MARK = [64, 64] as const;
+const RIGHT_MARK = [288, 64] as const;
 
 describe('createHandTracker', () => {
   it('finds a hand on one frame and reads its landmarks from the next', async (ctx) => {
@@ -213,6 +308,49 @@ describe('createHandTracker', () => {
     runner.reset();
     expect(await runner.trackHands(frame(2))).toEqual([]);
     expect((await runner.trackHands(frame(3))).length).toBe(1);
+  });
+
+  describe('on the pixels of the frame', () => {
+    const tracker = () => handTracker({ palmSize: MARK_PALM_SIZE, landmarks: HAND_THAT_STAYS });
+    const wrists = (hands: readonly Hand[]) => hands.map(({ landmarks }) => landmarks.wrist);
+
+    it('reads each hand from its own square', async (ctx) => {
+      requireFeature(ctx, root, 'shader-f16');
+      const runner = await tracker();
+      const picture = painted([LEFT_MARK, RIGHT_MARK]);
+      expect(await runner.trackHands(picture)).toEqual([]);
+      const hands = await runner.trackHands(picture);
+      // The wrist is on the crop's middle column, 48 of 224 under its
+      // middle row, which is 16 above the middle of the mark.
+      const wristY = 64 + MARK / 2 - 16 + (48 / 224) * MARK_REGION_SIZE;
+      expectClose(
+        wrists(hands).flatMap(({ x, y }) => [x, y]),
+        [64 + MARK / 2, wristY, 288 + MARK / 2, wristY],
+        { atol: 0.05 },
+      );
+      // The left square is all green, the right one all black.
+      expectClose(
+        hands.map(({ handedness }) => handedness),
+        [sigmoid(HANDEDNESS + HANDEDNESS_GAIN), sigmoid(HANDEDNESS)],
+        { atol: 2e-3 },
+      );
+    });
+
+    it('finds a second hand while it follows one', async (ctx) => {
+      requireFeature(ctx, root, 'shader-f16');
+      const runner = await tracker();
+      const one = painted([LEFT_MARK]);
+      const two = painted([LEFT_MARK, RIGHT_MARK]);
+      const found: Hand[][] = [];
+      for (const picture of [one, one, two, two]) found.push(await runner.trackHands(picture));
+      // The right palm shows on the third frame, and its hand on the fourth.
+      expect(found.map((hands) => hands.length)).toEqual([0, 1, 1, 2]);
+      expectClose(
+        wrists(found[3]!).map(({ x }) => x),
+        [64 + MARK / 2, 288 + MARK / 2],
+        { atol: 0.05 },
+      );
+    });
   });
 
   it('takes a TypeGPU texture as the frame', async (ctx) => {
