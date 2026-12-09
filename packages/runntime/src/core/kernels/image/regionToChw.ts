@@ -19,12 +19,18 @@ export interface ImageRegion {
   readonly rotation: number;
 }
 
+/** What a pixel of the square that lies outside the image is: 0, or the
+ *  image's nearest pixel, its edge repeated outwards. */
+export type RegionOutside = 'zero' | 'edge';
+
 /** `across` and `down` are the image pixels one output pixel covers, along
  *  the output's rows and columns. With `wholeImage` set the three are
- *  ignored: the square is the smallest upright one around the whole image. */
+ *  ignored: the square is the smallest upright one around the whole image.
+ *  `repeatEdge` is 1 for RegionOutside 'edge'. */
 const Params = d.struct({
   outSize: d.u32,
   wholeImage: d.u32,
+  repeatEdge: d.u32,
   center: d.vec2f,
   across: d.vec2f,
   down: d.vec2f,
@@ -69,14 +75,15 @@ const makeRegionToChwKernel = (source: typeof textureSource) =>
     const row = d.f32(std.intdiv(idx, P.outSize)) + 0.5 - half;
     const s = center + across * column + down * row;
     let v = d.vec3f();
-    if (s.x >= 0 && s.y >= 0 && s.x < img.x && s.y < img.y) {
-      // Half-pixel bilinear with clamped edges, as imageToChw samples.
+    if (P.repeatEdge === 1 || (s.x >= 0 && s.y >= 0 && s.x < img.x && s.y < img.y)) {
+      // Half-pixel bilinear with clamped edges, as imageToChw samples. A
+      // point outside the image has both its pixels clamped to the same one.
       const f = s - 0.5;
       const a = std.floor(f);
-      const w = std.select(f - a, d.vec2f(), std.lt(a, d.vec2f()));
+      const w = f - a;
       const last = d.vec2i(srcSize) - 1;
-      const i0 = std.max(d.vec2i(a), d.vec2i());
-      const i1 = std.min(d.vec2i(a) + 1, last);
+      const i0 = std.min(std.max(d.vec2i(a), d.vec2i()), last);
+      const i1 = std.min(std.max(d.vec2i(a) + 1, d.vec2i()), last);
       const top = std.mix(source.load(i0).xyz, source.load(d.vec2i(i1.x, i0.y)).xyz, w.x);
       const bot = std.mix(source.load(d.vec2i(i0.x, i1.y)).xyz, source.load(i1).xyz, w.x);
       v = std.mix(top, bot, w.y);
@@ -107,15 +114,22 @@ function pipelinesFor(root: TgpuRoot): Pipelines {
 }
 
 /** Records passes that resample a square of a texture into a model input
- *  `outSize` wide and high. Pixels of the square outside the image are 0.
- *  Each one holds its own region, so a submit that crops several squares
- *  takes one of these per square. */
-export function createRegionToChw(root: TgpuRoot, outSize: number) {
+ *  `outSize` wide and high. Pixels of the square outside the image are 0,
+ *  or with `outside: 'edge'` the image's nearest pixel. Each one holds its
+ *  own region, so a submit that crops several squares takes one of these
+ *  per square. */
+export function createRegionToChw(
+  root: TgpuRoot,
+  outSize: number,
+  { outside = 'zero' }: { outside?: RegionOutside } = {},
+) {
   const pipelines = pipelinesFor(root);
+  const repeatEdge = outside === 'edge' ? 1 : 0;
   const params = root
     .createBuffer(Params, {
       outSize,
       wholeImage: 1,
+      repeatEdge,
       center: d.vec2f(),
       across: d.vec2f(),
       down: d.vec2f(),
@@ -132,7 +146,8 @@ export function createRegionToChw(root: TgpuRoot, outSize: number) {
     size,
     /** The square every recorded pass crops from the next submit on. Until
      *  the first call it is the smallest upright square around the whole
-     *  image: the image scaled to fit, centred, with 0 around it. A pass
+     *  image: the image scaled to fit, centred, with 0 or its edge around
+     *  it. A pass
      *  reads the region when it runs, not when it is recorded, so call this
      *  right before the submit, with nothing awaited in between. */
     setRegion(region: ImageRegion): void {
@@ -142,6 +157,7 @@ export function createRegionToChw(root: TgpuRoot, outSize: number) {
       params.write({
         outSize,
         wholeImage: 0,
+        repeatEdge,
         center: d.vec2f(region.xCenter, region.yCenter),
         across: d.vec2f(cos * step, sin * step),
         down: d.vec2f(-sin * step, cos * step),
