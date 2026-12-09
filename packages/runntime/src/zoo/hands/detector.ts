@@ -206,7 +206,7 @@ export async function createHandModels(
       for (let hand = 0; hand < count; hand++) {
         const crop = handCrops[hand]!;
         if (hand === 0) sizeBuffer = crop.size;
-        crop.encode(encoder, source, handInput, regions[hand]);
+        crop.encode(encoder, source, handInput);
         handFrame.encodeReplay(encoder);
         let at = handsAt + hand * HAND_VALUES * BYTES;
         handBuffers.forEach((buffer, i) => {
@@ -226,6 +226,9 @@ export async function createHandModels(
       encoder.copyBufferToBuffer(root.unwrap(sizeBuffer), 0, staging, 0, sizeBytes);
       const commands = encoder.finish();
       const job = queue.then(async () => {
+        // Each crop has one region and a recorded pass reads it on submit, so
+        // it is set here, after the submit of the call before.
+        for (let hand = 0; hand < count; hand++) handCrops[hand]!.setRegion(regions[hand]!);
         root.device.queue.submit([commands]);
         await staging.mapAsync(GPUMapMode.READ);
         try {
