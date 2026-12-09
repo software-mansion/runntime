@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MOONSHINE_STREAMING_TINY } from '../../../src/zoo/moonshine-streaming/config.ts';
 import { MoonshineStreamingModel } from '../../../src/zoo/moonshine-streaming/model.ts';
-import { chunksFetched, onceInFileOrder } from '../chunkedLoad.ts';
+import { chunksFetched, onceInFileOrder, zeroCheckpoint } from '../chunkedLoad.ts';
 import { stackedParts } from '../stackedParts.ts';
 import { moonshineFile } from '../moonshine/hostedFile.ts';
 import { frontendFrames } from '../../../src/zoo/moonshine-streaming/frontend.ts';
+import type { Value } from '../../../src/core/graph/value.ts';
 import { input, materializedInput } from '../../core/graph/values.ts';
 import { attentionScales, standInWeights } from '../attentionScales.ts';
 import { ropeLayouts } from '../ropeLayouts.ts';
@@ -22,44 +23,65 @@ const model = () =>
     maxPositions: 32,
   });
 
-/** The encoder parameters the hook computes, by the tensor each reads. */
-const RENAMED = {
-  'model.encoder.embedder.comp.k': 'model.encoder.embedder.comp.log_k',
-  'model.encoder.final_norm.weight': 'model.encoder.final_norm.gamma',
-  ...Object.fromEntries(
-    Array.from({ length: small.layers }, (_, i) => `model.encoder.layers.${i}`).flatMap((layer) =>
-      ['input_layernorm', 'post_attention_layernorm'].map((norm) => [
-        `${layer}.${norm}.weight`,
-        `${layer}.${norm}.gamma`,
-      ]),
-    ),
-  ),
-};
+/** The hosted file: every tensor the model reads, as the checkpoint stores
+ *  it, and no tied `proj_out.weight`. */
+const hostedFile = () => zeroCheckpoint(model(), [], {});
+
+/** Every pending node under `output`, each once. */
+function nodes(output: Value): Value[] {
+  const seen = new Set<Value>();
+  const stack = [output];
+  while (stack.length > 0) {
+    const v = stack.pop()!;
+    if (seen.has(v) || !v.pending) continue;
+    seen.add(v);
+    stack.push(...v.pending.inputs);
+  }
+  return [...seen];
+}
 
 describe('MoonshineStreamingModel', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('loads the hosted file without a warning, each chunk once: its hook drops proj_out.weight', async () => {
+  it('loads the hosted file as stored without a warning, each chunk once', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const chunks = await chunksFetched(model(), moonshineFile(model(), size, {}, RENAMED), 2048);
+    const chunks = await chunksFetched(model(), hostedFile(), 2048);
     expect(warn).not.toHaveBeenCalled();
     expect(chunks.length).toBeGreaterThan(12);
     expect(chunks).toEqual(onceInFileOrder(chunks));
   });
 
-  it('still warns about a tensor it does not know', async () => {
+  it('reads the encoder norms as gamma and the compression scale as log_k', () => {
+    const names = [...model().namedParameters()].map(([name]) => name);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        'model.encoder.embedder.comp.log_k',
+        'model.encoder.layers.0.input_layernorm.gamma',
+        'model.encoder.layers.0.post_attention_layernorm.gamma',
+        'model.encoder.final_norm.gamma',
+      ]),
+    );
+  });
+
+  it('keeps log_k f32 in a halved model, as the asinh kernel reads it', () => {
+    const m = model().half();
+    expect(m.model.encoder.embedder.comp.log_k.shape.dtype).toBe('f32');
+    expect(m.model.encoder.final_norm.gamma.shape.dtype).toBe('f16');
+  });
+
+  // An HF checkpoint holds the tied LM head, which the embedding serves.
+  it('warns about the tied proj_out.weight of an HF checkpoint, which it does not read', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const file = moonshineFile(model(), size, { 'proj_out.bias': [size.vocab] }, RENAMED);
-    await chunksFetched(model(), file, 2048);
+    await chunksFetched(model(), moonshineFile(model(), size), 2048);
     expect(warn).toHaveBeenCalledExactlyOnceWith(
-      'loadStateDict: state dict has tensors the model does not read: proj_out.bias.',
+      'loadStateDict: state dict has tensors the model does not read: proj_out.weight.',
     );
   });
 
   it('stacks q, k and v, and the cross-attention k and v, in that order', async () => {
     const layers = (side: string) =>
       Array.from({ length: small.layers }, (_, i) => `model.${side}.layers.${i}`);
-    expect(await stackedParts(model(), moonshineFile(model(), size, {}, RENAMED))).toEqual(
+    expect(await stackedParts(model(), hostedFile())).toEqual(
       Object.fromEntries([
         ...layers('encoder').map((l) => [`${l}.self_attn.qkv`, QKV]),
         ...layers('decoder').flatMap((l) => [
@@ -68,6 +90,24 @@ describe('MoonshineStreamingModel', () => {
         ]),
       ]),
     );
+  });
+});
+
+describe('MoonshineStreamingModel encoder', () => {
+  // HF scales each encoder norm by gamma + 1 and compresses with
+  // asinh(exp(log_k) · x): the 1 rides the layerNorm, exp(log_k) the asinh.
+  it('adds 1 to gamma in its layerNorms and takes exp(log_k) in its asinh, with no other op', () => {
+    const m = standInWeights(model());
+    const { encoder } = m.model;
+    const out = encoder.forward(input([16, m.cfg.frameLen]));
+    const graph = nodes(out);
+    const offsets = graph.filter((v) => v.pending!.op === 'layerNorm').map((v) => v.pending!.attrs);
+    // The CMVN, then two norms per layer and the final norm.
+    expect(offsets.sort()).toEqual([[0], ...Array(2 * small.layers + 1).fill([1])]);
+    const [compression, ...others] = graph.filter((v) => v.pending!.op === 'asinh');
+    expect(others).toEqual([]);
+    expect(compression!.pending!.inputs[1]).toBe(encoder.embedder.comp.log_k.value);
+    expect(graph.some((v) => v.pending!.op === 'mul')).toBe(false);
   });
 });
 

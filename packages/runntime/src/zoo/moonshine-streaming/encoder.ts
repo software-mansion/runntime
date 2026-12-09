@@ -3,13 +3,25 @@
  *  per-layer asymmetric sliding-window attention, with windows converted from
  *  HF's strict bounds to the kernel's inclusive form.
  *
- *  The loader adds 1 back to the checkpoint's offset norm gamma, so plain
- *  weight-only LayerNorms serve here. Module fields are named like the
- *  checkpoint. */
+ *  Module fields are named like the checkpoint. */
 
-import { chunk, gelu, nn, type Value } from '../../core/internal.ts';
+import { chunk, gelu, layerNorm, nn, type Value } from '../../core/internal.ts';
 import type { MoonshineStreamingConfig } from './config.ts';
 import { StreamingEmbedder } from './frontend.ts';
+
+/** HF's MoonshineStreamingLayerNorm: a bias-free LayerNorm scaled by
+ *  gamma + 1. The checkpoint stores gamma, and the kernel adds the 1 in f32,
+ *  so an f16 gamma keeps its low bits. */
+class UnitOffsetLayerNorm extends nn.Module {
+  readonly gamma: nn.Parameter;
+  constructor(n: number) {
+    super();
+    this.gamma = new nn.Parameter({ elems: n, dtype: 'f32', dims: [n] });
+  }
+  forward(x: Value): Value {
+    return layerNorm(x, this.gamma.value, undefined, undefined, { weightOffset: 1 });
+  }
+}
 
 class EncoderAttn extends nn.Module {
   readonly q_proj: nn.Linear;
@@ -59,15 +71,15 @@ class EncoderMlp extends nn.Module {
 }
 
 export class EncoderLayer extends nn.Module {
-  readonly input_layernorm: nn.LayerNorm;
+  readonly input_layernorm: UnitOffsetLayerNorm;
   readonly self_attn: EncoderAttn;
-  readonly post_attention_layernorm: nn.LayerNorm;
+  readonly post_attention_layernorm: UnitOffsetLayerNorm;
   readonly mlp: EncoderMlp;
   constructor(cfg: MoonshineStreamingConfig, window: readonly [number, number]) {
     super();
-    this.input_layernorm = new nn.LayerNorm(cfg.enc.hidden);
+    this.input_layernorm = new UnitOffsetLayerNorm(cfg.enc.hidden);
     this.self_attn = new EncoderAttn(cfg, window);
-    this.post_attention_layernorm = new nn.LayerNorm(cfg.enc.hidden);
+    this.post_attention_layernorm = new UnitOffsetLayerNorm(cfg.enc.hidden);
     this.mlp = new EncoderMlp(cfg);
   }
   forward(x: Value): Value {
@@ -79,12 +91,12 @@ export class EncoderLayer extends nn.Module {
 export class StreamingEncoder extends nn.Module {
   readonly embedder: StreamingEmbedder;
   readonly layers: nn.ModuleList<EncoderLayer>;
-  readonly final_norm: nn.LayerNorm;
+  readonly final_norm: UnitOffsetLayerNorm;
   constructor(cfg: MoonshineStreamingConfig) {
     super();
     this.embedder = new StreamingEmbedder(cfg);
     this.layers = new nn.ModuleList(cfg.enc.windows.map((w) => new EncoderLayer(cfg, w)));
-    this.final_norm = new nn.LayerNorm(cfg.enc.hidden);
+    this.final_norm = new UnitOffsetLayerNorm(cfg.enc.hidden);
   }
   /** Audio frames [T, frameLen] to encoder frames [T/4, enc.hidden]. */
   forward(x: Value): Value {
