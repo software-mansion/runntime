@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   decodePalms,
+  duplicateHands,
   HAND_LANDMARKS,
   HAND_SKELETON,
   mergePalms,
@@ -9,6 +10,8 @@ import {
   regionFromLandmarks,
   regionFromPalm,
   regionToImage,
+  withNewHands,
+  type HandRegion,
   type Palm,
 } from '../../../src/zoo/hands/pipeline.ts';
 
@@ -153,6 +156,96 @@ describe('regionFromLandmarks', () => {
     expect(region.xCenter).toBeCloseTo(100, 10);
     expect(region.yCenter).toBeCloseTo(140, 10);
     expect(region.size).toBeCloseTo(200, 10);
+  });
+});
+
+describe('withNewHands', () => {
+  const square = (xCenter: number, size = 100, rotation = 0): HandRegion => ({
+    xCenter,
+    yCenter: 0,
+    size,
+    rotation,
+  });
+
+  it.each([
+    // 30 apart, squares of 100 share 70·100 of 20000 − 7000: 0.54
+    { name: 'drops a palm that overlaps a followed hand by 0.54', found: [square(30)], kept: [] },
+    // 40 apart they share 60·100 of 14000: 0.43
+    { name: 'keeps a palm that overlaps a followed hand by 0.43', found: [square(40)], kept: [0] },
+    // 100² of 140²: 0.51
+    { name: 'drops a larger square around the hand', found: [square(0, 140)], kept: [] },
+    // 100² of 150²: 0.44
+    { name: 'keeps a much larger square', found: [square(0, 150)], kept: [0] },
+    // Upright the two are one square
+    { name: 'leaves the turn out', found: [square(0, 100, Math.PI / 4)], kept: [] },
+    {
+      name: 'drops a palm that overlaps a palm kept before it',
+      found: [square(200), square(230), square(400)],
+      kept: [0, 2],
+    },
+  ])('$name', ({ found, kept }) => {
+    const followed = [square(0)];
+    expect(withNewHands(followed, found, 5)).toEqual([...followed, ...kept.map((i) => found[i]!)]);
+  });
+
+  it.each([
+    [1, [0]],
+    [2, [0, 200]],
+    [3, [0, 200, 400]],
+  ])('reads at most %i hands, the followed ones first', (maxHands, centers) => {
+    const regions = withNewHands([square(0)], [square(200), square(400)], maxHands);
+    expect(regions.map((region) => region.xCenter)).toEqual(centers);
+  });
+});
+
+describe('duplicateHands', () => {
+  /** A hand whose wrist and the bases of its index and little fingers make
+   *  a 60, 80, 100 triangle, so its palm is 100 and landmarks closer than 20
+   *  are near. The other landmarks sit in the middle of the 60×80 box. */
+  const hand = (move: (landmark: number) => number = () => 0, scale = 1) =>
+    HAND_LANDMARKS.map((_, landmark) => {
+      const corners: Record<number, [number, number]> = { 0: [60, 80], 5: [0, 0], 17: [60, 0] };
+      const [x, y] = corners[landmark] ?? [30, 40];
+      return { x: 30 + (x - 30) * scale + move(landmark), y: 40 + (y - 40) * scale };
+    });
+
+  it.each([
+    // Boxes 19 apart share 41·80 of 9600 − 3280: 0.52
+    { name: 'finds a hand 19 away', hands: [hand(), hand(() => 19)], want: [1] },
+    { name: 'keeps a hand 21 away', hands: [hand(), hand(() => 21)], want: [] },
+    {
+      name: 'finds a hand with 10 landmarks near',
+      hands: [hand(), hand((landmark) => (landmark < 10 ? 19 : 21))],
+      want: [1],
+    },
+    {
+      name: 'keeps a hand with 9 landmarks near',
+      hands: [hand(), hand((landmark) => (landmark < 9 ? 19 : 21))],
+      want: [],
+    },
+    {
+      // The index fingertip 1000 away makes the box 1000 wide: the boxes
+      // share 60·80 of 1000·80, 0.06
+      name: 'keeps a hand whose box overlaps by 0.06',
+      hands: [hand(), hand((landmark) => (landmark === 8 ? 970 : 0))],
+      want: [],
+    },
+    {
+      // Twice the size its palm is 200, so 40 is near, and the 18 landmarks
+      // in the middle are 30 away. The boxes share 60·80 of 120·160: 0.25
+      name: 'measures near by the larger palm',
+      hands: [hand(), hand(() => 30, 2)],
+      want: [1],
+    },
+    {
+      // The third is 19 from the second, a duplicate, and 38 from the first
+      name: 'compares with the hands it keeps only',
+      hands: [hand(), hand(() => 19), hand(() => 38)],
+      want: [1],
+    },
+    { name: 'takes no hands', hands: [], want: [] },
+  ])('$name', ({ hands, want }) => {
+    expect(duplicateHands(hands)).toEqual(want);
   });
 });
 

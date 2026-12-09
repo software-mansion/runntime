@@ -1,6 +1,7 @@
 /** The CPU side of MediaPipe Hands: the palm detector's anchors and box
  *  decoding, the weighted merge of overlapping palms, the rotated square a
- *  hand is cropped from, and the way back from a crop to the image. The
+ *  hand is cropped from, the way back from a crop to the image, and which
+ *  hands are one hand found twice. The
  *  constants are those of MediaPipe's hand landmarker graph. */
 
 import type { Point } from '../tasks/cv/ops/point.ts';
@@ -29,6 +30,21 @@ const SCORE_LIMIT = 100;
 /** Palms that overlap by more than this share, intersection over union,
  *  are one palm. */
 const MERGE_OVERLAP = 0.3;
+
+/** A palm whose square overlaps one before it by more than this share,
+ *  intersection over union, is that hand: the default of MediaPipe's
+ *  `min_tracking_confidence`, which its HandAssociationCalculator compares
+ *  the overlap with. */
+const SAME_HAND_OVERLAP = 0.5;
+
+/** Two followed hands are one hand when at least DUPLICATE_LANDMARKS of
+ *  their landmarks lie closer than DUPLICATE_DISTANCE of the larger hand's
+ *  palm, and the boxes around their landmarks overlap by more than
+ *  DUPLICATE_OVERLAP, intersection over union. The numbers of MediaPipe's
+ *  HandLandmarksDeduplicationCalculator. */
+const DUPLICATE_LANDMARKS = 10;
+const DUPLICATE_DISTANCE = 0.2;
+const DUPLICATE_OVERLAP = 0.2;
 
 /** The palm keypoints the hand's direction runs through: the wrist and the
  *  base of the middle finger. */
@@ -101,6 +117,7 @@ const STABLE_LANDMARKS = [0, 1, 2, 3, 5, 6, 9, 10, 13, 14, 17, 18] as const;
 const INDEX_BASE = 5;
 const MIDDLE_BASE = 9;
 const RING_BASE = 13;
+const PINKY_BASE = 17;
 
 /** One palm, in pixels of the palm detector's input. */
 export interface Palm {
@@ -173,8 +190,16 @@ export function decodePalms(
   return mergePalms(found);
 }
 
-/** Intersection over union of two palms' boxes. */
-function overlap(a: Palm, b: Palm): number {
+/** An upright box, by its centre. */
+interface Box {
+  readonly xCenter: number;
+  readonly yCenter: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Intersection over union of two boxes. */
+function overlap(a: Box, b: Box): number {
   const width =
     Math.min(a.xCenter + a.width / 2, b.xCenter + b.width / 2) -
     Math.max(a.xCenter - a.width / 2, b.xCenter - b.width / 2);
@@ -277,6 +302,70 @@ export function regionFromLandmarks(landmarks: readonly Point[]): HandRegion {
     rotation,
     TRACKED_REGION,
   );
+}
+
+/** The regions to read next: `followed`, then each of `found` that
+ *  overlaps none of the regions before it by more than SAME_HAND_OVERLAP,
+ *  at most `maxHands` in all. The overlap is of the squares upright: like
+ *  MediaPipe, it leaves their turn out. */
+export function withNewHands(
+  followed: readonly HandRegion[],
+  found: readonly HandRegion[],
+  maxHands: number,
+): HandRegion[] {
+  const upright = ({ xCenter, yCenter, size }: HandRegion): Box => ({
+    xCenter,
+    yCenter,
+    width: size,
+    height: size,
+  });
+  const regions = [...followed];
+  for (const region of found) {
+    const known = regions.some(
+      (other) => overlap(upright(other), upright(region)) > SAME_HAND_OVERLAP,
+    );
+    if (!known) regions.push(region);
+  }
+  return regions.slice(0, maxHands);
+}
+
+/** The indices of the hands that repeat a hand before them in `hands`,
+ *  each the 21 landmarks of one hand in image pixels. */
+export function duplicateHands(hands: readonly (readonly Point[])[]): number[] {
+  const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+  /** The longest side of the triangle of the wrist and the bases of the
+   *  index and little fingers: the size of the palm. */
+  const palmSizes = hands.map((hand) => {
+    const wrist = hand[0]!;
+    const index = hand[INDEX_BASE]!;
+    const pinky = hand[PINKY_BASE]!;
+    return Math.max(distance(wrist, index), distance(index, pinky), distance(pinky, wrist));
+  });
+  const boxes = hands.map((hand): Box => {
+    const xs = hand.map((point) => point.x);
+    const ys = hand.map((point) => point.y);
+    const [left, right] = [Math.min(...xs), Math.max(...xs)];
+    const [top, bottom] = [Math.min(...ys), Math.max(...ys)];
+    return {
+      xCenter: (left + right) / 2,
+      yCenter: (top + bottom) / 2,
+      width: right - left,
+      height: bottom - top,
+    };
+  });
+  const kept: number[] = [];
+  const duplicates: number[] = [];
+  hands.forEach((hand, i) => {
+    const repeats = kept.some((other) => {
+      const near = DUPLICATE_DISTANCE * Math.max(palmSizes[i]!, palmSizes[other]!);
+      const close = hand.filter((point, at) => distance(point, hands[other]![at]!) < near);
+      return (
+        close.length >= DUPLICATE_LANDMARKS && overlap(boxes[i]!, boxes[other]!) > DUPLICATE_OVERLAP
+      );
+    });
+    (repeats ? duplicates : kept).push(i);
+  });
+  return duplicates;
 }
 
 /** A point of the crop of `region`, 0 to 1 across it, in image pixels. */

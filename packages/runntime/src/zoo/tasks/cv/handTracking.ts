@@ -7,11 +7,13 @@ import { createResourceScope, RunntimeError } from '../../../core/internal.ts';
 import { asLoadError, rethrowRunError } from '../../errors.ts';
 import { createHandModels } from '../../hands/detector.ts';
 import {
+  duplicateHands,
   HAND_LANDMARKS,
   HAND_SKELETON,
   regionFromLandmarks,
   regionFromPalm,
   regionToImage,
+  withNewHands,
   type HandLandmark,
   type HandRegion,
 } from '../../hands/pipeline.ts';
@@ -75,10 +77,6 @@ export interface HandTracker {
 }
 
 const DEFAULT_MAX_HANDS = 2;
-
-/** A palm closer to a followed hand than this share of the hand's square
- *  is that hand. */
-const SAME_HAND_DISTANCE = 0.5;
 
 /** `values` as x, y, z per landmark, by name. */
 function byName(
@@ -157,7 +155,7 @@ export async function createHandTracker(
         const job = queue.then(async () => {
           const out = await run;
           const hands: Hand[] = [];
-          const next: HandRegion[] = [];
+          const points: Point[][] = [];
           out.hands.forEach((reading, i) => {
             if (reading.presence < presenceThreshold) return;
             const region = read[i]!;
@@ -171,21 +169,20 @@ export async function createHandTracker(
               landmarks,
               worldLandmarks: byName(reading.worldLandmarks, (x, y, z) => ({ x, y, z })),
             });
-            next.push(regionFromLandmarks(HAND_LANDMARKS.map((name) => landmarks[name])));
+            points.push(HAND_LANDMARKS.map((name) => landmarks[name]));
           });
-          for (const found of out.palms) {
-            if (next.length >= maxHands) break;
-            const region = regionFromPalm(found);
-            const followed = next.some(
-              (other) =>
-                Math.hypot(other.xCenter - region.xCenter, other.yCenter - region.yCenter) <
-                SAME_HAND_DISTANCE * other.size,
-            );
-            if (!followed) next.push(region);
-          }
+          // Two regions can drift onto one hand: it is returned and followed once.
+          const duplicates = duplicateHands(points);
+          const once = <T>(perHand: readonly T[]) =>
+            perHand.filter((_, hand) => !duplicates.includes(hand));
+          const next = withNewHands(
+            once(points).map(regionFromLandmarks),
+            out.palms.map(regionFromPalm),
+            maxHands,
+          );
           // A reset() during the run wins.
           if (regions === read) regions = next;
-          return hands;
+          return once(hands);
         });
         queue = job.catch(() => undefined);
         return job.catch(rethrowRunError);

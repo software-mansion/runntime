@@ -36,6 +36,23 @@ const WORLD_LANDMARKS = LANDMARKS.map((_, i) => (i - 31) / 512);
 const PRESENCE = 4;
 const HANDEDNESS = -1;
 
+/** Landmarks of a hand with its fingers up, in pixels of the crop: the
+ *  wrist at the bottom of a box from `left` to `right` and from 80 to 160,
+ *  the bases of the index, middle and ring fingers along its top, the rest
+ *  in its middle. The square to read next is twice the box's width, on the
+ *  box's middle column and on 120 − 0.1 · 80 = 112, the crop's middle row. */
+const uprightHand = (left: number, right: number) =>
+  HAND_LANDMARKS.flatMap((_, i) => {
+    const middle = (left + right) / 2;
+    const corners: Record<number, [number, number]> = {
+      0: [middle, 160],
+      5: [left, 80],
+      9: [middle, 80],
+      13: [right, 80],
+    };
+    return [...(corners[i] ?? [middle, 120]), i - 10];
+  });
+
 /** The landmark network's four heads, its only Linear layers. */
 const LINEAR_WEIGHT = /^landmarks\.(landmarks|world_landmarks|presence|handedness)\.weight$/;
 
@@ -49,14 +66,17 @@ const REGION = {
   size: 2 * PALM_SIZE * 2.6,
 };
 
-async function handTracker(maxHands?: number) {
+async function handTracker({
+  maxHands,
+  landmarks = LANDMARKS,
+}: { maxHands?: number; landmarks?: number[] } = {}) {
   const template = new HandsModel({ root });
   const biases: Record<string, (i: number) => number> = {
     'palm.heads.0.score.bias': () => PALM_SCORE,
     'palm.heads.1.score.bias': () => PALM_SCORE,
     'palm.heads.0.box.bias': (i) => PALM_BOX[i % PALM_VALUES] ?? 0,
     'palm.heads.1.box.bias': (i) => PALM_BOX[i % PALM_VALUES] ?? 0,
-    'landmarks.landmarks.bias': (i) => LANDMARKS[i]!,
+    'landmarks.landmarks.bias': (i) => landmarks[i]!,
     'landmarks.world_landmarks.bias': (i) => WORLD_LANDMARKS[i]!,
     'landmarks.presence.bias': () => PRESENCE,
     'landmarks.handedness.bias': () => HANDEDNESS,
@@ -130,11 +150,44 @@ describe('createHandTracker', () => {
 
   it('keeps following the hand on later frames', async (ctx) => {
     requireFeature(ctx, root, 'shader-f16');
-    const runner = await handTracker(1);
+    const runner = await handTracker({ maxHands: 1 });
     await runner.trackHands(frame(1));
     for (const seed of [2, 3, 4]) {
       expect((await runner.trackHands(frame(seed))).length).toBe(1);
     }
+  });
+
+  it('starts a second hand only on a palm away from the one it follows', async (ctx) => {
+    requireFeature(ctx, root, 'shader-f16');
+    // A box 112 wide around column 154: the next square has the size of the
+    // crop, 224, and sits 154 − 112 = 42 to the right, 3/16 of its side. The
+    // palm stays where it is, so the followed square moves off it by 3/16
+    // of a side per frame.
+    const runner = await handTracker({ landmarks: uprightHand(98, 210) });
+    const counts: number[] = [];
+    for (const seed of [1, 2, 3, 4]) counts.push((await runner.trackHands(frame(seed))).length);
+    // After the second frame the squares are 3/16 apart and overlap by
+    // (1 − 3/16) / (1 + 3/16) = 0.68: one hand. After the third they are
+    // 6/16 apart and overlap by 0.45, so the palm starts a second hand, and
+    // the fourth frame reads both. Their landmarks are 6/16 of a side apart,
+    // the palm is under half a side: two hands, not one twice.
+    expect(counts).toEqual([0, 1, 1, 2]);
+  });
+
+  it('returns a hand two squares hold once, and follows it once', async (ctx) => {
+    requireFeature(ctx, root, 'shader-f16');
+    // A box 168 wide around the crop's middle column: the next square is
+    // 336, 1.5 times the crop, on the same centre. The palm's square
+    // overlaps it by 1 / 1.5² = 0.44, so the palm starts a second hand.
+    const runner = await handTracker({ landmarks: uprightHand(28, 196) });
+    const counts: number[] = [];
+    for (const seed of [1, 2, 3, 4]) counts.push((await runner.trackHands(frame(seed))).length);
+    // The third frame reads both squares. The 17 landmarks on (112, 120)
+    // land 8 / 224 · 0.5 = 0.02 of the palm's square apart, and near is 0.2
+    // of the larger palm, wrist (112, 160) to index (28, 80): 116 / 224 · 1.5
+    // · 0.2 = 0.16. The boxes around the landmarks overlap by 0.44. One hand,
+    // and the fourth frame follows one.
+    expect(counts).toEqual([0, 1, 1, 1]);
   });
 
   it('drops a hand whose presence is under the threshold', async (ctx) => {
@@ -189,7 +242,7 @@ describe('createHandTracker', () => {
   });
 
   it.each([0, 1.5, -1])('refuses maxHands %s', async (maxHands) => {
-    await expect(handTracker(maxHands)).rejects.toThrow(/maxHands/);
+    await expect(handTracker({ maxHands })).rejects.toThrow(/maxHands/);
   });
 
   it('refuses a frame after dispose()', async (ctx) => {
