@@ -542,6 +542,22 @@ describe('createHandTracker', () => {
     await expect(handTracker({ maxHands })).rejects.toThrow(/maxHands/);
   });
 
+  it.for([
+    { name: 'its first call', callsBefore: 0 },
+    { name: 'a later call', callsBefore: 2 },
+  ])('rejects $name when dispose() runs during it', async ({ callsBefore }, ctx) => {
+    requireFeature(ctx, root, 'shader-f16');
+    const runner = await handTracker();
+    const errors = uncapturedGpuErrors();
+    for (let call = 0; call < callsBefore; call++) await runner.trackHands(frame(call));
+    const calls = [runner.trackHands(frame(7)), runner.trackHands(frame(8))];
+    runner.dispose();
+    for (const call of calls)
+      await expect(call).rejects.toMatchObject({ code: 'RESOURCE_DISPOSED' });
+    await root.device.queue.onSubmittedWorkDone();
+    expect(errors).toEqual([]);
+  });
+
   it('refuses a frame after dispose()', async (ctx) => {
     requireFeature(ctx, root, 'shader-f16');
     const runner = await handTracker();

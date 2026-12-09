@@ -75,7 +75,8 @@ export interface HandTracker {
    *  resolved, it does not know that call's result, and looks where that
    *  call looked.
    *  Rejects with a RunntimeError: `INVALID_ARGUMENT` for a frame of the
-   *  wrong format or usage, `RESOURCE_DISPOSED` after dispose(). */
+   *  wrong format or usage, `RESOURCE_DISPOSED` after dispose() or when
+   *  dispose() runs during the call. */
   trackHands(frame: GpuImage, options?: TrackHandsOptions): Promise<Hand[]>;
   /** Forgets the hands followed so far, for a new video. */
   reset(): void;
@@ -164,6 +165,9 @@ export async function createHandTracker(
         const read = regions;
         const resetsBefore = resets;
         const run = models.run(source.image, read, read.length < maxHands, palmThreshold);
+        // Awaited below, after the calls before this one: a failure before
+        // then is reported there, not as an unhandled rejection.
+        run.catch(() => undefined);
         const job = queue.then(async () => {
           const out = await run;
           const hands: Hand[] = [];
@@ -199,7 +203,16 @@ export async function createHandTracker(
           return once(hands);
         });
         queue = job.catch(() => undefined);
-        return job.catch(rethrowRunError);
+        return job.catch((err: unknown) => {
+          // dispose() destroyed the buffer this call was reading back.
+          if (disposed) {
+            throw new RunntimeError(
+              'RESOURCE_DISPOSED',
+              'hand tracker was disposed during the call',
+            );
+          }
+          return rethrowRunError(err);
+        });
       },
       reset() {
         regions = [];
