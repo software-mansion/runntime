@@ -84,7 +84,7 @@ export const HANDS_LANDMARKS_PARITY = {
         handednessErrorEveryCrop: {
           ...WITHIN_F16_NOISE,
           knownIssue:
-            'on a crop with no hand handedness sits mid-sigmoid, and the conv kernels sum in f16, which moves the pooled features 3 to 4.5 times as far as the f16 run the noise comes from: 4.6 times the noise on crop 8 (reference 0.4637, torch f16 0.4646, here 0.4753)',
+            'on a crop with no hand handedness sits mid-sigmoid, and the pooled features are 3 to 4.5 times as far from f64 as the f16 run the noise comes from: 4.6 times the noise on crop 8 (reference 0.4637, torch f16 0.4646, here 0.4753). The cause is not confirmed; the conv kernels summing in f16 is the suspect',
         },
       },
     },
