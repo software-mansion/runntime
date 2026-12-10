@@ -8,6 +8,7 @@ import type { TgpuRoot } from 'typegpu';
 import { flatIndex, WORKGROUP_SIZE, type F32Buffer, type U32Buffer } from '../common.ts';
 import { compilePipelines } from '../../gpu/asyncCompile.ts';
 import { cachedBindGroup } from '../../gpu/dispatchCache.ts';
+import { externalLayout, externalSource, textureLayout, textureSource } from './imageToChw.ts';
 
 /** A square of an image: its centre and side in image pixels, and its turn
  *  in radians, clockwise on screen. */
@@ -34,38 +35,6 @@ const ioLayout = tgpu.bindGroupLayout({
   size: { storage: d.arrayOf(d.u32), access: 'mutable' },
   params: { uniform: Params },
 });
-
-const textureLayout = tgpu.bindGroupLayout({
-  src: { texture: d.texture2d(d.f32), sampleType: 'unfilterable-float' },
-});
-
-const externalLayout = tgpu.bindGroupLayout({
-  src: { externalTexture: d.textureExternal() },
-});
-
-// A float format can hold any value and a video frame's YUV->RGB conversion
-// overshoots [0, 1] on saturated colors.
-const textureSource = {
-  size: (): d.v2u => {
-    'use gpu';
-    return std.textureDimensions(textureLayout.$.src);
-  },
-  load: (p: d.v2i): d.v4f => {
-    'use gpu';
-    return std.saturate(std.textureLoad(textureLayout.$.src, p, 0));
-  },
-};
-
-const externalSource = {
-  size: (): d.v2u => {
-    'use gpu';
-    return std.textureDimensions(externalLayout.$.src);
-  },
-  load: (p: d.v2i): d.v4f => {
-    'use gpu';
-    return std.saturate(std.textureLoad(externalLayout.$.src, p));
-  },
-};
 
 const makeRegionToChwKernel = (source: typeof textureSource) =>
   tgpu.computeFn({
