@@ -63,9 +63,9 @@ export interface BenchResult {
   model: string;
   /** Day of the run, `YYYY-MM-DD`. */
   date: string;
-  /** Like `MacBook Pro, Apple M2 Pro, 16 GB`. */
+  /** The machine's chip and memory. */
   machine: string;
-  /** Like `Chromium 156, WebGPU on Metal`. */
+  /** The browser's version and the GPU that WebGPU runs on. */
   browser: string;
   /** The version measured of every engine with numbers, ruNNtime's a commit. */
   engines: Record<string, string>;
