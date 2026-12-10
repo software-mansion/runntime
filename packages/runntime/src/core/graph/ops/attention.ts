@@ -329,14 +329,25 @@ export function rope(
  *  keys t − window + 1 … t. The score of the key j rows back is
  *  cap · tanh((q · qScale) · (k · kScale + rel[j]) / cap), with rel
  *  [window, heads·headDim] one f32 bias row per distance and qScale
- *  [headDim] f32 per column of q. Returns [T, heads·headDim]. */
+ *  [headDim] f32 per column of q. Returns [T, heads·headDim].
+ *
+ *  With `qScaleSoftplus` = c, column i of q is scaled by
+ *  c · softplus(qScale[i]) instead, so qScale can be a checkpoint's raw
+ *  per-dimension scale (Gemma 3n's `per_dim_scale`). */
 export function localAttention(
   qkv: Value,
   rel: Value,
   qScale: Value,
-  opts: { heads: number; headDim: number; window: number; kScale: number; softcap: number },
+  opts: {
+    heads: number;
+    headDim: number;
+    window: number;
+    kScale: number;
+    softcap: number;
+    qScaleSoftplus?: number;
+  },
 ): Value {
-  const { heads, headDim, window, kScale, softcap } = opts;
+  const { heads, headDim, window, kScale, softcap, qScaleSoftplus } = opts;
   const [t, w, dtype] = want2d('localAttention', qkv, FLOAT_DTYPES);
   if (!Number.isInteger(heads) || heads < 1 || !Number.isInteger(headDim) || headDim % 4 !== 0) {
     throw new Error(
@@ -363,11 +374,16 @@ export function localAttention(
       `localAttention: softcap must be positive and kScale finite, got ${softcap}, ${kScale}`,
     );
   }
+  if (qScaleSoftplus !== undefined && !Number.isFinite(qScaleSoftplus)) {
+    throw new Error(`localAttention: qScaleSoftplus must be finite, got ${qScaleSoftplus}`);
+  }
   return pending(
     { elems: t * width, dtype, dims: [t, width] },
     'localAttention',
     [qkv, rel, qScale],
     undefined,
-    [heads, headDim, window, kScale, softcap],
+    qScaleSoftplus === undefined
+      ? [heads, headDim, window, kScale, softcap]
+      : [heads, headDim, window, kScale, softcap, qScaleSoftplus],
   );
 }

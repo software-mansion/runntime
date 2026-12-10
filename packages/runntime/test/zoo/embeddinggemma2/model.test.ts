@@ -25,28 +25,12 @@ const cfg: EmbeddingGemma2Config = {
   },
 };
 const layer = (i: number) => `language_model.layers.${i}.self_attn`;
-/** A zero checkpoint with the file's q_norm and k_norm in place of the
- *  qkv_norm the hook builds from them. */
-const file = () =>
-  zeroCheckpoint(
-    new EmbeddingGemma2Model(cfg),
-    cfg.layerTypes.map((_, i) => `${layer(i)}.qkv_norm`),
-    Object.fromEntries(
-      cfg.layerTypes.flatMap((type, i) => {
-        const { headDim } = cfg.attention[type];
-        return [
-          [`${layer(i)}.q_norm.weight`, [headDim]],
-          [`${layer(i)}.k_norm.weight`, [headDim]],
-        ];
-      }),
-    ),
-  );
+/** A zero checkpoint the model loads. */
+const file = () => zeroCheckpoint(new EmbeddingGemma2Model(cfg), [], {});
 
 describe('EmbeddingGemma2Model', () => {
-  // Each layer stacks q_proj, k_proj and v_proj, and the hook builds its
-  // qkv_norm from q_norm and k_norm, rewrites layer_scalar and scales the PLE
-  // projection. Each must bind where the file holds its sources, or the
-  // loader fetches an evicted chunk again.
+  // Each layer stacks q_proj, k_proj and v_proj, which must bind where the
+  // file holds them, or the loader fetches an evicted chunk again.
   it('fetches each chunk of its checkpoint once, in file order', async () => {
     // A layer is about 30 KB: a few chunks each, and the file spans far more
     // chunks than the 4 the source keeps.

@@ -84,7 +84,7 @@ export async function encodeImage(
   maxTokens: number,
   ex: RunntimeExecutor,
 ): Promise<Float32Array> {
-  const { patch, pool, headDim, ropeTheta } = model.cfg;
+  const { patch, pool, headDim, ropeTheta, positions } = model.cfg;
   const [cols, rows] = patchGrid(image.width, image.height, maxTokens, patch, pool);
   const p = cols * rows;
   // The pre-projection norm's weight, not a Linear's: a quantized Linear
@@ -97,7 +97,8 @@ export async function encodeImage(
   const ys = new Float32Array(p);
   for (let k = 0; k < p; k++) {
     xs[k] = k % cols;
-    ys[k] = Math.floor(k / cols);
+    // The y rows follow the x rows in the position table.
+    ys[k] = positions + Math.floor(k / cols);
   }
   const { cos, sin } = visionRopeTables(cols, rows, headDim, ropeTheta);
   const inputs: EmbeddingGemma2VisionInputs = {

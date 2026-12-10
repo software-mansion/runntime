@@ -26,17 +26,22 @@ import {
   toHwc,
   toHwc4,
   type LazyStateDict,
+  type LoadStateDictOpts,
+  type MemoryStateDict,
   type Value,
 } from '../../core/internal.ts';
+import { checkpointMismatch } from '../errors.ts';
 import {
   EMBEDDINGGEMMA2_AUDIO,
   EMBEDDINGGEMMA2_TEXT,
   type EmbeddingGemma2AudioConfig,
 } from './config.ts';
-import { transformEmbeddingGemma2AudioStateDict } from './stateDictHooks.ts';
+import { scalarOf } from './model.ts';
 
 /** k's scale in every score, fixed by the architecture. */
 const K_SCALE = Math.log1p(Math.E) / Math.LN2;
+/** The bounds of a clipped linear, in checkpoint order. */
+const BOUNDS = ['input_min', 'input_max', 'output_min', 'output_max'] as const;
 
 /** A bound of a clipped linear, read on the CPU. */
 const bound = () => new nn.CpuParameter({ elems: 1, dtype: 'f32', dims: [1] });
@@ -56,12 +61,12 @@ class ClippedLinear extends nn.Module {
 
   /** Bounds of the output. */
   get outBounds(): { lo: number; hi: number } {
-    return { lo: this.output_min.data[0]!, hi: this.output_max.data[0]! };
+    return { lo: scalarOf(this.output_min), hi: scalarOf(this.output_max) };
   }
 
   /** `x` clamped to the bounds of the input. */
   clampInput(x: Value): Value {
-    return clamp(x, this.input_min.data[0]!, this.input_max.data[0]!);
+    return clamp(x, scalarOf(this.input_min), scalarOf(this.input_max));
   }
 
   /** The matmul on the clamped input, its output left unclamped. */
@@ -79,11 +84,11 @@ class FeedForward extends nn.Module<[Value], Value> {
   readonly pre_layer_norm: nn.RMSNorm;
   readonly ffw_layer_1: ClippedLinear;
   readonly ffw_layer_2: ClippedLinear;
-  /** Its weight carries the residual weight, folded in at load. */
   readonly post_layer_norm: nn.RMSNorm;
 
-  constructor({ hidden, ffn, eps }: EmbeddingGemma2AudioConfig) {
+  constructor(private readonly cfg: EmbeddingGemma2AudioConfig) {
     super();
+    const { hidden, ffn, eps } = cfg;
     this.pre_layer_norm = new nn.RMSNorm(hidden, eps);
     this.ffw_layer_1 = new ClippedLinear(hidden, ffn);
     this.ffw_layer_2 = new ClippedLinear(ffn, hidden);
@@ -93,7 +98,10 @@ class FeedForward extends nn.Module<[Value], Value> {
   override forward(x: Value): Value {
     const h = silu(this.ffw_layer_1.forward(this.pre_layer_norm.forward(x)));
     const post = this.post_layer_norm;
-    return rmsNorm(this.ffw_layer_2.forward(h), post.weight.value, post.eps, { residual: x });
+    return rmsNorm(this.ffw_layer_2.forward(h), post.weight.value, post.eps, {
+      residual: x,
+      normScale: this.cfg.residualWeight,
+    });
   }
 }
 
@@ -128,8 +136,23 @@ class LightConv extends nn.Module<[Value], Value> {
   }
 }
 
-/** Local attention: the projections fused at load, the distance bias and q
- *  scale computed from the checkpoint at load. */
+/** Sinusoidal rows for key distances 0 … window − 1 [window, hidden], f32:
+ *  sines, then cosines. */
+function relativePositions(window: number, hidden: number): Float32Array {
+  const half = hidden / 2;
+  const out = new Float32Array(window * hidden);
+  for (let j = 0; j < window; j++) {
+    for (let i = 0; i < half; i++) {
+      const angle = j * Math.exp((-i * Math.log(10000)) / (half - 1));
+      out[j * hidden + i] = Math.sin(angle);
+      out[j * hidden + half + i] = Math.cos(angle);
+    }
+  }
+  return out;
+}
+
+/** Local attention. q, k and v run as one matmul; the distance bias rows
+ *  come from `relative_k_proj` on every call. */
 class AudioAttention extends nn.Module {
   /** Its bounds clamp all of qkv: the load checks k_proj and v_proj have
    *  the same. */
@@ -137,28 +160,27 @@ class AudioAttention extends nn.Module {
   readonly k_proj: ClippedLinear;
   readonly v_proj: ClippedLinear;
   readonly qkv: nn.FusedLinear;
-  /** One bias row per key distance [window, hidden], f32, from
-   *  `relative_k_proj`. */
-  readonly rel: nn.Parameter;
-  /** Scale of each column of q [headDim], f32, from `per_dim_scale`. */
-  readonly q_scale: nn.Parameter;
+  /** Turns the sinusoidal distance rows into one bias row per key distance.
+   *  Kept f32 by half(): the attention kernel reads the bias as f32. */
+  readonly relative_k_proj: nn.Linear;
+  /** Raw scale of each column of q [headDim], f32; the attention kernel
+   *  puts it through a softplus. */
+  readonly per_dim_scale: nn.Parameter;
   readonly post: ClippedLinear;
 
-  constructor({ hidden, headDim, window }: EmbeddingGemma2AudioConfig) {
+  constructor({ hidden, headDim }: EmbeddingGemma2AudioConfig) {
     super();
-    // Pinned: the attention kernel reads them as f32.
-    const f32 = (...dims: number[]) =>
-      new nn.Parameter(
-        { elems: dims.reduce((a, b) => a * b), dtype: 'f32', dims },
-        undefined,
-        true,
-      );
     this.q_proj = new ClippedLinear(hidden, hidden);
     this.k_proj = new ClippedLinear(hidden, hidden);
     this.v_proj = new ClippedLinear(hidden, hidden);
     this.qkv = new nn.FusedLinear([this.q_proj.linear, this.k_proj.linear, this.v_proj.linear]);
-    this.rel = f32(window, hidden);
-    this.q_scale = f32(headDim);
+    this.relative_k_proj = new nn.Linear(hidden, hidden, { bias: false });
+    // Pinned: the attention kernel reads it as f32.
+    this.per_dim_scale = new nn.Parameter(
+      { elems: headDim, dtype: 'f32', dims: [headDim] },
+      undefined,
+      true,
+    );
     this.post = new ClippedLinear(hidden, hidden);
   }
 
@@ -167,9 +189,23 @@ class AudioAttention extends nn.Module {
     const { lo, hi } = this.q_proj.outBounds;
     return clamp(this.qkv.forward(this.q_proj.clampInput(x)), lo, hi);
   }
+
+  /** Throws CHECKPOINT_MISMATCH unless k_proj and v_proj have q_proj's
+   *  bounds, which clamp all of qkv. */
+  checkSharedBounds(name: string): void {
+    for (const bound of BOUNDS) {
+      const q = scalarOf(this.q_proj[bound]);
+      if (scalarOf(this.k_proj[bound]) !== q || scalarOf(this.v_proj[bound]) !== q) {
+        throw checkpointMismatch(
+          'embeddinggemma2 audio state dict',
+          `${name}: q, k and v have different ${bound}`,
+        );
+      }
+    }
+  }
 }
 
-class AudioLayer extends nn.Module<[Value], Value> {
+class AudioLayer extends nn.Module<[Value, Value], Value> {
   readonly feed_forward1: FeedForward;
   readonly norm_pre_attn: nn.RMSNorm;
   readonly self_attn: AudioAttention;
@@ -190,17 +226,22 @@ class AudioLayer extends nn.Module<[Value], Value> {
     this.norm_out = new nn.RMSNorm(hidden, eps);
   }
 
-  override forward(x: Value): Value {
+  /** `x` through the layer; `positions` holds the sinusoidal distance rows
+   *  [window, hidden], f32. */
+  override forward(x: Value, positions: Value): Value {
     const { heads, headDim, window, logitCap } = this.cfg;
     const { self_attn } = this;
     x = this.feed_forward1.forward(x);
     const qkv = self_attn.project(this.norm_pre_attn.forward(x));
-    const a = localAttention(qkv, self_attn.rel.value, self_attn.q_scale.value, {
+    const rel = self_attn.relative_k_proj.forward(positions);
+    const a = localAttention(qkv, rel, self_attn.per_dim_scale.value, {
       heads,
       headDim,
       window,
       kScale: K_SCALE,
       softcap: logitCap,
+      // q's scale before the per-column softplus, fixed by the architecture.
+      qScaleSoftplus: headDim ** -0.5 / Math.LN2,
     });
     const norm = this.norm_post_attn;
     x = rmsNorm(self_attn.post.forward(a), norm.weight.value, norm.eps, { residual: x });
@@ -243,13 +284,29 @@ class SubsampleConvProjection extends nn.Module {
   }
 }
 
+/** The sinusoidal distance rows every layer's relative_k_proj reads. Not in
+ *  the checkpoint. */
+class RelativePositions extends nn.Module {
+  readonly table: nn.Buffer;
+  constructor({ window, hidden }: EmbeddingGemma2AudioConfig) {
+    super();
+    this.table = new nn.Buffer(relativePositions(window, hidden), {
+      elems: window * hidden,
+      dtype: 'f32',
+      dims: [window, hidden],
+    });
+  }
+}
+
 class AudioTower extends nn.Module {
   readonly subsample_conv_projection: SubsampleConvProjection;
+  readonly relative_positions: RelativePositions;
   readonly layers: nn.ModuleList<AudioLayer>;
   readonly output_proj: nn.Linear;
   constructor(cfg: EmbeddingGemma2AudioConfig) {
     super();
     this.subsample_conv_projection = new SubsampleConvProjection(cfg);
+    this.relative_positions = new RelativePositions(cfg);
     this.layers = new nn.ModuleList(Array.from({ length: cfg.layers }, () => new AudioLayer(cfg)));
     this.output_proj = new nn.Linear(cfg.hidden, cfg.outputDim);
   }
@@ -292,20 +349,40 @@ export class EmbeddingGemma2AudioModel extends nn.Module<[Value], Value> {
   }
 
   /** Stores every float parameter and buffer as f16, like Module.half(),
-   *  except the two subsample convs and their norms, which stay f32. */
+   *  except the two subsample convs and their norms, and the distance rows
+   *  and relative_k_proj that make the attention's f32 bias, which stay f32. */
   override half(root?: TgpuRoot): this {
     super.half(root);
-    const { layer0, layer1 } = this.audio_tower.subsample_conv_projection;
-    layer0.float();
-    layer1.float();
+    const { subsample_conv_projection, relative_positions, layers } = this.audio_tower;
+    subsample_conv_projection.layer0.float();
+    subsample_conv_projection.layer1.float();
+    relative_positions.float();
+    for (const layer of layers.items) layer.self_attn.relative_k_proj.float();
     return this;
+  }
+
+  /** Loads like Module.loadStateDict, then throws CHECKPOINT_MISMATCH when a
+   *  layer's q, k and v projections have different bounds. */
+  override async loadStateDict(
+    sd: LazyStateDict | string | MemoryStateDict,
+    opts?: LoadStateDictOpts,
+  ): Promise<void> {
+    await super.loadStateDict(sd, opts);
+    this.audio_tower.layers.items.forEach((layer, i) =>
+      layer.self_attn.checkSharedBounds(`audio_tower.layers.${i}.self_attn`),
+    );
   }
 
   /** One clip's f32 log-mel frames [1, frames, mels] to its tokens [tokens,
    *  text hidden], ready to stand in for the placeholder rows of the text
    *  model's input. Tokens are frames / 4, rounded up. */
   override forward(mel: Value): Value {
-    const { subsample_conv_projection: sub, layers, output_proj } = this.audio_tower;
+    const {
+      subsample_conv_projection: sub,
+      relative_positions,
+      layers,
+      output_proj,
+    } = this.audio_tower;
     const y = sub.layer1.forward(sub.layer0.forward(toHwc4(mel, 'f32')));
     // Each token's frequencies and channels become one row.
     const [channels, tokens, frequencies] = y.shape.dims as [number, number, number];
@@ -315,11 +392,8 @@ export class EmbeddingGemma2AudioModel extends nn.Module<[Value], Value> {
     const activation =
       this.embed_audio.embedding_pre_projection_norm.shape.dtype === 'f16' ? 'f16' : 'f32';
     let x = sub.input_proj_linear.forward(astype(rows, activation));
-    for (const layer of layers.items) x = layer.forward(x);
+    const positions = relative_positions.table.value;
+    for (const layer of layers.items) x = layer.forward(x, positions);
     return this.embed_audio.forward(output_proj.forward(x));
-  }
-
-  override transformStateDict(sd: LazyStateDict, prefix: string): void {
-    transformEmbeddingGemma2AudioStateDict(sd, prefix, this.cfg);
   }
 }
