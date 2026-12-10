@@ -45,7 +45,7 @@ export { layerNorm, logitStats, mean, rmsNorm, softmax, topk } from './ops/reduc
 export { channelAffine, prelu, toChw, toHwc, toHwc4 } from './ops/hwc4.ts';
 export { conv1d, gluConv1d } from './ops/conv/conv1d.ts';
 export { SSM_DIRS, SSM_STATE, ssmScanMerge, ssmScanProject, ssmSelectiveScan } from './ops/ssm.ts';
-export { type ConvAct, conv2d } from './ops/conv/conv2d.ts';
+export { type ConvAct, conv2d, conv2dPads } from './ops/conv/conv2d.ts';
 export { ACT_CODE, type ActName, type SlotAct } from './ops/shared.ts';
 export { convTranspose2d } from './ops/conv/convTranspose2d.ts';
 export { avgPool2d, maxPool2d, pad2d, resizeBilinear2d, upsample2d } from './ops/conv/pool.ts';

@@ -1690,6 +1690,63 @@ describe('Conv2d', () => {
     const conv = fakeLoad(new Conv2d(8, 16, { kernelSize: 3, stride: 2, padding: 1 }).half());
     expect(conv.forward(hwc4Input(8, 32, 32)).shape).toEqual(hwc4Input(16, 16, 16).shape);
   });
+
+  // TensorFlow's SAME at stride 2 on an even map: a 5×5 kernel pads 1
+  // before and 2 after, and the output is half the input.
+  it('pads each side on its own', () => {
+    const pads = { padTop: 1, padBottom: 2, padLeft: 1, padRight: 2 };
+    const conv = fakeLoad(new Conv2d(8, 16, { kernelSize: 5, stride: 2, ...pads }).half());
+    const out = conv.forward(hwc4Input(8, 192, 192));
+    expect(out.shape).toEqual(hwc4Input(16, 96, 96).shape);
+    // attrs: kH, kW, stride, padTop, groups, hasBias, act, winograd,
+    // padBottom, padLeft, padRight
+    expect(out.pending?.attrs).toEqual([5, 5, 2, 1, 1, 1, 0, 0, 2, 1, 2]);
+  });
+
+  it('pads a side that is left out with nothing', () => {
+    const conv = fakeLoad(new Conv2d(8, 16, { kernelSize: 3, stride: 2, padBottom: 1 }).half());
+    expect(conv.forward(hwc4Input(8, 32, 32)).shape).toEqual(hwc4Input(16, 16, 15).shape);
+  });
+
+  it.each(['padTop', 'padBottom', 'padLeft', 'padRight'] as const)(
+    'rejects padding together with %s',
+    (side) => {
+      expect(() => new Conv2d(8, 16, { kernelSize: 3, padding: 1, [side]: 1 })).toThrow(
+        'Conv2d: padding excludes padTop/padBottom/padLeft/padRight — give one form or the other',
+      );
+    },
+  );
+
+  it('rejects a pad that is not an integer of 0 or more', () => {
+    expect(() => new Conv2d(8, 16, { kernelSize: 3, padLeft: -1 })).toThrow(
+      'Conv2d: padLeft -1 must be an integer of 0 or more',
+    );
+  });
+
+  // A padded 1×1 conv does not run on the 1×1 kernels, which pad nothing:
+  // its weight packs as any other kernel's, like the stride 2 one here.
+  it('packs a padded 1×1 weight for the direct kernel', () => {
+    const data = new Uint16Array([1, 2, 3, 4, 5, 6]);
+    const padded = new Conv2d(2, 3, { kernelSize: 1, padRight: 1 }).weight.preprocess!(data);
+    const strided = new Conv2d(2, 3, { kernelSize: 1, stride: 2 }).weight.preprocess!(data);
+    expect(padded).toEqual(strided);
+  });
+
+  it('refuses winograd with pads that differ', () => {
+    const conv = fakeLoad(
+      new Conv2d(8, 16, {
+        kernelSize: 3,
+        padTop: 1,
+        padBottom: 2,
+        padLeft: 1,
+        padRight: 1,
+        winograd: true,
+      }).half(),
+    );
+    expect(() => conv.forward(hwc4Input(8, 16, 16))).toThrow(
+      /winograd needs a 3×3, stride 1, padding 1, groups 1 conv, got 3×3 stride 1 pads 1, 2, 1, 1/,
+    );
+  });
 });
 
 describe('ConvTranspose2d', () => {

@@ -70,6 +70,131 @@ describe('conv2d', () => {
     expect(c.shape).toEqual(hwc4Input(16, out[0]!, out[1]!).shape);
   });
 
+  // out = floor((in + pad before + pad after − k) / stride) + 1, per axis.
+  // TensorFlow's SAME gives ceil(in / stride): at stride 2 it pads k − 2 in
+  // all on an even size, the smaller half first, and k − 1 on an odd one.
+  it.each([
+    {
+      name: 'TF SAME, 3×3 at stride 2 on an even size: 0 before, 1 after',
+      h: 224,
+      w: 224,
+      k: 3,
+      pads: { padBottom: 1, padRight: 1 },
+      out: [112, 112],
+    },
+    {
+      name: 'TF SAME, 5×5 at stride 2 on an even size: 1 before, 2 after',
+      h: 192,
+      w: 192,
+      k: 5,
+      pads: { padTop: 1, padBottom: 2, padLeft: 1, padRight: 2 },
+      out: [96, 96],
+    },
+    {
+      name: 'TF SAME, 3×3 at stride 2 on an odd size: 1 before, 1 after',
+      h: 7,
+      w: 7,
+      k: 3,
+      pads: { padTop: 1, padBottom: 1, padLeft: 1, padRight: 1 },
+      out: [4, 4],
+    },
+    {
+      name: 'TF SAME, 5×5 at stride 2 on an odd size: 2 before, 2 after',
+      h: 7,
+      w: 7,
+      k: 5,
+      pads: { padTop: 2, padBottom: 2, padLeft: 2, padRight: 2 },
+      out: [4, 4],
+    },
+    {
+      name: 'rows padded and columns not',
+      h: 10,
+      w: 10,
+      k: 3,
+      pads: { padTop: 2, padBottom: 1 },
+      out: [6, 4],
+    },
+    {
+      name: 'one side only, which the other axis does not see',
+      h: 9,
+      w: 12,
+      k: 5,
+      pads: { padLeft: 3 },
+      out: [3, 6],
+    },
+  ])('sizes the output for $name', ({ h, w, k, pads, out }) => {
+    const c = conv2d(hwc4Input(8, h, w), packedWeight(16, 8 * k * k), undefined, {
+      kernelSize: k,
+      stride: 2,
+      groups: 1,
+      ...pads,
+    });
+    expect(c.shape).toEqual(hwc4Input(16, out[0]!, out[1]!).shape);
+  });
+
+  it('pads nothing when no padding is given', () => {
+    const c = conv2d(hwc4Input(8, 10, 12), packedWeight(16, 72), undefined, {
+      kernelSize: 3,
+      stride: 1,
+      groups: 1,
+    });
+    expect(c.shape.dims).toEqual([16, 8, 10]);
+  });
+
+  it('keeps the four pads in attrs, `padding` as all four', () => {
+    const weight = packedWeight(16, 72);
+    const uneven = conv2d(hwc4Input(8, 10, 10), weight, undefined, {
+      kernelSize: 3,
+      stride: 2,
+      groups: 1,
+      padTop: 1,
+      padBottom: 2,
+      padLeft: 3,
+      padRight: 4,
+    });
+    // attrs: kH, kW, stride, padTop, groups, hasBias, act, winograd,
+    // padBottom, padLeft, padRight
+    expect(uneven.pending?.attrs).toEqual([3, 3, 2, 1, 1, 0, ACT_CODE.none, 0, 2, 3, 4]);
+    const even = conv2d(hwc4Input(8, 10, 10), weight, undefined, {
+      ...plain,
+      kernelSize: 3,
+      padding: 1,
+    });
+    expect(even.pending?.attrs).toEqual([3, 3, 1, 1, 1, 0, ACT_CODE.none, 0, 1, 1, 1]);
+  });
+
+  it.each(['padTop', 'padBottom', 'padLeft', 'padRight'] as const)(
+    'rejects padding together with %s',
+    (side) => {
+      expect(() =>
+        conv2d(hwc4Input(8, 6, 6), packedWeight(16, 72), undefined, {
+          ...plain,
+          kernelSize: 3,
+          [side]: 0,
+        }),
+      ).toThrow(/padding excludes padTop\/padBottom\/padLeft\/padRight/);
+    },
+  );
+
+  it.each([
+    {
+      name: 'a negative pad',
+      pads: { padTop: -1 },
+      error: /padTop -1 must be an integer of 0 or more/,
+    },
+    { name: 'a fractional pad', pads: { padRight: 0.5 }, error: /padRight 0.5 must be an integer/ },
+    { name: 'a negative padding', pads: { padding: -2 }, error: /padding -2 must be an integer/ },
+  ])('rejects $name', ({ pads, error }) => {
+    expect(() =>
+      conv2d(hwc4Input(8, 6, 6), packedWeight(16, 72), undefined, {
+        kernelSize: 3,
+        stride: 1,
+        groups: 1,
+        ...pads,
+      }),
+    ).toThrow(error);
+  });
+
   it('takes a non-square kernel', () => {
     const c = conv2d(hwc4Input(8, 10, 10), packedWeight(4, 8 * 1 * 3), undefined, {
       ...plain,
@@ -108,6 +233,20 @@ describe('conv2d', () => {
     expect(c.pending?.attrs?.[6]).toBe(ACT_CODE[activation]);
   });
 
+  it('takes winograd with a pad of 1 given for each side', () => {
+    const c = conv2d(hwc4Input(8, 6, 6), packedWeight(16, 72), undefined, {
+      kernelSize: 3,
+      stride: 1,
+      groups: 1,
+      padTop: 1,
+      padBottom: 1,
+      padLeft: 1,
+      padRight: 1,
+      winograd: true,
+    });
+    expect(c.pending?.attrs?.[7]).toBe(1);
+  });
+
   it('marks a winograd conv', () => {
     const c = conv2d(hwc4Input(8, 6, 6), packedWeight(16, 72), undefined, {
       ...plain,
@@ -124,12 +263,20 @@ describe('conv2d', () => {
     { name: 'stride 2', stride: 2 },
     { name: 'no padding', padding: 0 },
     { name: 'depthwise groups', groups: 8, cols: 9, cOut: 8 },
+    // Winograd's tiles assume one row and column of zeros on every side.
+    {
+      name: 'pads that differ',
+      padding: undefined,
+      pads: { padTop: 1, padBottom: 2, padLeft: 1, padRight: 1 },
+    },
+    { name: 'one pad left out', padding: undefined, pads: { padTop: 1, padBottom: 1, padLeft: 1 } },
   ])(
     'rejects winograd on $name',
     ({
       kernelSize = 3,
       stride = 1,
       padding = 1,
+      pads,
       groups = 1,
       cols = 8 * kernelSize ** 2,
       cOut = 16,
@@ -138,7 +285,7 @@ describe('conv2d', () => {
         conv2d(hwc4Input(8, 6, 6), packedWeight(cOut, cols), undefined, {
           kernelSize,
           stride,
-          padding,
+          ...(pads ?? { padding }),
           groups,
           winograd: true,
         }),

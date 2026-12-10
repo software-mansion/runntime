@@ -57,7 +57,11 @@ export interface Conv2dHwc4Cfg {
   kH: number;
   kW: number;
   stride: number;
-  padding: number;
+  /** Rows and columns of zeros around the input, per side. */
+  padTop: number;
+  padBottom: number;
+  padLeft: number;
+  padRight: number;
   hasBias: number;
   hasAct: number;
   hasAdd: number;
@@ -140,7 +144,9 @@ export function directCols(co4: number, hOut: number, wOut: number): number {
  *  channel block, so each input row it loads serves every tap of every column.
  *  Sums in the storage type. */
 export const makeConvGenericKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
-  const { kH, kW, stride, padding } = cfg;
+  const { kH, kW, stride, padTop, padLeft } = cfg;
+  const padH = padTop + cfg.padBottom;
+  const padW = padLeft + cfg.padRight;
   const ci4 = Math.ceil(cfg.cIn / 4);
   const co4 = Math.ceil(cfg.cOut / 4);
   const kk = kH * kW;
@@ -156,8 +162,8 @@ export const makeConvGenericKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
   })(({ gid }) => {
     'use gpu';
     const dims = convLayout.$.dims;
-    const hOut = std.intdiv(dims.h + 2 * padding - kH, stride) + 1;
-    const wOut = std.intdiv(dims.w + 2 * padding - kW, stride) + 1;
+    const hOut = std.intdiv(dims.h + padH - kH, stride) + 1;
+    const wOut = std.intdiv(dims.w + padW - kW, stride) + 1;
     const wRuns = std.intdiv(wOut + cols - 1, cols);
     const idx = flatIndex(gid);
     if (idx >= co4 * hOut * wRuns) {
@@ -173,14 +179,14 @@ export const makeConvGenericKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
     const accs = d.arrayOf(vec4, cols)();
     for (const ky of tgpu.unroll(std.range(kH))) {
       const iyP = oy * stride + ky;
-      if (iyP >= padding && iyP < dims.h + padding) {
-        const rowBase = (iyP - padding) * dims.w;
+      if (iyP >= padTop && iyP < dims.h + padTop) {
+        const rowBase = (iyP - padTop) * dims.w;
         for (let iB = d.u32(0); iB < ci4; iB++) {
           const xs = d.arrayOf(vec4, span)();
           for (const s of tgpu.unroll(std.range(span))) {
             const ixP = ox0 * stride + s;
-            if (ixP >= padding && ixP < dims.w + padding) {
-              xs[s] = vec4(convLayout.$.x[(rowBase + ixP - padding) * ci4 + iB]!);
+            if (ixP >= padLeft && ixP < dims.w + padLeft) {
+              xs[s] = vec4(convLayout.$.x[(rowBase + ixP - padLeft) * ci4 + iB]!);
             }
           }
           for (const kx of tgpu.unroll(std.range(kW))) {
@@ -254,7 +260,9 @@ export function convTiledBlocks(cOut: number, outPixels: number, k: number): num
 }
 
 const makeConvTiledKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
-  const { kH, kW, stride, padding } = cfg;
+  const { kH, kW, stride, padTop, padLeft } = cfg;
+  const padH = padTop + cfg.padBottom;
+  const padW = padLeft + cfg.padRight;
   const ci4 = Math.ceil(cfg.cIn / 4);
   const co4 = Math.ceil(cfg.cOut / 4);
   const kk = kH * kW;
@@ -277,8 +285,8 @@ const makeConvTiledKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
   })(({ lid, wid }) => {
     'use gpu';
     const dims = convLayout.$.dims;
-    const hOut = std.intdiv(dims.h + 2 * padding - kH, stride) + 1;
-    const wOut = std.intdiv(dims.w + 2 * padding - kW, stride) + 1;
+    const hOut = std.intdiv(dims.h + padH - kH, stride) + 1;
+    const wOut = std.intdiv(dims.w + padW - kW, stride) + 1;
     const nPix = hOut * wOut;
     const tx = lid % TILED_WG_X;
     const ty = std.intdiv(lid, TILED_WG_X);
@@ -324,12 +332,12 @@ const makeConvTiledKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
         if (
           kg < kGroups &&
           n < nPix &&
-          iyP >= padding &&
-          iyP < dims.h + padding &&
-          ixP >= padding &&
-          ixP < dims.w + padding
+          iyP >= padTop &&
+          iyP < dims.h + padTop &&
+          ixP >= padLeft &&
+          ixP < dims.w + padLeft
         ) {
-          v = vec4(convLayout.$.x[((iyP - padding) * dims.w + (ixP - padding)) * ci4 + iB]!);
+          v = vec4(convLayout.$.x[((iyP - padTop) * dims.w + (ixP - padLeft)) * ci4 + iB]!);
         }
         tiledB.$[kgl * TILED_BN + px] = vec4(v);
       }
@@ -558,7 +566,9 @@ export function depthwiseCols(kW: number, wOut: number): number {
  *
  *  Based on webgpu-kernels/ai.onnx.Conv (conv2d-grouped-large-w4). */
 const makeConvDwKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
-  const { kH, kW, stride, padding } = cfg;
+  const { kH, kW, stride, padTop, padLeft } = cfg;
+  const padH = padTop + cfg.padBottom;
+  const padW = padLeft + cfg.padRight;
   const cols = cfg.dwCols ?? 1;
   const c4n = Math.ceil(cfg.cOut / 4);
   const kk = kH * kW;
@@ -572,8 +582,8 @@ const makeConvDwKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
   })(({ gid }) => {
     'use gpu';
     const dims = convLayout.$.dims;
-    const hOut = std.intdiv(dims.h + 2 * padding - kH, stride) + 1;
-    const wOut = std.intdiv(dims.w + 2 * padding - kW, stride) + 1;
+    const hOut = std.intdiv(dims.h + padH - kH, stride) + 1;
+    const wOut = std.intdiv(dims.w + padW - kW, stride) + 1;
     const wRuns = std.intdiv(wOut + cols - 1, cols);
     const idx = flatIndex(gid);
     if (idx >= c4n * hOut * wRuns) {
@@ -588,13 +598,13 @@ const makeConvDwKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
     const xs = d.arrayOf(d.vec4f, span)();
     for (const ky of tgpu.unroll(std.range(kH))) {
       const iyP = oy * stride + ky;
-      if (iyP >= padding && iyP < dims.h + padding) {
-        const rowBase = (iyP - padding) * dims.w;
+      if (iyP >= padTop && iyP < dims.h + padTop) {
+        const rowBase = (iyP - padTop) * dims.w;
         for (const s of tgpu.unroll(std.range(span))) {
           const ixP = ox0 * stride + s;
           xs[s] = d.vec4f();
-          if (ixP >= padding && ixP < dims.w + padding) {
-            xs[s] = d.vec4f(convLayout.$.x[(rowBase + ixP - padding) * c4n + cB]!);
+          if (ixP >= padLeft && ixP < dims.w + padLeft) {
+            xs[s] = d.vec4f(convLayout.$.x[(rowBase + ixP - padLeft) * c4n + cB]!);
           }
         }
         for (const kx of tgpu.unroll(std.range(kW))) {
@@ -969,8 +979,8 @@ export function conv2dHwc4Handle(
     const groups = Math.ceil(co4 / oLanes) * Math.ceil((h * w) / SMALL_1X1_PXT);
     return makeHandle(pipeline, 'conv2d_hwc4_1x1s', bindGroup, groups, `conv2d_hwc4_1x1s ${shape}`);
   }
-  const hOut = Math.floor((h + 2 * cfg.padding - cfg.kH) / cfg.stride) + 1;
-  const wOut = Math.floor((w + 2 * cfg.padding - cfg.kW) / cfg.stride) + 1;
+  const hOut = Math.floor((h + cfg.padTop + cfg.padBottom - cfg.kH) / cfg.stride) + 1;
+  const wOut = Math.floor((w + cfg.padLeft + cfg.padRight - cfg.kW) / cfg.stride) + 1;
   if (cfg.kind === 4) {
     return makeHandle(
       pipeline,
