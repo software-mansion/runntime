@@ -70,11 +70,10 @@ export interface BenchRun {
   hide: Record<string, string>;
 }
 
-/** The local day as `YYYY-MM-DD`. */
-function today(): string {
-  const now = new Date();
+/** The local day of `time` as `YYYY-MM-DD`. */
+export function dayOf(time: Date): string {
   const two = (n: number) => String(n).padStart(2, '0');
-  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+  return `${time.getFullYear()}-${two(time.getMonth() + 1)}-${two(time.getDate())}`;
 }
 
 /** Writes the result of the benchmark file at `testPath` next to it, as
@@ -92,7 +91,7 @@ export function writeBenchResult(
   }
   const result: BenchResult = {
     model: basename(testPath, SUFFIX),
-    date: today(),
+    date: dayOf(new Date()),
     machine: run.machine,
     browser: page.browser,
     engines: { ...page.engines, ruNNtime: run.commit },
