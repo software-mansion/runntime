@@ -21,7 +21,13 @@ dependencies = [
     "timm>=1.0.31",
     "torch>=2.6",
     "transformers>=5.22",
+    "ultralytics==8.4.215",
 ]
+
+# ultralytics asks for opencv-python. It and opencv-python-headless both
+# install cv2: only the headless one is installed.
+[tool.uv]
+exclude-dependencies = ["opencv-python"]
 
 # The upstream code of the Privacy Filter. It is not on PyPI.
 [tool.uv.sources]
