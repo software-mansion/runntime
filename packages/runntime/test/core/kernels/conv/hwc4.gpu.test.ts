@@ -76,7 +76,10 @@ interface Conv {
   kH: number;
   kW: number;
   stride: number;
-  padding: number;
+  /** Zeros on every side. Left out when `pads` gives each side its own. */
+  padding?: number;
+  /** Zeros per side, a side left out getting none. */
+  pads?: { padTop?: number; padBottom?: number; padLeft?: number; padRight?: number };
   /** 1, or cIn for depthwise. */
   groups: number;
   bias?: boolean;
@@ -89,13 +92,26 @@ interface Conv {
   inputGain?: number;
 }
 
-const outSize = (c: Conv) => ({
-  hOut: Math.floor((c.h + 2 * c.padding - c.kH) / c.stride) + 1,
-  wOut: Math.floor((c.w + 2 * c.padding - c.kW) / c.stride) + 1,
+/** Rows and columns of zeros before and after the input of `c`. */
+const zerosAround = (c: Conv) => ({
+  top: c.pads?.padTop ?? c.padding ?? 0,
+  bottom: c.pads?.padBottom ?? c.padding ?? 0,
+  left: c.pads?.padLeft ?? c.padding ?? 0,
+  right: c.pads?.padRight ?? c.padding ?? 0,
 });
 
+const outSize = (c: Conv) => {
+  const { top, bottom, left, right } = zerosAround(c);
+  return {
+    hOut: Math.floor((c.h + top + bottom - c.kH) / c.stride) + 1,
+    wOut: Math.floor((c.w + left + right - c.kW) / c.stride) + 1,
+  };
+};
+
 /** torch's conv2d over x [C_in, H, W] with weight [C_out, C_in / groups, kH,
- *  kW], then act(conv + bias) + residual, in f64. */
+ *  kW], then act(conv + bias) + residual, in f64. Output (oy, ox) reads the
+ *  input from row oy · stride − top and column ox · stride − left, where
+ *  top and left are the zeros before the input. */
 function conv2dRef(
   x: Float32Array,
   wt: Float32Array,
@@ -104,6 +120,7 @@ function conv2dRef(
   residual?: Float32Array,
 ) {
   const { hOut, wOut } = outSize(c);
+  const { top, left } = zerosAround(c);
   const cInG = c.cIn / c.groups;
   const out = new Float64Array(c.cOut * hOut * wOut);
   for (let co = 0; co < c.cOut; co++) {
@@ -113,10 +130,10 @@ function conv2dRef(
         let sum = bias ? bias[co]! : 0;
         for (let g = 0; g < cInG; g++) {
           for (let ky = 0; ky < c.kH; ky++) {
-            const iy = oy * c.stride + ky - c.padding;
+            const iy = oy * c.stride + ky - top;
             if (iy < 0 || iy >= c.h) continue;
             for (let kx = 0; kx < c.kW; kx++) {
-              const ix = ox * c.stride + kx - c.padding;
+              const ix = ox * c.stride + kx - left;
               if (ix < 0 || ix >= c.w) continue;
               const wv = wt[((co * cInG + g) * c.kH + ky) * c.kW + kx]!;
               sum += wv * x[((ci0 + g) * c.h + iy) * c.w + ix]!;
@@ -144,6 +161,7 @@ async function makeConv2d(c: Conv, seed: number, dtype: Dtype = 'f16', device = 
     kernelSize: [c.kH, c.kW],
     stride: c.stride,
     padding: c.padding,
+    ...c.pads,
     groups: c.groups,
     bias: c.bias ?? false,
     activation: c.activation,
@@ -534,16 +552,257 @@ describe('hwc4 kernels', () => {
       },
     );
 
-    // The f32 kernels have no f16 type in their shaders: every f32 route, its
-    // epilogue and both CHW conversions compile and run without shader-f16.
-    it.for(SHAPES.filter((s) => !s.c.winograd))(
-      '$route in f32 on a device without shader-f16',
-      async ({ c }) => {
-        const device = await gpuWithoutF16();
-        expect(device.root.enabledFeatures.has('shader-f16')).toBe(false);
-        await checkConv2d({ ...c, bias: true, activation: 'gelu', residual: true }, 'f32', device);
+    // Pads per side. TensorFlow's SAME at stride 2 on an even map: a 3×3
+    // kernel pads 0 before and 1 after, a 5×5 one 1 before and 2 after.
+    const SAME_3X3 = { padBottom: 1, padRight: 1 };
+    const SAME_5X5 = { padTop: 1, padBottom: 2, padLeft: 1, padRight: 2 };
+    // A conv with any pad takes direct, tiled or depthwise: 1x1 and 1x1s
+    // need no padding, winograd a pad of 1 on every side.
+    const UNEVEN: { name: string; c: Conv }[] = [
+      // direct: CO4·H_out·ceil(W_out / cols) >= 16384 picks 4, 2 or 1 columns
+      {
+        name: '5×5 stride 2 on an odd map, more after (direct, 1 column)',
+        c: { cIn: 5, cOut: 6, h: 9, w: 7, kH: 5, kW: 5, stride: 2, pads: SAME_5X5, groups: 1 },
+      },
+      {
+        name: '3×3 stride 2, zeros before only (direct, 1 column)',
+        c: {
+          cIn: 4,
+          cOut: 8,
+          h: 11,
+          w: 10,
+          kH: 3,
+          kW: 3,
+          stride: 2,
+          pads: { padTop: 2, padLeft: 1 },
+          groups: 1,
+        },
+      },
+      {
+        name: '1×1 with a column of zeros after (direct, 1 column)',
+        c: {
+          cIn: 8,
+          cOut: 8,
+          h: 4,
+          w: 4,
+          kH: 1,
+          kW: 1,
+          stride: 1,
+          pads: { padRight: 1 },
+          groups: 1,
+        },
+      },
+      // More zeros than the kernel has taps: the first output row and column
+      // read nothing but zeros.
+      {
+        name: '3×3 behind 4 rows and 3 columns of zeros (direct, 1 column)',
+        c: {
+          cIn: 4,
+          cOut: 4,
+          h: 5,
+          w: 6,
+          kH: 3,
+          kW: 3,
+          stride: 1,
+          pads: { padTop: 4, padLeft: 3, padRight: 1 },
+          groups: 1,
+          bias: true,
+        },
+      },
+      {
+        name: '3×3 behind 4 rows and 3 columns of zeros (depthwise, 1 column)',
+        c: {
+          cIn: 4,
+          cOut: 4,
+          h: 5,
+          w: 6,
+          kH: 3,
+          kW: 3,
+          stride: 1,
+          pads: { padTop: 4, padLeft: 3, padRight: 1 },
+          groups: 4,
+          bias: true,
+        },
+      },
+      // 10·64·32 = 20480 threads at 2 columns, 10240 at 4
+      {
+        name: '3×3, 2 zeros before and none after (direct, 2 columns)',
+        c: {
+          cIn: 4,
+          cOut: 40,
+          h: 64,
+          w: 64,
+          kH: 3,
+          kW: 3,
+          stride: 1,
+          pads: { padTop: 2, padLeft: 2 },
+          groups: 1,
+        },
+      },
+      // The first conv of MediaPipe's hand landmark model: 6·112·28 = 18816
+      {
+        name: 'TF SAME 3×3 stride 2 on 224×224 (direct, 4 columns)',
+        c: { cIn: 3, cOut: 24, h: 224, w: 224, kH: 3, kW: 3, stride: 2, pads: SAME_3X3, groups: 1 },
+      },
+      // tiled: 36 workgroups, C_out 64
+      {
+        name: '3×3, 2 zeros before and none after (tiled, 16 blocks)',
+        c: {
+          cIn: 16,
+          cOut: 64,
+          h: 48,
+          w: 48,
+          kH: 3,
+          kW: 3,
+          stride: 1,
+          pads: { padTop: 2, padLeft: 2 },
+          groups: 1,
+        },
+      },
+      // tiled: C_out 32 on 80·80 = 6400 output pixels, 100 workgroups
+      {
+        name: 'TF SAME 5×5 stride 2 on 160×160 (tiled, 8 blocks)',
+        c: { cIn: 2, cOut: 32, h: 160, w: 160, kH: 5, kW: 5, stride: 2, pads: SAME_5X5, groups: 1 },
+      },
+      // the same conv one row short of 6400 output pixels, and K = 50 < 64:
+      // 8·79·40 = 25280 threads at 2 columns, 12640 at 4
+      {
+        name: 'TF SAME 5×5 stride 2 on 158×160 (direct, 2 columns)',
+        c: { cIn: 2, cOut: 32, h: 158, w: 160, kH: 5, kW: 5, stride: 2, pads: SAME_5X5, groups: 1 },
+      },
+      // depthwise: W_out <= 14 and kW < 7 runs 1 column, anything else 2
+      {
+        name: 'TF SAME 3×3 stride 2 on 28×28 (depthwise, 1 column)',
+        c: { cIn: 12, cOut: 12, h: 28, w: 28, kH: 3, kW: 3, stride: 2, pads: SAME_3X3, groups: 12 },
+      },
+      {
+        name: '3×3 on an odd map, zeros before only (depthwise, 1 column)',
+        c: {
+          cIn: 6,
+          cOut: 6,
+          h: 9,
+          w: 13,
+          kH: 3,
+          kW: 3,
+          stride: 1,
+          pads: { padTop: 2, padLeft: 1 },
+          groups: 6,
+        },
+      },
+      // A block of MediaPipe's palm detector: W_out 48
+      {
+        name: 'TF SAME 5×5 stride 2 on 96×96 (depthwise, 2 columns)',
+        c: { cIn: 32, cOut: 32, h: 96, w: 96, kH: 5, kW: 5, stride: 2, pads: SAME_5X5, groups: 32 },
+      },
+      {
+        name: '5×5 stride 2 on an odd map, more before (depthwise, 2 columns)',
+        c: {
+          cIn: 5,
+          cOut: 5,
+          h: 31,
+          w: 33,
+          kH: 5,
+          kW: 5,
+          stride: 2,
+          pads: { padTop: 3, padBottom: 1, padLeft: 2 },
+          groups: 5,
+        },
+      },
+    ];
+    it.for(inBothDtypes(UNEVEN))('pads per side: $name, $dtype', async ({ c, dtype }, ctx) => {
+      need(ctx, dtype);
+      await checkConv2d(c, dtype);
+    });
+
+    // The epilogues on the routes that pad per side.
+    const UNEVEN_SHAPES: { route: string; c: Conv }[] = [
+      {
+        route: 'direct',
+        c: { cIn: 3, cOut: 6, h: 8, w: 6, kH: 3, kW: 3, stride: 2, pads: SAME_3X3, groups: 1 },
+      },
+      {
+        route: 'tiled',
+        c: { cIn: 5, cOut: 66, h: 82, w: 78, kH: 5, kW: 5, stride: 2, pads: SAME_5X5, groups: 1 },
+      },
+      {
+        route: 'depthwise',
+        c: { cIn: 6, cOut: 6, h: 18, w: 42, kH: 5, kW: 5, stride: 2, pads: SAME_5X5, groups: 6 },
+      },
+    ];
+    it.for(inBothDtypes(UNEVEN_SHAPES.flatMap((s) => EPILOGUES.map((e) => ({ ...s, ...e })))))(
+      'pads per side: $route with $name, $dtype',
+      async ({ c, opts, dtype }, ctx) => {
+        need(ctx, dtype);
+        await checkConv2d({ ...c, ...opts }, dtype);
       },
     );
+
+    // TF SAME at stride 2 used to be run as a kernel one tap larger, with a
+    // row and a column of zeros in front, under symmetric padding. The pads
+    // give the same output from the kernel as the checkpoint stores it.
+    it.for([
+      { name: '3×3', k: 3, pads: SAME_3X3, groups: 1 },
+      { name: '5×5', k: 5, pads: SAME_5X5, groups: 1 },
+      { name: 'depthwise 5×5', k: 5, pads: SAME_5X5, groups: 8 },
+    ])(
+      'TF SAME $name at stride 2 equals the kernel grown by a row and column of zeros',
+      async ({ k, pads, groups }, ctx) => {
+        needF16(ctx);
+        const [cIn, cOut, h, w] = [8, 8, 16, 12];
+        const cInG = cIn / groups;
+        const wt = roundF16(randomF32(cOut * cInG * k * k, 2).map((v) => v / k));
+        const grown = new Float32Array(cOut * cInG * (k + 1) * (k + 1));
+        for (let kernel = 0; kernel < cOut * cInG; kernel++) {
+          for (let row = 0; row < k; row++) {
+            for (let column = 0; column < k; column++) {
+              grown[(kernel * (k + 1) + row + 1) * (k + 1) + column + 1] =
+                wt[(kernel * k + row) * k + column]!;
+            }
+          }
+        }
+        const load = async (
+          weight: Float32Array,
+          kernelSize: number,
+          padding: Partial<ConstructorParameters<typeof Conv2d>[2]>,
+        ) => {
+          const conv = new Conv2d(cIn, cOut, {
+            kernelSize,
+            stride: 2,
+            groups,
+            bias: false,
+            ...padding,
+          });
+          conv.half();
+          await conv.loadStateDict(
+            memoryStateDict({
+              weight: { data: weight, shape: [cOut, cInG, kernelSize, kernelSize] },
+            }),
+            { root },
+          );
+          onTestFinished(() => conv.dispose());
+          return conv;
+        };
+        const x = image(cIn, h, w, 1);
+        const padded = await load(wt, k, pads);
+        const old = await load(grown, k + 1, { padding: (k - 1) / 2 });
+        const got = await read(padded.forward(hwc4(x, cIn, h, w)));
+        // Both read the same taps: the zeros add nothing to a sum, but the
+        // routes may order the taps differently in f16.
+        expectClose(got, await read(old.forward(hwc4(x, cIn, h, w))), { atol: 2e-3, rtol: 1e-3 });
+        expect(got.length).toBe(cOut * (h / 2) * (w / 2));
+      },
+    );
+
+    // The f32 kernels have no f16 type in their shaders: every f32 route, its
+    // epilogue and both CHW conversions compile and run without shader-f16.
+    it.for([
+      ...SHAPES.filter((s) => !s.c.winograd),
+      ...UNEVEN_SHAPES.map((s) => ({ ...s, route: `${s.route}, padded per side,` })),
+    ])('$route in f32 on a device without shader-f16', async ({ c }) => {
+      const device = await gpuWithoutF16();
+      expect(device.root.enabledFeatures.has('shader-f16')).toBe(false);
+      await checkConv2d({ ...c, bias: true, activation: 'gelu', residual: true }, 'f32', device);
+    });
 
     // A conv feeding a concat writes straight into the concat's buffer, at a
     // channel-block offset.
