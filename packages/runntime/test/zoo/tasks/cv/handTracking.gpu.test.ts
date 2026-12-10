@@ -145,15 +145,13 @@ async function handTracker({
     'landmarks.presence.bias': () => PRESENCE,
     'landmarks.handedness.bias': () => HANDEDNESS,
   };
-  // A checkpoint holds a conv weight as [out, in / groups, k, k]. A stride 2
-  // conv of these networks runs one tap larger than its checkpoint's.
+  // A checkpoint holds a conv weight as [out, in / groups, k, k].
   const convShapes = new Map<string, number[]>();
   for (const [name, layer] of template.namedModules()) {
     if (!(layer instanceof nn.Conv2d)) continue;
-    const { kernelSize, stride = 1, groups = 1 } = layer.opts;
+    const { kernelSize, groups = 1 } = layer.opts;
     // Every kernel of these networks is square.
-    const size = typeof kernelSize === 'number' ? kernelSize : kernelSize[0];
-    const taps = stride === 2 ? size - 1 : size;
+    const taps = typeof kernelSize === 'number' ? kernelSize : kernelSize[0];
     convShapes.set(`${name}.weight`, [layer.outChannels, layer.inChannels / groups, taps, taps]);
   }
   if (seesPixels) {

@@ -9,7 +9,6 @@ import {
   astype,
   avgPool2d,
   cat,
-  derive,
   maxPool2d,
   mul,
   nn,
@@ -19,7 +18,6 @@ import {
   toChw,
   toHwc4,
   type ConvAct,
-  type LazyStateDict,
   type Value,
 } from '../../core/internal.ts';
 import { HAND_LANDMARKS, PALM_LEVELS, PALM_VALUES } from './pipeline.ts';
@@ -27,47 +25,23 @@ import { HAND_LANDMARKS, PALM_LEVELS, PALM_VALUES } from './pipeline.ts';
 const { Conv2d, Linear, Module, ModuleList, PReLU } = nn;
 
 /** A Conv2d padded as TensorFlow's SAME does, for odd kernels and an even
- *  input. At stride 1 that is torch's symmetric padding. At stride 2
- *  TensorFlow pads one pixel less before the image than after it, which
- *  torch's padding cannot say: the kernel gets a row and a column of zeros
- *  in front at load, and runs one tap larger. */
+ *  input: (kernelSize − 1) / 2 zeros after the image, and as many before it
+ *  at stride 1, one fewer at stride 2. */
 class SameConv2d extends Conv2d {
-  private readonly taps: number;
   constructor(
     inChannels: number,
     outChannels: number,
     opts: { kernelSize: number; stride?: number; groups?: number; activation?: ConvAct },
   ) {
-    const { kernelSize, stride = 1 } = opts;
+    const after = (opts.kernelSize - 1) / 2;
+    const before = opts.stride === 2 ? after - 1 : after;
     super(inChannels, outChannels, {
       ...opts,
-      kernelSize: stride === 2 ? kernelSize + 1 : kernelSize,
-      padding: (kernelSize - 1) / 2,
+      padTop: before,
+      padBottom: after,
+      padLeft: before,
+      padRight: after,
     });
-    this.taps = kernelSize;
-  }
-  override transformStateDict(sd: LazyStateDict, prefix: string): void {
-    const name = `${prefix}.weight`;
-    const weight = sd.tensors.get(name);
-    if (!weight || this.opts.stride !== 2) return;
-    const [out, channels] = weight.shape as [number, number];
-    const taps = this.taps;
-    const padded = taps + 1;
-    sd.tensors.set(
-      name,
-      derive([out, channels, padded, padded], [weight], ([values]) => {
-        const grown = new Float32Array(out * channels * padded * padded);
-        for (let kernel = 0; kernel < out * channels; kernel++) {
-          for (let row = 0; row < taps; row++) {
-            for (let column = 0; column < taps; column++) {
-              grown[(kernel * padded + row + 1) * padded + column + 1] =
-                values[(kernel * taps + row) * taps + column]!;
-            }
-          }
-        }
-        return grown;
-      }),
-    );
   }
 }
 

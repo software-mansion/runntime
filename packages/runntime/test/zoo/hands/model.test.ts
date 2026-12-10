@@ -1,5 +1,5 @@
 /** The two hand networks as a Node test sees them, with no GPU: the graph
- *  forward() builds, and the weight a stride 2 conv loads. The parity test
+ *  forward() builds, and how its convs are padded. The parity test
  *  checks the numbers; this one runs where no GPU is. */
 import { describe, expect, it } from 'vitest';
 import { pending, type Value } from '../../../src/core/graph/value.ts';
@@ -122,45 +122,91 @@ describe('HandLandmarksModel', () => {
   });
 });
 
-describe('the stride 2 convs', () => {
-  // TensorFlow's SAME at stride 2 on an even input pads (k − 1) / 2 − 1
-  // pixels before the image and (k − 1) / 2 after it. The conv runs with
-  // torch's padding of (k − 1) / 2 on both sides and a kernel of k + 1,
-  // whose first row and column are zeros.
+describe('the padding of the convs', () => {
+  const pads = ({ padTop, padBottom, padLeft, padRight }: ReturnType<typeof convsOf>[number]) => ({
+    padTop,
+    padBottom,
+    padLeft,
+    padRight,
+  });
+
+  // TensorFlow's SAME gives ceil(in / stride) outputs. At stride 2 on an
+  // even input that takes k − 2 pixels of zeros in all, the smaller half
+  // before the image: 0 and 1 for a 3×3 kernel, 1 and 2 for a 5×5 one.
   it.each([
     { network: 'palm' as const, kernels: [5, 5, 5, 5, 5] },
     // The first conv, then blocks 1, 3, 5 and 11.
     { network: 'landmarks' as const, kernels: [3, 3, 5, 3, 5] },
-  ])('of $network run one tap larger, padded as a kernel of $kernels', ({ network, kernels }) => {
-    const convs = convsOf(new HandsModel()[network]).filter(({ stride }) => stride === 2);
-    expect(convs.map(({ kernelSize }) => kernelSize)).toEqual(kernels.map((k) => k + 1));
-    expect(convs.map(({ padding }) => padding)).toEqual(kernels.map((k) => (k - 1) / 2));
+  ])(
+    'of $network at stride 2 is one less before than after, for $kernels',
+    ({ network, kernels }) => {
+      const convs = convsOf(new HandsModel()[network]).filter(({ stride }) => stride === 2);
+      expect(convs.map(({ kernelSize }) => kernelSize)).toEqual(kernels);
+      expect(convs.map(pads)).toEqual(
+        kernels.map((k) => {
+          const before = Math.floor((k - 2) / 2);
+          const after = k - 2 - before;
+          return { padTop: before, padBottom: after, padLeft: before, padRight: after };
+        }),
+      );
+      expect(convs.filter(({ padding }) => padding !== undefined)).toEqual([]);
+    },
+  );
+
+  // At stride 1 SAME takes k − 1 pixels of zeros, half on each side.
+  it.each(['palm', 'landmarks'] as const)(
+    'of %s at stride 1 is the same on every side',
+    (network) => {
+      const convs = convsOf(new HandsModel()[network]).filter(
+        ({ stride = 1, kernelSize }) => stride === 1 && kernelSize !== 1,
+      );
+      expect(convs.length).toBeGreaterThan(0);
+      for (const conv of convs) {
+        // Every kernel of these networks is square.
+        const half = (Number(conv.kernelSize) - 1) / 2;
+        expect({ name: conv.name, ...pads(conv) }).toEqual({
+          name: conv.name,
+          padTop: half,
+          padBottom: half,
+          padLeft: half,
+          padRight: half,
+        });
+      }
+    },
+  );
+
+  it.each(['palm', 'landmarks'] as const)('of the 1×1 convs of %s is none', (network) => {
+    const convs = convsOf(new HandsModel()[network]).filter(({ kernelSize }) => kernelSize === 1);
+    expect(convs.length).toBeGreaterThan(0);
+    expect(
+      convs.filter((conv) => conv.padding !== undefined || Object.values(pads(conv)).some(Boolean)),
+    ).toEqual([]);
   });
 });
 
 describe('a stride 2 conv', () => {
-  // TensorFlow's SAME at stride 2 on an even input pads nothing before the
-  // image and one pixel after it: output i reads pixels 2i to 2i + 2. The
-  // conv runs with torch's padding of 1, from pixel 2i − 1, so the kernel
-  // it loads has a row and a column of zeros in front.
-  it('loads its 3×3 kernel a row and a column in, in a 4×4 one', async () => {
-    const { conv } = new HandsModel().landmarks.stem;
-    const checkpoint = memoryStateDict({
-      'stem.weight': { data: Float32Array.from([1, 2, 3, 4, 5, 6, 7, 8, 9]), shape: [1, 1, 3, 3] },
-    });
-    conv.transformStateDict(checkpoint, 'stem');
-    const weight = checkpoint.tensors.get('stem.weight')!;
-    expect(weight.shape).toEqual([1, 1, 4, 4]);
-    expect([...(await weight.f32())]).toEqual([0, 0, 0, 0, 0, 1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9]);
+  it.each([
+    { name: "the palm detector's first conv", network: 'palm' as const, size: 192, kernel: 5 },
+    {
+      name: "the landmark model's first conv",
+      network: 'landmarks' as const,
+      size: 224,
+      kernel: 3,
+    },
+  ])('$name halves a $size pixel image', ({ network, size, kernel }) => {
+    const { conv } = withoutWeights(new HandsModel())[network].stem;
+    expect(conv.weight.shape.dims).toEqual([conv.outChannels, 3 * kernel * kernel]);
+    const out = conv.forward(hwc4Input(3, size, size));
+    expect(out.shape).toEqual(hwc4Input(conv.outChannels, size / 2, size / 2).shape);
   });
 
-  it('keeps the kernel of a stride 1 conv', () => {
-    const { depthwise } = new HandsModel().landmarks.tail;
+  it('loads the kernel as the checkpoint stores it', () => {
+    const { conv } = new HandsModel().landmarks.stem;
     const checkpoint = memoryStateDict({
-      'tail.weight': { data: new Float32Array(9), shape: [1, 1, 3, 3] },
+      'stem.weight': { data: new Float32Array(24 * 3 * 9), shape: [24, 3, 3, 3] },
     });
-    const before = checkpoint.tensors.get('tail.weight');
-    depthwise.transformStateDict(checkpoint, 'tail');
-    expect(checkpoint.tensors.get('tail.weight')).toBe(before);
+    const stored = checkpoint.tensors.get('stem.weight');
+    conv.transformStateDict?.(checkpoint, 'stem');
+    expect(checkpoint.tensors.get('stem.weight')).toBe(stored);
   });
 });
