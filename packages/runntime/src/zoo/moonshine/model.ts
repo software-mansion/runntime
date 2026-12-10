@@ -4,7 +4,7 @@
  *  as forward arguments — and one loadStateDict binds the whole checkpoint.
  *
  *  The decoder's embedding weight serves as both token lookup and the tied LM
- *  head, so the load drops a checkpoint's tied `proj_out.weight`. */
+ *  head, so a checkpoint's tied `proj_out.weight` is never read. */
 
 import {
   argmaxDot,
@@ -13,13 +13,11 @@ import {
   nn,
   slice,
   transpose,
-  type LazyStateDict,
   type Value,
 } from '../../core/internal.ts';
 import type { MoonshineConfig } from './config.ts';
 import { MoonshineEncoder } from './encoder.ts';
 import { MoonshineDecoder } from './decoder.ts';
-import { transformMoonshineStateDict } from './stateDictHooks.ts';
 
 /** HF's MoonshineModel: the encoder and decoder pair. */
 export class MoonshineEncoderDecoder extends nn.Module {
@@ -34,13 +32,11 @@ export class MoonshineEncoderDecoder extends nn.Module {
 
 export class MoonshineModel extends nn.Module {
   readonly model: MoonshineEncoderDecoder;
+  /** The LM head is the embedding weight, so the tied copy is never read. */
+  override readonly ignoredTensors = ['proj_out.weight'];
   constructor(readonly cfg: MoonshineConfig) {
     super();
     this.model = new MoonshineEncoderDecoder(cfg);
-  }
-
-  override transformStateDict(sd: LazyStateDict, prefix: string): void {
-    transformMoonshineStateDict(sd, prefix);
   }
 
   embed(ids: readonly number[]): Value {
