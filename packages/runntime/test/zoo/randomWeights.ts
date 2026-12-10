@@ -37,10 +37,18 @@ export function randomSafetensors(
 /** `list` as a safetensors file, each tensor random in [-scale, scale) plus
  *  its offset. */
 export function randomTensorsFile(list: readonly RandomTensor[], scale = 1): RangeSource {
-  const tensors = list.map(({ name, shape, offset = 0 }, i) => {
-    const elems = shape.reduce((a, b) => a * b, 1);
-    return { name, shape, data: randomF32(elems, i + 1).map((v) => v * scale + offset) };
-  });
+  return tensorsFile(
+    list.map(({ name, shape, offset = 0 }, i) => {
+      const elems = shape.reduce((a, b) => a * b, 1);
+      return { name, shape, data: randomF32(elems, i + 1).map((v) => v * scale + offset) };
+    }),
+  );
+}
+
+/** `tensors` as an f32 safetensors file. */
+export function tensorsFile(
+  tensors: readonly { name: string; shape: number[]; data: Float32Array }[],
+): RangeSource {
   // The format: a u64 header length, the JSON header, then the raw bytes.
   const header: Record<string, unknown> = {};
   let offset = 0;

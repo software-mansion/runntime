@@ -3,6 +3,7 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import {
   createRegionToChw,
   type ImageRegion,
+  type RegionOutside,
 } from '../../../../src/core/kernels/image/regionToChw.ts';
 import { expectClose, gpu } from '../../../gpu.ts';
 
@@ -24,13 +25,16 @@ function randomRgba(w: number, h: number, seed: number): Uint8Array<ArrayBuffer>
  *  along the region's turned axes, one output pixel being size / outSize
  *  image pixels. Without a region the square is the smallest upright one
  *  around the whole image. The image is sampled with half-pixel bilinear,
- *  edges clamped; outside the image the output is 0. Output is CHW, byte / 255. */
+ *  edges clamped. Outside the image the output is 0, or with `outside`
+ *  'edge' what the clamped sampling gives, the image's nearest pixel.
+ *  Output is CHW, byte / 255. */
 function cropRef(
   rgba: ArrayLike<number>,
   w: number,
   h: number,
   outSize: number,
   region: ImageRegion | undefined,
+  outside: RegionOutside = 'zero',
 ): Float64Array {
   const { xCenter, yCenter, size, rotation } = region ?? {
     xCenter: w / 2,
@@ -51,7 +55,7 @@ function cropRef(
       const down = (row + 0.5 - outSize / 2) * step;
       const sx = xCenter + along * cos - down * sin;
       const sy = yCenter + along * sin + down * cos;
-      if (!(sx >= 0 && sy >= 0 && sx < w && sy < h)) continue;
+      if (outside === 'zero' && !(sx >= 0 && sy >= 0 && sx < w && sy < h)) continue;
       const x0 = Math.floor(sx - 0.5);
       const y0 = Math.floor(sy - 0.5);
       const fx = sx - 0.5 - x0;
@@ -85,8 +89,13 @@ function externalTexture(bytes: Uint8Array<ArrayBuffer>, w: number, h: number) {
   return root.device.importExternalTexture({ source: frame });
 }
 
-async function run(src: GPUTexture | GPUExternalTexture, outSize: number, region?: ImageRegion) {
-  const crop = createRegionToChw(root, outSize);
+async function run(
+  src: GPUTexture | GPUExternalTexture,
+  outSize: number,
+  region?: ImageRegion,
+  outside?: RegionOutside,
+) {
+  const crop = createRegionToChw(root, outSize, { outside });
   const out = root.createBuffer(d.arrayOf(d.f32, 3 * outSize * outSize)).$usage('storage');
   onTestFinished(() => {
     crop.dispose();
@@ -174,6 +183,46 @@ describe('regionToChw kernel', () => {
     const { values } = await run(sourceTexture(bytes, w, h), outSize, region);
     // A turned sample point carries the f32 error of the sine and cosine
     expectClose(values, cropRef(bytes, w, h, outSize, region), { atol: 1e-4, rtol: 1e-4 });
+  });
+
+  it.each<{ name: string; w: number; h: number; outSize: number; region?: ImageRegion }>([
+    // Rows above and below a wide image repeat its first and last row.
+    { name: 'around the whole of a wide image', w: 20, h: 10, outSize: 16 },
+    {
+      name: 'around an image smaller than the square',
+      w: 12,
+      h: 9,
+      outSize: 16,
+      region: { xCenter: 6, yCenter: 4.5, size: 40, rotation: 0 },
+    },
+    // Past a corner both coordinates clamp: the corner pixel fills the rest.
+    {
+      name: 'past a corner under a turned square',
+      w: 32,
+      h: 24,
+      outSize: 16,
+      region: { xCenter: 2, yCenter: 3, size: 18, rotation: 1.1 },
+    },
+    {
+      name: 'for a square outside the image',
+      w: 16,
+      h: 16,
+      outSize: 8,
+      region: { xCenter: -40, yCenter: 60, size: 10, rotation: 0.3 },
+    },
+  ])("repeats the image's edge $name", async ({ w, h, outSize, region }) => {
+    const bytes = randomRgba(w, h, w * 31 + h);
+    const { values } = await run(sourceTexture(bytes, w, h), outSize, region, 'edge');
+    expectClose(values, cropRef(bytes, w, h, outSize, region, 'edge'), { atol: 1e-4, rtol: 1e-4 });
+  });
+
+  it('repeats the edge of an external texture', async () => {
+    const [w, h] = [24, 16];
+    const bytes = randomRgba(w, h, 6);
+    const region = { xCenter: 20, yCenter: 3, size: 20, rotation: -0.5 };
+    const { values } = await run(externalTexture(bytes, w, h), 16, region, 'edge');
+    // One byte of error, as in the case below.
+    expectClose(values, cropRef(bytes, w, h, 16, region, 'edge'), { atol: 1.01 / 255, rtol: 0 });
   });
 
   it('crops an external texture', async () => {

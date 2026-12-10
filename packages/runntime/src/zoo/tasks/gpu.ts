@@ -68,17 +68,20 @@ const TARGET_FORMATS: ReadonlySet<GPUTextureFormat> = new Set<GPUTextureFormat>(
 /** A source or target, unwrapped: an image or a tensor buffer. */
 type Unwrapped<Image> = { readonly image: Image } | { readonly tensor: GPUBuffer };
 
-/** Unwraps a source and checks it. A tensor must hold at least `bytes`. */
+/** Unwraps a source and checks it. A tensor must hold at least `bytes`.
+ *  `what` is the caller's name for the source, which starts the message of
+ *  a failed check. */
 export function unwrapSource(
   source: GpuImage | GpuTensor<d.BaseData>,
   bytes: number,
+  what = 'source',
 ): Unwrapped<GPUTexture | GPUExternalTexture> {
   const raw = unwrap(source);
   if ('mapState' in raw) {
-    checkBuffer(raw, bytes, GPUBufferUsage.COPY_SRC, 'COPY_SRC', 'source');
+    checkBuffer(raw, bytes, GPUBufferUsage.COPY_SRC, 'COPY_SRC', what);
     return { tensor: raw };
   }
-  if ('format' in raw) checkImage(raw);
+  if ('format' in raw) checkImage(raw, what);
   return { image: raw };
 }
 
@@ -139,18 +142,18 @@ function unwrap(
   return resource;
 }
 
-function checkImage(texture: GPUTexture): void {
-  checkTexture(texture, 'source', GPUTextureUsage.TEXTURE_BINDING, 'TEXTURE_BINDING');
+function checkImage(texture: GPUTexture, what: string): void {
+  checkTexture(texture, what, GPUTextureUsage.TEXTURE_BINDING, 'TEXTURE_BINDING');
   if (!IMAGE_FORMATS.has(texture.format)) {
     throw new RunntimeError(
       'INVALID_ARGUMENT',
-      `source: format ${texture.format} is not supported, use one of ${[...IMAGE_FORMATS].join(', ')}`,
+      `${what}: format ${texture.format} is not supported, use one of ${[...IMAGE_FORMATS].join(', ')}`,
     );
   }
   if (texture.depthOrArrayLayers !== 1) {
     throw new RunntimeError(
       'INVALID_ARGUMENT',
-      `source: ${texture.depthOrArrayLayers} array layers, expected 1`,
+      `${what}: ${texture.depthOrArrayLayers} array layers, expected 1`,
     );
   }
 }
