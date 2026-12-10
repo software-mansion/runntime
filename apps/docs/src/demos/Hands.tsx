@@ -15,6 +15,8 @@ const loadTracker = (opts: LoadOptions) => createHandTracker({ modelPath: HAND_W
 function Skeletons({ tracker }: { tracker: HandTracker }) {
   const track = useCallback((frame: GPUExternalTexture) => tracker.trackHands(frame), [tracker]);
 
+  const reset = useCallback(() => tracker.reset(), [tracker]);
+
   const draw = useCallback(
     (ctx: CanvasRenderingContext2D, hands: Hand[]) => {
       const scale = Math.max(1, ctx.canvas.width / 640);
@@ -45,7 +47,7 @@ function Skeletons({ tracker }: { tracker: HandTracker }) {
     [],
   );
 
-  return <CameraDemo track={track} draw={draw} stats={stats} />;
+  return <CameraDemo track={track} reset={reset} draw={draw} stats={stats} />;
 }
 
 export function Hands() {

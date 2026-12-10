@@ -27,6 +27,8 @@ type CameraDemoProps<T> =
        *  tracker, with the next frame. Replaces `run`. A still has no next
        *  frame, so the sample picture is not offered. */
       track: (frame: GPUExternalTexture) => Promise<T>;
+      /** Called when the camera starts: its frames are a new video. */
+      reset: () => void;
       draw: (ctx: CanvasRenderingContext2D, results: T) => void;
       /** Rendered in the footer next to the frame rate. */
       stats: (results: T) => string;
@@ -146,6 +148,7 @@ export function CameraDemo<T>(props: CameraDemoProps<T>) {
     async (which: Facing) => {
       stop();
       setError(undefined);
+      if ('track' in props) props.reset();
       const video = (videoRef.current ??= document.createElement('video'));
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -188,7 +191,7 @@ export function CameraDemo<T>(props: CameraDemoProps<T>) {
       };
       void loop();
     },
-    [step, stop],
+    [props, step, stop],
   );
 
   const showSample = useCallback(async () => {
