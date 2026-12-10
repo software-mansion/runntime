@@ -108,7 +108,9 @@ description: How to write and run tests and benchmarks in this repo. Use wheneve
   `COSINE_WITHIN_F16_NOISE`, at most the methodology's 1e-3.
 - A model that differs from its reference by design counts no gate in
   noise: its manifest gives each gate an explicit threshold whose source
-  says why, and its reference saves an empty `noise`.
+  says why, and its reference saves an empty `noise`. Only a person
+  decides that a difference is by design: an agent that finds one asks
+  before relying on it, and the pull request names the difference.
 - A ranking or top-1 difference counts as a miss only where the reference
   scores the items further apart than the variant's margin. Inside the
   margin it is a near-tie: the report counts it, no threshold gates it.
