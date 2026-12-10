@@ -85,6 +85,11 @@ description: How to write and run tests and benchmarks in this repo. Use wheneve
   run them. Run it before merging a change to kernels, routing or the zoo,
   and paste the tables from `packages/runntime/.parity/results` into the
   pull request.
+- A run downloads the `modelPath` file of each variant once. With
+  `RUNNTIME_PARITY_WEIGHTS_DIR` set it reads them from that folder, each at
+  the path of its URL
+  (`<dir>/software-mansion/runntime-<model>/resolve/main/<size>/<precision>/model.safetensors`).
+  A model's other files, like its tokenizer, still come from the network.
 - References come from `tools/parity`, one script per model:
   `uv run python -m runntime_parity.minilm`. It runs the released model on
   the fixed inputs on the CPU and saves the inputs, the outputs, the

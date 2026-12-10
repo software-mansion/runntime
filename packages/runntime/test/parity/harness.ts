@@ -1,6 +1,6 @@
 /** What every `*.parity.ts` shares in the page: reading the saved
- *  references, breaking a weights file on purpose, and the run of every
- *  variant against its thresholds, with the report. */
+ *  references, fetching a variant's weights file, breaking it on purpose,
+ *  and the run of every variant against its thresholds, with the report. */
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import {
@@ -36,6 +36,32 @@ async function referenceBytes(path: string): Promise<Uint8Array<ArrayBuffer>> {
       { cause: err },
     );
   }
+}
+
+/** The last weights file fetched: a variant and the model broken from it
+ *  read the same one. */
+let heldWeights: { url: string; bytes: Uint8Array<ArrayBuffer> } | undefined;
+
+/** The weights file at `url`. With `RUNNTIME_PARITY_WEIGHTS_DIR` set, read
+ *  from that folder, at the path of its URL. */
+async function weightsBytes(url: string): Promise<Uint8Array<ArrayBuffer>> {
+  if (heldWeights?.url === url) return heldWeights.bytes;
+  // Dropped first, so two files are never held at once.
+  heldWeights = undefined;
+  const dir = inject('parityWeightsDir');
+  if (!dir) {
+    heldWeights = { url, bytes: await fetchBytes(url) };
+    return heldWeights.bytes;
+  }
+  const path = new URL(url).pathname;
+  try {
+    heldWeights = { url, bytes: await fetchBytes(`/@fs${dir}${path}`) };
+  } catch (err) {
+    throw new Error(`no weights ${path} in ${dir}, which RUNNTIME_PARITY_WEIGHTS_DIR sets`, {
+      cause: err,
+    });
+  }
+  return heldWeights.bytes;
 }
 
 /** A JSON reference file. `T` is the shape its tools/parity script writes. */
@@ -91,13 +117,23 @@ async function brokenWeights(
   name: string,
   change: <T extends Elements>(weight: T, shape: readonly number[]) => T,
 ): Promise<RangeSource> {
-  const bytes = await fetchBytes(url);
+  const bytes = await weightsBytes(url);
   const info = (await parseSafetensorsHeader(bufferSource(bytes))).tensors.get(name);
   const View = info && ELEMENTS[info.dtype as keyof typeof ELEMENTS];
   if (!info || !View) throw new Error(`${url}: ${name} is not an F32, F16 or BF16 tensor`);
   const weight = new View(bytes.slice(info.begin, info.end).buffer);
-  bytes.set(new Uint8Array(change(weight, info.shape).buffer), info.begin);
-  return bufferSource(bytes);
+  const changed = new Uint8Array(change(weight, info.shape).buffer);
+  // The file's bytes stay as they are: a read gets a copy, with the changed
+  // tensor over the part of it the read covers.
+  return {
+    read: (begin, end) => {
+      const out = bytes.slice(begin, end);
+      const from = Math.max(begin, info.begin);
+      const to = Math.min(end, info.end);
+      if (from < to) out.set(changed.subarray(from - info.begin, to - info.begin), from - begin);
+      return Promise.resolve(out);
+    },
+  };
 }
 
 /** The file at `url` with the square weight `name` transposed. */
@@ -234,41 +270,44 @@ export async function runParity<P extends ParityManifest, Model extends { dispos
     return () => metrics;
   };
 
-  describe.each(variants)(`${family} $name`, ({ name, config, thresholds, margins }) => {
-    const metrics = measured(
-      name,
-      config,
-      margins,
-      async () => config.modelPath,
-      (got) => {
-        const over = exceeded(got, thresholds, meta);
-        if (over.length === 0) return 'pass';
-        const known = over.every((metric) => thresholds[metric]!.knownIssue !== undefined);
-        return known ? `known issue: ${over.join(', ')}` : 'fail';
-      },
-    );
+  variants.forEach(({ name, config, thresholds, margins }, index) => {
+    describe(`${family} ${name}`, () => {
+      const metrics = measured(
+        name,
+        config,
+        margins,
+        async () => bufferSource(await weightsBytes(config.modelPath)),
+        (got) => {
+          const over = exceeded(got, thresholds, meta);
+          if (over.length === 0) return 'pass';
+          const known = over.every((metric) => thresholds[metric]!.knownIssue !== undefined);
+          return known ? `known issue: ${over.join(', ')}` : 'fail';
+        },
+      );
 
-    for (const [metric, threshold] of Object.entries<Threshold>(thresholds)) {
-      const { knownIssue } = threshold;
-      const title = `stays within its ${metric} threshold`;
-      const test = () => expect(exceeded(metrics(), { [metric]: threshold }, meta)).toEqual([]);
-      if (knownIssue === undefined) it(title, test);
-      else it.fails(`${title} (known issue: ${knownIssue})`, test);
-    }
-  });
+      for (const [metric, threshold] of Object.entries<Threshold>(thresholds)) {
+        const { knownIssue } = threshold;
+        const title = `stays within its ${metric} threshold`;
+        const test = () => expect(exceeded(metrics(), { [metric]: threshold }, meta)).toEqual([]);
+        if (knownIssue === undefined) it(title, test);
+        else it.fails(`${title} (known issue: ${knownIssue})`, test);
+      }
+    });
+    if (index > 0) return;
 
-  describe(`${family} with ${broken.label}`, () => {
-    const { name, config, margins } = variants[0]!;
-    const metrics = measured(
-      `${name}, ${broken.label}`,
-      config,
-      margins,
-      () => broken.weights(config.modelPath),
-      () => 'fails, as it has to',
-    );
+    // Right after the first variant, whose file it breaks and which is held.
+    describe(`${family} with ${broken.label}`, () => {
+      const metrics = measured(
+        `${name}, ${broken.label}`,
+        config,
+        margins,
+        () => broken.weights(config.modelPath),
+        () => 'fails, as it has to',
+      );
 
-    it.each(variants)('fails every $name threshold', ({ thresholds }) => {
-      expect(exceeded(metrics(), thresholds, meta)).toEqual(Object.keys(thresholds));
+      it.each(variants)('fails every $name threshold', ({ thresholds }) => {
+        expect(exceeded(metrics(), thresholds, meta)).toEqual(Object.keys(thresholds));
+      });
     });
   });
 }
@@ -276,6 +315,7 @@ export async function runParity<P extends ParityManifest, Model extends { dispos
 declare module 'vitest' {
   export interface ProvidedContext {
     parityDir: string;
+    parityWeightsDir: string;
     parityResultsDir: string;
   }
 }
