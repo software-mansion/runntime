@@ -30,15 +30,24 @@ function deviceFor(ctx: TestContext, reduction: (typeof DEVICES)[number], dtype:
   return dev;
 }
 
-/** (residual + x / sqrt(mean(x²) + eps) · weight) · scale over each run of
- *  `group` columns, in f64. A weight `group` long is shared by every run, one
- *  `cols` long gives each run its own slice. */
+/** (residual + x / sqrt(mean(x²) + eps) · weight · normScale) · scale over
+ *  each run of `group` columns, in f64. A weight `group` long is shared by
+ *  every run, one `cols` long gives each run its own slice. With `qkv`, the
+ *  first qHeads runs of a row take `weight`, the next kvHeads `kWeight`, the
+ *  rest a weight of 1. */
 function rmsNormRef(
   x: Float32Array,
   weight: Float32Array,
   rows: number,
   cols: number,
-  { eps = 1e-6, group = cols, residual = undefined as Float32Array | undefined, scale = 1 } = {},
+  {
+    eps = 1e-6,
+    group = cols,
+    residual = undefined as Float32Array | undefined,
+    scale = 1,
+    normScale = 1,
+    qkv = undefined as { kWeight: Float32Array; qHeads: number; kvHeads: number } | undefined,
+  } = {},
 ): Float64Array {
   const out = new Float64Array(rows * cols);
   for (let r = 0; r < rows; r++) {
@@ -46,10 +55,12 @@ function rmsNormRef(
       let sumSq = 0;
       for (let j = 0; j < group; j++) sumSq += x[r * cols + g + j]! ** 2;
       const inv = 1 / Math.sqrt(sumSq / group + eps);
+      const head = g / group;
       for (let j = 0; j < group; j++) {
         const i = r * cols + g + j;
-        const w = weight.length === group ? weight[j]! : weight[g + j]!;
-        out[i] = (x[i]! * inv * w + (residual ? residual[i]! : 0)) * scale;
+        let w = weight.length === group ? weight[j]! : weight[g + j]!;
+        if (qkv && head >= qkv.qHeads) w = head < qkv.qHeads + qkv.kvHeads ? qkv.kWeight[j]! : 1;
+        out[i] = (x[i]! * inv * w * normScale + (residual ? residual[i]! : 0)) * scale;
       }
     }
   }
@@ -69,14 +80,17 @@ interface Case {
   weightLen?: number;
   residual?: boolean;
   scale?: number;
+  normScale?: number;
+  qkv?: { qHeads: number; kvHeads: number };
 }
 
 async function checkRmsNorm(dev: Awaited<ReturnType<typeof gpu>>, c: Case): Promise<void> {
-  const { rows, cols, dtype, eps, group = cols, scale } = c;
+  const { rows, cols, dtype, eps, group = cols, scale, normScale } = c;
   const round = dtype === 'f16' ? roundF16 : (v: Float32Array) => v;
   const x = round(randomF32(rows * cols, 1));
   const weight = round(randomF32(c.weightLen ?? group, 2));
   const residual = c.residual ? round(randomF32(rows * cols, 3)) : undefined;
+  const qkv = c.qkv && { ...c.qkv, kWeight: round(randomF32(group, 4)) };
   const meta = (r: number, n: number) => ({ ...matrix(r, n), dtype });
   const got = await toArray(
     rmsNorm(
@@ -87,13 +101,15 @@ async function checkRmsNorm(dev: Awaited<ReturnType<typeof gpu>>, c: Case): Prom
         group: c.group,
         residual: residual && upload(dev.root, residual, meta(rows, cols)),
         scale,
+        normScale,
+        qkv: qkv && { ...qkv, kWeight: upload(dev.root, qkv.kWeight, meta(1, group)) },
       },
     ),
     dev.ex,
   );
   expectClose(
     got,
-    rmsNormRef(x, weight, rows, cols, { eps, group, residual, scale }),
+    rmsNormRef(x, weight, rows, cols, { eps, group, residual, scale, normScale, qkv }),
     TOLERANCE[dtype],
   );
 }
@@ -134,8 +150,10 @@ describe('rmsNorm kernel', () => {
     eps?: number;
     residual?: boolean;
     scale?: number;
+    normScale?: number;
     grouped?: boolean;
     sliced?: boolean;
+    qkv?: { qHeads: number; kvHeads: number };
   }[] = [
     { name: 'eps 1e-2', eps: 1e-2 },
     { name: 'a residual', residual: true },
@@ -149,6 +167,22 @@ describe('rmsNorm kernel', () => {
       sliced: true,
       residual: true,
       scale: 0.25,
+    },
+    { name: 'normScale 0.5', normScale: 0.5 },
+    { name: 'normScale 0.5 with a residual and scale 2', residual: true, scale: 2, normScale: 0.5 },
+    // Rows of 6 heads on vec4, 7 on scalar: 4 q, 1 k, the rest v.
+    { name: 'q, k and v heads', grouped: true, qkv: { qHeads: 4, kvHeads: 1 } },
+    // 2 q, 2 k, the rest v.
+    { name: 'as many q, k and v heads', grouped: true, qkv: { qHeads: 2, kvHeads: 2 } },
+    // 3 q, 3 k: no v on vec4, one on scalar.
+    { name: 'q and k heads only', grouped: true, qkv: { qHeads: 3, kvHeads: 3 } },
+    {
+      name: 'q, k and v heads with a residual, normScale and scale',
+      grouped: true,
+      qkv: { qHeads: 4, kvHeads: 1 },
+      residual: true,
+      normScale: 0.5,
+      scale: 2,
     },
   ];
   it.for(
@@ -167,6 +201,18 @@ describe('rmsNorm kernel', () => {
       ...c,
       group: c.grouped ? c.group : undefined,
       weightLen: c.sliced ? c.cols : undefined,
+    });
+  });
+
+  // 12000 rows of 6 heads are 72000 workgroups: the grid goes 2-D, and the
+  // head of each still comes from its row.
+  it('q, k and v heads past 65535 workgroups (vec4)', async () => {
+    await checkRmsNorm(main, {
+      rows: 12000,
+      cols: 48,
+      dtype: 'f32',
+      group: 8,
+      qkv: { qHeads: 4, kvHeads: 1 },
     });
   });
 
