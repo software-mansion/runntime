@@ -204,16 +204,22 @@ export const attnSpec = defineSpec({
 
 export const localAttentionSpec = defineSpec({
   attrs: (p) => {
-    const [heads, headDim, window, kScale, softcap] = p.attrs as [
+    const [heads, headDim, window, kScale, softcap, qScaleSoftplus] = p.attrs as [
       number,
       number,
       number,
       number,
       number,
+      number?,
     ];
-    return { heads, headDim, window, kScale, softcap };
+    return { heads, headDim, window, kScale, softcap, qScaleSoftplus };
   },
-  cfg: (_node, attrs) => ({ heads: attrs.heads, headDim: attrs.headDim, window: attrs.window }),
+  cfg: (_node, attrs) => ({
+    heads: attrs.heads,
+    headDim: attrs.headDim,
+    window: attrs.window,
+    softplus: attrs.qScaleSoftplus !== undefined,
+  }),
   pipeline: (root, dtype, cfg) => createAttnLocalPipeline(root, cfg, elemFor(dtype)),
   encode: ({ node, attrs, pipeline, inputs, out, ctx }) => {
     const dtype = node.shape.dtype;
@@ -227,6 +233,7 @@ export const localAttentionSpec = defineSpec({
           heads: attrs.heads,
           kScale: attrs.kScale,
           softcap: attrs.softcap,
+          qScaleSoftplus: attrs.qScaleSoftplus ?? 0,
         },
         {
           qkv: narrowFloat(inputs[0]!, dtype),
