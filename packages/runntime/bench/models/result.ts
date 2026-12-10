@@ -10,7 +10,7 @@ export interface BenchMetric {
   label: string;
   /** Printed after a value, like `×` or ` ms`. */
   unit: string;
-  /** Decimals a value is printed with. */
+  /** Decimals a value is printed with, at most `MAX_DIGITS`. */
   digits: number;
   /** Which way a value is better. */
   better: 'higher' | 'lower';
@@ -30,7 +30,8 @@ export type BenchRow = {
   precision: string;
 } & (
   | {
-      /** A value for every metric of the comparison, by metric id. */
+      /** A value for every metric of the comparison, by metric id, none
+       *  below 0. */
       values: Record<string, number>;
       check: {
         /** What the output was held against and how it came out. */
@@ -59,7 +60,7 @@ export interface BenchComparison {
 
 /** Everything measured for one model on one machine. */
 export interface BenchResult {
-  /** The model family, like `whisper`. */
+  /** The model family, like `whisper`: letters, digits, `-` and `_`. */
   model: string;
   /** Day of the run, `YYYY-MM-DD`. */
   date: string;
@@ -71,6 +72,12 @@ export interface BenchResult {
   engines: Record<string, string>;
   comparisons: BenchComparison[];
 }
+
+/** The most decimals a metric may ask for. */
+const MAX_DIGITS = 6;
+
+/** What a model's name is made of: it names files and a directory. */
+const MODEL_NAME = /^[\w-]+$/;
 
 type Fields = Record<string, unknown>;
 
@@ -116,8 +123,9 @@ function metricProblems(x: unknown, at: string, out: string[]): void {
   if (!metric) return;
   texts(metric, at, ['id', 'label'], out);
   if (typeof metric.unit !== 'string') out.push(`${at}.unit is not a string`);
-  if (!Number.isInteger(metric.digits) || Number(metric.digits) < 0) {
-    out.push(`${at}.digits is not a whole number from 0`);
+  const digits = Number(metric.digits);
+  if (!Number.isInteger(metric.digits) || digits < 0 || digits > MAX_DIGITS) {
+    out.push(`${at}.digits is not a whole number from 0 to ${MAX_DIGITS}`);
   }
   if (metric.better !== 'higher' && metric.better !== 'lower') {
     out.push(`${at}.better is not 'higher' or 'lower'`);
@@ -133,8 +141,8 @@ function measuredProblems(row: Fields, at: string, ids: string[], out: string[])
   const values = fieldsOf(row.values, `${at}.values`, ids, out);
   if (!values) return;
   for (const id of ids) {
-    if (!Number.isFinite(values[id])) {
-      out.push(`${at}.values.${id} is not a finite number`);
+    if (!Number.isFinite(values[id]) || Number(values[id]) < 0) {
+      out.push(`${at}.values.${id} is not a finite number from 0`);
     }
   }
 }
@@ -203,6 +211,9 @@ export function benchResultProblems(json: unknown): string[] {
   );
   if (!result) return out;
   texts(result, 'result', ['model', 'machine', 'browser'], out);
+  if (isText(result.model) && !MODEL_NAME.test(result.model)) {
+    out.push('result.model is not a name of letters, digits, - and _');
+  }
   if (!isDay(result.date)) out.push('result.date is not a day as YYYY-MM-DD');
   const engines = isFields(result.engines) ? result.engines : {};
   if (!isFields(result.engines) || !Object.values(engines).every(isText)) {
