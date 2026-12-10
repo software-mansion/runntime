@@ -4,9 +4,9 @@ import { CameraDemo } from './CameraDemo.tsx';
 import { useModel } from './useModel.ts';
 import { WeightsGate } from './WeightsGate.tsx';
 
-/** The MediaPipe Hands checkpoint, read from the site's own `demos` folder.
- *  The file is not checked in. */
-const HAND_WEIGHTS = `${import.meta.env.BASE_URL}demos/hands.f16.safetensors`;
+/** The MediaPipe Hands checkpoint on the Hugging Face Hub, f16 weights. */
+const HAND_WEIGHTS =
+  'https://huggingface.co/software-mansion/runntime-hands/resolve/main/full/f16/model.safetensors';
 
 /** Module scope on purpose: a stable identity, so the loader hook does not
  *  see a new factory on every render. */

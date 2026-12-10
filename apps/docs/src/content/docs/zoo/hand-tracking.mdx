@@ -24,7 +24,10 @@ import tgpu from 'typegpu';
 // 1. Set up the engine and load the model once.
 const root = await tgpu.init({ device: { optionalFeatures: ['subgroups', 'shader-f16'] } });
 initRunntime(root);
-const tracker = await createHandTracker({ modelPath: '/models/hands.safetensors' });
+const tracker = await createHandTracker({
+  modelPath:
+    'https://huggingface.co/software-mansion/runntime-hands/resolve/main/full/f16/model.safetensors',
+});
 
 // 2. Each frame of the playing video: get the hands in it.
 const hands = await tracker.trackHands(root.device.importExternalTexture({ source: video }));
@@ -234,13 +237,15 @@ Example:
 
 ```ts twoslash
 import { createHandTracker } from 'runntime/zoo';
-
+declare const modelPath: string;
+// ---cut---
 // One hand only, for a pointer or a single-hand gesture.
-await createHandTracker({ modelPath: '/models/hands.safetensors', maxHands: 1 });
+await createHandTracker({ modelPath, maxHands: 1 });
 ```
 
 - **modelPath** - the weights, one safetensors file with both MediaPipe
-  Hands networks. Required.
+  Hands networks. Required. The quick start's URL is the file we host on
+  the Hugging Face Hub, 8 MB.
 - **maxHands** - how many hands are followed at once, a whole number from 1
   to 16. Default 2. Every hand in the picture adds work to each frame, so set
   it to the number you need.
@@ -269,9 +274,10 @@ Example:
 
 ```ts twoslash
 import { createHandTracker, createOpfsCache } from 'runntime/zoo';
-
+declare const modelPath: string;
+// ---cut---
 const tracker = await createHandTracker(
-  { modelPath: '/models/hands.safetensors' },
+  { modelPath },
   {
     cache: await createOpfsCache('my-app'),
     onProgress: (name, done, total) => console.log(`${Math.round((100 * done) / total)}%`),
