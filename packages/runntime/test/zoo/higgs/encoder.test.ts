@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { matrix, pending, type ValueMeta } from '../../../src/core/graph/value.ts';
 import { Conv1d, FusedLinear, Linear } from '../../../src/core/nn/layers.ts';
 import {
@@ -23,26 +23,15 @@ const BOOK = 'quantizer.quantizers.1.codebook';
 const read = (sd: ReturnType<typeof memoryStateDict>, name: string) => sd.tensors.get(name)!.f32();
 
 describe('HiggsEncoder', () => {
-  it('loads every tensor it reads from the codec checkpoint', async () => {
-    const enc = new HiggsEncoder(CFG);
-    await enc.loadStateDict(checkpoint(), {
+  // The codec checkpoint holds the decoder's tensors too.
+  it('loads the codec checkpoint strict, without a warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await new HiggsEncoder(CFG).loadStateDict(checkpoint(), {
       upload: (_data, shape: ValueMeta) => pending(shape, 'reshape', []),
+      strict: true,
     });
-  });
-
-  it('drops the decoder and keeps the tensors outside its own prefix', () => {
-    const raw = checkpoint();
-    const sd = memoryStateDict({
-      ...Object.fromEntries(Object.entries(raw).map(([name, t]) => [`codec.${name}`, t])),
-      'lm.weight': { data: new Float32Array(4), shape: [4] },
-    });
-    new HiggsEncoder(CFG).transformStateDict(sd, 'codec');
-    const names = [...sd.tensors.keys()];
-    expect(names).toContain('lm.weight');
-    expect(names).toContain('codec.fc.weight');
-    expect(
-      names.filter((n) => /^codec\.(fc1|fc2|acoustic_decoder|decoder_semantic)\./.test(n)),
-    ).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it('folds the position conv weight norm and splits it into groups', async () => {
