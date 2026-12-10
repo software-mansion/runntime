@@ -659,6 +659,22 @@ describe('hwc4 kernels', () => {
           groups: 1,
         },
       },
+      // The same map with the top and the left padded differently, so a kernel
+      // that swaps the two reads the wrong pixels.
+      {
+        name: '3×3, 2 rows before and a column on each side (tiled, 16 blocks)',
+        c: {
+          cIn: 16,
+          cOut: 64,
+          h: 48,
+          w: 48,
+          kH: 3,
+          kW: 3,
+          stride: 1,
+          pads: { padTop: 2, padLeft: 1, padRight: 1 },
+          groups: 1,
+        },
+      },
       // tiled: C_out 32 on 80·80 = 6400 output pixels, 100 workgroups
       {
         name: 'TF SAME 5×5 stride 2 on 160×160 (tiled, 8 blocks)',
