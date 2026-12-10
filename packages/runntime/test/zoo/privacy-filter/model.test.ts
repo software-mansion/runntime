@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { pending } from '../../../src/core/graph/value.ts';
 import { bufferSource, fromSafetensors } from '../../../src/core/weights/safetensors.ts';
 import { EagerModel } from '../../../src/zoo/privacy-filter/model.ts';
@@ -17,6 +17,19 @@ describe('EagerModel', () => {
       'model.layers.0.self_attn.qkv': ['q_proj', 'k_proj', 'v_proj'],
       'model.layers.1.self_attn.qkv': ['q_proj', 'k_proj', 'v_proj'],
     });
+  });
+
+  // The head has no bias: the checkpoint's score.bias is all zero.
+  it('loads the official checkpoint strict, without a warning about score.bias', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const dims = { blocks: 1, experts: 2, vocab: 8, logits: 4 };
+    const sd = await fromSafetensors(bufferSource(zeroFile(hfShapes(dims))));
+    await new EagerModel(dims).loadStateDict(sd, {
+      upload: (_data, shape) => pending(shape, 'reshape', []),
+      strict: true,
+    });
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   // `runntime quantize` on the official checkpoint quantizes each of q, k and

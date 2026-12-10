@@ -75,8 +75,6 @@ export async function loadPrivacyFilterModel(
     );
   }
   const device = defaultRoot().device;
-  // The checkpoint's score.bias is all zero and the head has no bias.
-  sd.tensors.delete('score.bias');
   // Vocab comes from the checkpoint: the embedding is [vocab, hidden].
   const embedding = sd.tensors.get('model.embed_tokens.weight');
   if (!embedding) throw mismatch("missing 'model.embed_tokens.weight' tensor");

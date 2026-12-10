@@ -137,6 +137,8 @@ export function checkpoint(cfg: HiggsEncoderConfig = CFG): Sd {
   linear('fc2', hidden, ac.latent);
   conv('acoustic_decoder.conv1', ac.latent, last, ac.kernel);
   conv('decoder_semantic.conv1', hu.hidden, hu.hidden, k, false);
+  // Read in training only.
+  param('semantic_model.masked_spec_embed', [hu.hidden]);
   return sd;
 }
 
