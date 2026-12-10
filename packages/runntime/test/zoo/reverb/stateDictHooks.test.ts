@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { pending, type ValueMeta } from '../../../src/core/graph/value.ts';
-import {
-  bufferSource,
-  fromSafetensors,
-  type LazyStateDict,
-} from '../../../src/core/weights/safetensors.ts';
+import { bufferSource, fromSafetensors } from '../../../src/core/weights/safetensors.ts';
 import type { ReverbConfig } from '../../../src/zoo/reverb/config.ts';
 import { ReverbModel } from '../../../src/zoo/reverb/model.ts';
 import { transformReverbStateDict } from '../../../src/zoo/reverb/stateDictHooks.ts';
@@ -95,6 +91,7 @@ function quantRelease(bits: 4 | 8, groupSize: number, cfg = CFG) {
 /** Tensors that bind under their release name, untouched by the hook. */
 const KEPT = [
   'audio_embeddings.weight',
+  'audio_heads.weight',
   'llm.embed_tokens.table.weight',
   'llm.embed_tokens.project.weight',
   'llm.norm.weight',
@@ -109,19 +106,7 @@ const KEPT = [
   'llm.layers.0.mlp.down_proj.weight',
 ];
 
-const MAPPED = [
-  'audio_heads.coarse.weight',
-  'audio_heads.fine.weight',
-  'llm.layers.0.self_attn.qk_norm',
-];
-
-/** Each head row of grid(0, 9, 4) minus its codebook's mean row: −10, 0, 10. */
-const centered = (books: number, padRows: number) => [
-  ...Array.from({ length: books }, () =>
-    [-10, 0, 10].flatMap((v) => Array<number>(4).fill(v)),
-  ).flat(),
-  ...Array<number>(padRows * 4).fill(0),
-];
+const MAPPED = ['llm.layers.0.self_attn.qk_norm'];
 
 describe('transformReverbStateDict', () => {
   it.each(DTYPES)('maps a $dtype release checkpoint', async ({ dtype, type }) => {
@@ -136,9 +121,6 @@ describe('transformReverbStateDict', () => {
       type,
       values: [1, 2, 3, 4, 1, 2, 3, 4, 5, 6, 7, 8],
     });
-    // Two coarse codebooks: 6 rows padded to 8. One fine: 3 padded to 4.
-    expect(await get('audio_heads.coarse.weight')).toEqual({ type: 'f32', values: centered(2, 2) });
-    expect(await get('audio_heads.fine.weight')).toEqual({ type: 'f32', values: centered(1, 1) });
   });
 
   it.each([8, 4] as const)('leaves the Linears of an int%i checkpoint as stored', async (bits) => {
@@ -148,18 +130,9 @@ describe('transformReverbStateDict', () => {
     for (const name of KEPT) expect(sd.tensors.get(name)).toBe(before.get(name));
   });
 
-  it.each<[string, (sd: LazyStateDict) => void]>([
-    ['a missing tensor', (sd) => sd.tensors.delete('llm.layers.0.self_attn.k_norm.weight')],
-    [
-      'audio heads of another shape',
-      (sd) => {
-        const t = sd.tensors.get('audio_heads.weight')!;
-        sd.tensors.set('audio_heads.weight', { ...t, shape: [12, 3] });
-      },
-    ],
-  ])('throws CHECKPOINT_MISMATCH for %s', async (_, edit) => {
+  it('throws CHECKPOINT_MISMATCH for a missing tensor', async () => {
     const sd = await checkpoint('F32', release());
-    edit(sd);
+    sd.tensors.delete('llm.layers.0.self_attn.k_norm.weight');
     expect(() => transformReverbStateDict(sd, '', CFG)).toThrow(
       expect.objectContaining({ code: 'CHECKPOINT_MISMATCH' }),
     );

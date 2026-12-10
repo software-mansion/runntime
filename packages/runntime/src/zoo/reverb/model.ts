@@ -8,7 +8,7 @@
  *  A layer is RMSNorm, attention, residual, RMSNorm, SwiGLU MLP, residual.
  *  Attention RMS-norms q and k per head and ropes them. Residuals ride the o
  *  and down matmuls. The modules are named like the checkpoint; the tiled
- *  norms and centered heads are built at load (stateDictHooks). */
+ *  q/k norms are built at load (stateDictHooks). */
 
 import {
   gatherRowsFrom,
@@ -21,8 +21,8 @@ import {
   type LazyStateDict,
   type Value,
 } from '../../core/internal.ts';
-import { COARSE_CODEBOOKS, REVERB, type ReverbConfig } from './config.ts';
-import { headRows, transformReverbStateDict } from './stateDictHooks.ts';
+import { REVERB, type ReverbConfig } from './config.ts';
+import { transformReverbStateDict } from './stateDictHooks.ts';
 
 const projection = (inF: number, outF: number) => new nn.Linear(inF, outF, { bias: false });
 
@@ -151,31 +151,18 @@ class LanguageModel extends nn.Module {
   }
 }
 
-/** The checkpoint's audio heads, split at load into codebooks 0–1 and 2–7,
- *  rows centered per codebook, outputs padded with zeros to a multiple of 4
- *  for the vec4 matmul. */
-class AudioHeads extends nn.Module {
-  readonly coarse: nn.Linear;
-  readonly fine: nn.Linear;
-  constructor({ hidden, codebooks, codes }: ReverbConfig) {
-    super();
-    const head = (books: number) => projection(hidden, headRows(books, codes));
-    this.coarse = head(COARSE_CODEBOOKS);
-    this.fine = head(codebooks - COARSE_CODEBOOKS);
-  }
-}
-
 export class ReverbModel extends nn.Module<[Value, ReverbCall], Value> {
   readonly llm: LanguageModel;
   /** [codebooks·codes, hidden]; a frame sums one row per codebook. */
   readonly audio_embeddings: nn.Embedding;
-  readonly audio_heads: AudioHeads;
+  /** Logits of every codebook's codes, [codebooks·codes] per row. */
+  readonly audio_heads: nn.Linear;
 
   constructor(readonly cfg: ReverbConfig = REVERB) {
     super();
     this.llm = new LanguageModel(cfg);
     this.audio_embeddings = new nn.Embedding(cfg.codebooks * cfg.codes, cfg.hidden);
-    this.audio_heads = new AudioHeads(cfg);
+    this.audio_heads = projection(cfg.hidden, cfg.codebooks * cfg.codes);
   }
 
   override transformStateDict(sd: LazyStateDict, prefix: string): void {
