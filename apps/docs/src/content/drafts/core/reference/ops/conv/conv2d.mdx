@@ -14,7 +14,11 @@ conv2d(
   opts: {
     kernelSize: number | [number, number];
     stride: number;
-    padding: number;
+    padding?: number;
+    padTop?: number;
+    padBottom?: number;
+    padLeft?: number;
+    padRight?: number;
     groups: number;
     activation?: 'silu' | 'gelu' | 'relu' | 'relu6';
   },
