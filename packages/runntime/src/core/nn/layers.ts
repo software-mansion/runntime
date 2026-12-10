@@ -13,6 +13,7 @@ import {
   layerNorm,
   matmul,
   matmulGather,
+  prelu,
   reshape,
   rmsNorm,
   sdpa,
@@ -981,6 +982,24 @@ export class Snake extends Module {
   }
 }
 
+/** torch.nn.PReLU with num_parameters = channels, over hwc4-stored
+ *  activations: max(x, 0) + weight[c]·min(x, 0). The weight is f32 [channels],
+ *  torch's `weight`. The activations must be f16. */
+export class PReLU extends Module {
+  readonly weight: Parameter;
+  constructor(readonly channels: number) {
+    super();
+    this.weight = new Parameter(
+      { elems: channels, dtype: 'f32', dims: [channels] },
+      undefined,
+      true, // pinned: the kernel reads the slopes in f32 whatever the activations are
+    );
+  }
+  forward(x: Value): Value {
+    return prelu(x, this.weight.value);
+  }
+}
+
 /** LayerNorm over the last dim of width `n`, eps 1e-5. Weight-only unless
  *  `bias: true`. */
 export class LayerNorm extends Module {
@@ -1043,7 +1062,7 @@ export class Conv2d extends Module {
       padding?: number;
       groups?: number;
       bias?: boolean;
-      /** Fuses silu, gelu or relu into the conv kernel. */
+      /** Fuses silu, gelu, relu or relu6 into the conv kernel. */
       activation?: ConvAct;
       /** Runs a 3×3, stride 1, padding 1 conv as Winograd F(4×4, 3×3): a
        *  quarter of the multiplies, rounded differently in f16. The weight

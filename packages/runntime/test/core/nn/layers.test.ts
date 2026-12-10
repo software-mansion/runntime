@@ -19,6 +19,7 @@ import {
   LayerNorm,
   Linear,
   MultiHeadAttention,
+  PReLU,
   RMSNorm,
   Snake,
 } from '../../../src/core/nn/layers.ts';
@@ -1604,6 +1605,24 @@ describe('Snake', () => {
     const w = sd.tensors.get('s.weight')!;
     expect(w.shape).toEqual([2, 2]);
     expect(await w.f32()).toEqual(new Float32Array([0.5, 2, 1 / (0.5 + 1e-9), 1 / (2 + 1e-9)]));
+  });
+});
+
+describe('PReLU', () => {
+  it('declares a pinned f32 [channels] weight that half() leaves f32', () => {
+    const p = new PReLU(5);
+    expect(shapes(p)).toEqual({ weight: meta([5]) });
+    expect(p.weight.pinned).toBe(true);
+    expect(shapes(p.half())).toEqual({ weight: meta([5]) });
+  });
+
+  it('runs prelu over the image with its weight as the slopes', () => {
+    const p = fakeLoad(new PReLU(5));
+    const x = hwc4Input(5, 3, 3);
+    const y = p.forward(x);
+    expect(y.shape).toEqual(x.shape);
+    expect(y.pending?.op).toBe('preluHwc4');
+    expect(y.pending?.inputs).toEqual([x, p.weight.value]);
   });
 });
 

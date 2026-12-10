@@ -2,12 +2,12 @@ import { hwc4Meta, pending, Value } from '../../value.ts';
 import { ACT_CODE, type ActName, wantHwc4 } from '../shared.ts';
 
 /** The activations conv2d can fuse into its epilogue. */
-export type ConvAct = Extract<ActName, 'silu' | 'gelu' | 'relu'>;
+export type ConvAct = Extract<ActName, 'silu' | 'gelu' | 'relu' | 'relu6'>;
 
 /** 2D convolution over hwc4-stored activations, with a torch-shaped surface.
  *  Input and output both stay hwc4, in the weight's dtype, f32 or f16, which
  *  the input and the bias must share. Groups are 1 or fully depthwise.
- *  `activation` fuses silu, gelu or relu into the kernel. `winograd` runs a
+ *  `activation` fuses silu, gelu, relu or relu6 into the kernel. `winograd` runs a
  *  3×3, stride 1, padding 1 conv as Winograd F(4×4, 3×3), with the weight
  *  packed by packConvWinogradF16; it is f16 only, and throws for an
  *  f32 weight. */

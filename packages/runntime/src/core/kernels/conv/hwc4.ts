@@ -32,7 +32,7 @@ import {
   makeHandle,
   WORKGROUP_SIZE,
 } from '../common.ts';
-import { ACT_CODE, gelu } from '../activations.ts';
+import { ACT_CODE, gelu, RELU6_MAX } from '../activations.ts';
 import { type Elem, F16_ELEM, F32_ELEM } from '../elem.ts';
 import { cachedBindGroup, cachedUniform } from '../../gpu/dispatchCache.ts';
 
@@ -112,6 +112,9 @@ const makeEpilogue = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
     }
     if (hasAct === ACT_CODE.relu) {
       r = std.max(r, vec4(0));
+    }
+    if (hasAct === ACT_CODE.relu6) {
+      r = std.min(std.max(r, vec4(0)), vec4(RELU6_MAX));
     }
     if (hasAdd === 1) {
       // torch's x + cv(x) order: the addend lands after bias and act.
@@ -890,12 +893,18 @@ export function winogradPlaneElems(h: number, w: number, c: number): number {
   return WINOGRAD_PLANES * Math.ceil(h / 4) * Math.ceil(w / 4) * Math.ceil(c / 4) * 4;
 }
 
-const HWC4_ACTS: readonly number[] = [ACT_CODE.none, ACT_CODE.silu, ACT_CODE.gelu, ACT_CODE.relu];
+const HWC4_ACTS: readonly number[] = [
+  ACT_CODE.none,
+  ACT_CODE.silu,
+  ACT_CODE.gelu,
+  ACT_CODE.relu,
+  ACT_CODE.relu6,
+];
 
 function checkHwc4Act(cfg: Conv2dHwc4Cfg): void {
   if (!HWC4_ACTS.includes(cfg.hasAct)) {
     throw new Error(
-      `conv2d hwc4: no body for activation code ${cfg.hasAct} — this kernel fuses only none/silu/gelu/relu (ACT_CODE)`,
+      `conv2d hwc4: no body for activation code ${cfg.hasAct} — this kernel fuses only none/silu/gelu/relu/relu6 (ACT_CODE)`,
     );
   }
 }
@@ -1223,6 +1232,37 @@ const makeChannelAffineHwc4Kernel = (hasShift: boolean) =>
     affineLayout.$.out[idx] = d.vec4h(r);
   });
 
+const preluLayout = tgpu.bindGroupLayout({
+  x: { storage: d.arrayOf(d.vec4h), access: 'readonly' },
+  slope: { storage: d.arrayOf(d.f32), access: 'readonly' },
+  out: { storage: d.arrayOf(d.vec4h), access: 'mutable' },
+  dims: { uniform: AffineDims },
+});
+
+const preluHwc4Kernel = tgpu.computeFn({
+  in: { gid: d.builtin.globalInvocationId },
+  workgroupSize: [WORKGROUP_SIZE],
+})(({ gid }) => {
+  'use gpu';
+  const dims = preluLayout.$.dims;
+  const c4 = std.intdiv(dims.c + 3, 4);
+  const idx = flatIndex(gid);
+  if (idx >= dims.h * dims.w * c4) {
+    return;
+  }
+  const c0 = (idx % c4) * 4;
+  const last = dims.c - 1;
+  const zero = d.f32(0);
+  const slope = d.vec4f(
+    std.select(zero, preluLayout.$.slope[std.min(c0, last)]!, c0 < dims.c),
+    std.select(zero, preluLayout.$.slope[std.min(c0 + 1, last)]!, c0 + 1 < dims.c),
+    std.select(zero, preluLayout.$.slope[std.min(c0 + 2, last)]!, c0 + 2 < dims.c),
+    std.select(zero, preluLayout.$.slope[std.min(c0 + 3, last)]!, c0 + 3 < dims.c),
+  );
+  const x = d.vec4f(preluLayout.$.x[idx]!);
+  preluLayout.$.out[idx] = d.vec4h(std.max(x, d.vec4f()) + slope * std.min(x, d.vec4f()));
+});
+
 export function createMaxPool2dHwc4Pipeline(root: TgpuRoot, cfg: MaxPool2dHwc4Cfg) {
   return root.createComputePipeline({ compute: makeMaxPoolHwc4Kernel(cfg) });
 }
@@ -1276,6 +1316,23 @@ export function channelAffineHwc4Handle(
   const bindGroup = cachedBindGroup(root, affineLayout, { ...buffers, dims });
   const threads = h * w * Math.ceil(c / 4);
   return makeHandle(pipeline, 'channelAffine_hwc4', bindGroup, Math.ceil(threads / WORKGROUP_SIZE));
+}
+
+export function createPreluHwc4Pipeline(root: TgpuRoot) {
+  return root.createComputePipeline({ compute: preluHwc4Kernel });
+}
+
+export function preluHwc4Handle(
+  root: TgpuRoot,
+  pipeline: ReturnType<typeof createPreluHwc4Pipeline>,
+  args: { c: number; h: number; w: number },
+  buffers: { x: F16Buffer; slope: F32Buffer; out: F16Buffer },
+): KernelHandle {
+  const { c, h, w } = args;
+  const dims = cachedUniform(root, AffineDims, { c, h, w });
+  const bindGroup = cachedBindGroup(root, preluLayout, { ...buffers, dims });
+  const threads = h * w * Math.ceil(c / 4);
+  return makeHandle(pipeline, 'prelu_hwc4', bindGroup, Math.ceil(threads / WORKGROUP_SIZE));
 }
 
 export function createUpsample2dHwc4Pipeline(root: TgpuRoot, cfg: { scale: number }) {

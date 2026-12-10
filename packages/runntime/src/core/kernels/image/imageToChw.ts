@@ -37,17 +37,21 @@ const ioLayout = tgpu.bindGroupLayout({
   params: { uniform: Params },
 });
 
-const textureLayout = tgpu.bindGroupLayout({
+/** The source image as a `texture_2d<f32>`, in its own bind group. */
+export const textureLayout = tgpu.bindGroupLayout({
   src: { texture: d.texture2d(d.f32), sampleType: 'unfilterable-float' },
 });
 
-const externalLayout = tgpu.bindGroupLayout({
+/** The source image as an external texture, such as a video frame. */
+export const externalLayout = tgpu.bindGroupLayout({
   src: { externalTexture: d.textureExternal() },
 });
 
-// A texel stands for a byte, but a float format can hold any value and a
-// video frame's YUV->RGB conversion overshoots [0, 1] on saturated colors.
-const textureSource = {
+/** Reads the image size and RGBA texels, clamped to [0, 1], from
+ *  textureLayout. A texel stands for a byte, but a float format can hold any
+ *  value and a video frame's YUV->RGB conversion overshoots [0, 1] on
+ *  saturated colors. A kernel built on it binds textureLayout. */
+export const textureSource = {
   size: (): d.v2u => {
     'use gpu';
     return std.textureDimensions(textureLayout.$.src);
@@ -58,7 +62,9 @@ const textureSource = {
   },
 };
 
-const externalSource = {
+/** textureSource for an external texture; a kernel built on it binds
+ *  externalLayout. */
+export const externalSource = {
   size: (): d.v2u => {
     'use gpu';
     return std.textureDimensions(externalLayout.$.src);
