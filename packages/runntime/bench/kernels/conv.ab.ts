@@ -5,7 +5,7 @@
  *  tower and MediaPipe Hands. */
 import { abSuite, type AbCase, type Version } from '../ab.ts';
 import type { Value } from '../../src/core/internal.ts';
-import { chw, convWeight, quantWeight, randHwc4, randMat } from './inputs.ts';
+import { chw, convWeight, packedConvWeight, quantWeight, randHwc4, randMat } from './inputs.ts';
 
 interface Conv {
   cIn: number;
@@ -50,6 +50,56 @@ function conv2d(name: string, o: Conv): AbCase {
         });
         return res ? version.lib.add(res, y) : y;
       };
+    },
+  };
+}
+
+/** A stride 2 conv padded as TensorFlow's SAME pads an even map: (k − 1) / 2
+ *  zeros after it and one fewer before. A base whose conv2d pads every side
+ *  alike runs it the way a model had to there: the kernel grown to k + 1 by a
+ *  row and a column of zeros in front, under symmetric padding, which reads
+ *  the same taps. */
+function sameConv2d(
+  name: string,
+  o: { cIn: number; cOut: number; hw: number; k: number; depthwise?: boolean },
+): AbCase {
+  const { cIn, cOut, hw, k } = o;
+  const groups = o.depthwise ? cIn : 1;
+  const kernels = cOut * (cIn / groups);
+  const after = (k - 1) >> 1;
+  return {
+    name,
+    needs: ['shader-f16'],
+    build: (version) => {
+      const { lib } = version;
+      const x = randHwc4(version, cIn, hw, hw);
+      const values = version.rand(kernels * k * k);
+      const bias = version.upload(version.rand(cOut), { elems: cOut, dtype: 'f16', dims: [cOut] });
+      const stored = packedConvWeight(version, values, cOut, cIn, k, groups);
+      const perSide = () =>
+        lib.conv2d(x, stored, bias, {
+          kernelSize: k,
+          stride: 2,
+          padTop: after - 1,
+          padBottom: after,
+          padLeft: after - 1,
+          padRight: after,
+          groups,
+        });
+      if (perSide().shape.elems === lib.hwc4Meta(cOut, hw / 2, hw / 2, 'f16').elems) return perSide;
+
+      const grown = new Float32Array(kernels * (k + 1) * (k + 1));
+      for (let kernel = 0; kernel < kernels; kernel++) {
+        for (let row = 0; row < k; row++) {
+          for (let column = 0; column < k; column++) {
+            grown[(kernel * (k + 1) + row + 1) * (k + 1) + column + 1] =
+              values[(kernel * k + row) * k + column]!;
+          }
+        }
+      }
+      const weight = packedConvWeight(version, grown, cOut, cIn, k + 1, groups);
+      return () =>
+        lib.conv2d(x, weight, bias, { kernelSize: k + 1, stride: 2, padding: after, groups });
     },
   };
 }
@@ -604,6 +654,19 @@ abSuite('conv', [
     k: 3,
     depthwise: true,
     act: 'relu6',
+  }),
+  sameConv2d('depthwise 5×5 stride 2, TF SAME, MediaPipe Hands palm detector 32ch @96²', {
+    cIn: 32,
+    cOut: 32,
+    hw: 96,
+    k: 5,
+    depthwise: true,
+  }),
+  sameConv2d('3×3 stride 2, TF SAME, MediaPipe Hands landmarks 3→24ch @224²', {
+    cIn: 3,
+    cOut: 24,
+    hw: 224,
+    k: 3,
   }),
   {
     name: 'channelAffine + shift, 96ch @56²',

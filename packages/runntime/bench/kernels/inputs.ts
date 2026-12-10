@@ -55,6 +55,20 @@ export function convWeight(
   dtype: Float = 'f16',
 ): Value {
   const values = version.rand(cOut * (cIn / groups) * k * k);
+  return packedConvWeight(version, values, cOut, cIn, k, groups, dtype);
+}
+
+/** The conv2d weight of torch-layout `values` [cOut, cIn/groups, k, k],
+ *  packed as `convWeight` packs its random one. */
+export function packedConvWeight(
+  version: Version,
+  values: Float32Array,
+  cOut: number,
+  cIn: number,
+  k: number,
+  groups = 1,
+  dtype: Float = 'f16',
+): Value {
   const src = dtype === 'f16' ? version.lib.f32ArrayToF16Bits(values).data : values;
   const packed = groups > 1 ? packDwHwc4(src, cIn, k, k) : packConvHwc4(src, cOut, cIn, k, k);
   const meta: ValueMeta = {
