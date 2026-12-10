@@ -4,8 +4,8 @@
  *  dispatch.
  *  The weight is read at (row·cols + j) mod weightLen, so a weight longer
  *  than a row tiles across rows: per-head norms over a [T, heads·d] slab run
- *  as rows of d, each head with its own slice. With rowGroups > 0 the rows
- *  are the heads of fused q | k | v rows, rowGroups to a row: the first
+ *  as rows of d, each head with its own slice. The qkv variant runs rows
+ *  that are the heads of fused q | k | v rows, rowGroups to a row: the first
  *  qGroups take `weight`, the next kGroups `kWeight`, the rest no weight.
  *
  *  Each thread sums x² over its share of the row, in vec4 when cols % 4 == 0.
@@ -70,7 +70,7 @@ const makeLayout = <T extends Elem['scalar'] | Elem['vec4']>(t: T) =>
     x: { storage: d.arrayOf(t), access: 'readonly' },
     weight: { storage: d.arrayOf(t), access: 'readonly' },
     residual: { storage: d.arrayOf(t), access: 'readonly' }, // dead when hasResidual=0
-    kWeight: { storage: d.arrayOf(t), access: 'readonly' }, // dead when rowGroups=0
+    kWeight: { storage: d.arrayOf(t), access: 'readonly' }, // dead outside the qkv variant
     out: { storage: d.arrayOf(t), access: 'mutable' },
     dims: { uniform: Dims },
   });
@@ -89,7 +89,7 @@ function layoutsFor(elem: Elem): Layouts {
   return l;
 }
 
-function makeVariant(elem: Elem, vec4: boolean, subgroups: boolean) {
+function makeVariant(elem: Elem, vec4: boolean, subgroups: boolean, qkv: boolean) {
   const { scalar: S, vec4: V } = layoutsFor(elem);
   const storeScalar = elem.scalar;
   const storeVec4 = elem.vec4;
@@ -125,11 +125,11 @@ function makeVariant(elem: Elem, vec4: boolean, subgroups: boolean) {
     // Row total. The early return above is the same for the whole workgroup,
     // so the barriers and subgroup ops here are safe.
     const total = subgroups ? std.subgroupAdd(sumSq) : treeSum(sumSq, tid);
-    const inv = std.inverseSqrt(total / d.f32(D.cols) + D.eps) * D.normScale;
+    const inv = std.inverseSqrt(total / d.f32(D.cols) + D.eps);
 
     // The weight of this row: 0 `weight`, 1 `kWeight`, 2 none.
     let which = d.u32(0);
-    if (D.rowGroups > 0) {
+    if (qkv) {
       const head = row % D.rowGroups;
       if (head >= D.qGroups + D.kGroups) {
         which = 2;
@@ -142,13 +142,17 @@ function makeVariant(elem: Elem, vec4: boolean, subgroups: boolean) {
       const base = row * words;
       const weightWords = D.weightLen >>> 2;
       for (let i = tid; i < words; i += wg) {
-        let w = d.vec4f(1);
-        if (which === 0) {
-          w = d.vec4f(V.$.weight[(base + i) % weightWords]!);
-        } else if (which === 1) {
-          w = d.vec4f(V.$.kWeight[(base + i) % weightWords]!);
+        // One expression, weight read inline: holding the weight in a
+        // variable first changes the rounding by an ulp on Metal.
+        let v = d.vec4f(V.$.x[base + i]!) * inv * d.vec4f(V.$.weight[(base + i) % weightWords]!);
+        if (qkv) {
+          if (which === 1) {
+            v = d.vec4f(V.$.x[base + i]!) * inv * d.vec4f(V.$.kWeight[(base + i) % weightWords]!);
+          } else if (which === 2) {
+            v = d.vec4f(V.$.x[base + i]!) * inv;
+          }
         }
-        let v = d.vec4f(V.$.x[base + i]!) * inv * w;
+        v *= D.normScale;
         if (D.hasResidual > 0) {
           v += d.vec4f(V.$.residual[base + i]!);
         }
@@ -157,13 +161,15 @@ function makeVariant(elem: Elem, vec4: boolean, subgroups: boolean) {
     } else {
       const base = row * D.cols;
       for (let j = tid; j < D.cols; j += wg) {
-        let w = d.f32(1);
-        if (which === 0) {
-          w = d.f32(S.$.weight[(base + j) % D.weightLen]!);
-        } else if (which === 1) {
-          w = d.f32(S.$.kWeight[(base + j) % D.weightLen]!);
+        let v = d.f32(S.$.x[base + j]!) * inv * d.f32(S.$.weight[(base + j) % D.weightLen]!);
+        if (qkv) {
+          if (which === 1) {
+            v = d.f32(S.$.x[base + j]!) * inv * d.f32(S.$.kWeight[(base + j) % D.weightLen]!);
+          } else if (which === 2) {
+            v = d.f32(S.$.x[base + j]!) * inv;
+          }
         }
-        let v = d.f32(S.$.x[base + j]!) * inv * w;
+        v *= D.normScale;
         if (D.hasResidual > 0) {
           v += d.f32(S.$.residual[base + j]!);
         }
@@ -179,11 +185,12 @@ export function rmsNormVariant(
   elem: Elem,
   vec4: boolean,
   subgroups: boolean,
+  qkv: boolean,
 ): ReturnType<typeof makeVariant> {
-  const key = `${elem.key}:${vec4}:${subgroups}`;
+  const key = `${elem.key}:${vec4}:${subgroups}:${qkv}`;
   let v = variants.get(key);
   if (!v) {
-    v = makeVariant(elem, vec4, subgroups);
+    v = makeVariant(elem, vec4, subgroups, qkv);
     variants.set(key, v);
   }
   return v;
@@ -194,8 +201,11 @@ export function createRmsNormPipeline(
   elem: Elem = F32_ELEM,
   vec4 = false,
   subgroups = false,
+  qkv = false,
 ) {
-  return root.createComputePipeline({ compute: rmsNormVariant(elem, vec4, subgroups).kernel });
+  return root.createComputePipeline({
+    compute: rmsNormVariant(elem, vec4, subgroups, qkv).kernel,
+  });
 }
 
 export function rmsNormHandle(
@@ -214,6 +224,7 @@ export function rmsNormHandle(
     kGroups: number;
     vec4: boolean;
     subgroups: boolean;
+    qkv: boolean;
   },
   buffers: {
     x: FloatBuffer;
@@ -238,7 +249,7 @@ export function rmsNormHandle(
     qGroups,
     kGroups,
   });
-  const { layout } = rmsNormVariant(elem, args.vec4, args.subgroups);
+  const { layout } = rmsNormVariant(elem, args.vec4, args.subgroups, args.qkv);
   const bindGroup = cachedBindGroup(root, layout, { ...buffers, dims });
   // One workgroup per row.
   return makeHandle(pipeline, 'rmsNorm', bindGroup, args.rows);
