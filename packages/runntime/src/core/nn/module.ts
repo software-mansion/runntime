@@ -281,6 +281,13 @@ export abstract class Module<In extends unknown[] = [Value], Out = Value> {
     yield* this[REGISTRY].modules;
   }
 
+  /** Checkpoint tensors this module never reads, by name under its own
+   *  path: a string is one name, a RegExp every name it matches.
+   *  loadStateDict leaves them unbound without the unread-tensor warning,
+   *  and `strict` does not reject them. A parameter the file lacks is still
+   *  an error. Default: none. */
+  readonly ignoredTensors?: readonly (string | RegExp)[];
+
   /** Adjusts the lazy state dict for this subtree before binding — fold BN,
    *  permute layouts, split fused tensors. Must be synchronous: produce
    *  derived entries with `derive`, never fetch. */

@@ -29,10 +29,11 @@ export interface LoadStateDictOpts {
   upload?: UploadFn;
   /** After each bound tensor: cumulative file bytes done / total. */
   onProgress?: (name: string, doneBytes: number, totalBytes: number) => void;
-  /** Whether a tensor in the file that no parameter reads is an error
-   *  (CHECKPOINT_MISMATCH) rather than a warning. Default false, like
-   *  PyTorch's `strict=False`: the tensor is left unbound. A parameter the
-   *  file lacks is always an error, as it has no value to fall back to. */
+  /** Whether a tensor in the file that no parameter reads, and that no
+   *  module lists in `ignoredTensors`, is an error (CHECKPOINT_MISMATCH)
+   *  rather than a warning. Default false, like PyTorch's `strict=False`:
+   *  the tensor is left unbound. A parameter the file lacks is always an
+   *  error, as it has no value to fall back to. */
   strict?: boolean;
 }
 
@@ -167,7 +168,20 @@ async function bindStateDict(
   const params = [...model.storageParameters()];
   const stacked = new Set(params.map(([n]) => n).filter((n) => !declared.has(n)));
   const missing = [...declared].filter((n) => !sd.tensors.has(n));
-  const unexpected = [...hooked].filter((n) => stacked.has(n) || !declared.has(n));
+  const ignored = [...paths].flatMap(([module, modulePaths]) =>
+    (module.ignoredTensors ?? []).flatMap((pattern) =>
+      modulePaths.map((path) => ({ path, pattern })),
+    ),
+  );
+  const isIgnored = (name: string) =>
+    ignored.some(({ path, pattern }) => {
+      if (path && !name.startsWith(`${path}.`)) return false;
+      const own = path ? name.slice(path.length + 1) : name;
+      return typeof pattern === 'string' ? own === pattern : pattern.test(own);
+    });
+  const unexpected = [...hooked].filter(
+    (n) => (stacked.has(n) || !declared.has(n)) && !isIgnored(n),
+  );
   if (missing.length || (unexpected.length && opts.strict)) {
     throw new RunntimeError(
       'CHECKPOINT_MISMATCH',

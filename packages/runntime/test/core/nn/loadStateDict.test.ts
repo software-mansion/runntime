@@ -181,6 +181,84 @@ describe('key check', () => {
     ).rejects.toThrow(/unexpected: x0, x1, x2, x3, x4, x5, x6, x7 … \(\+2\)\./);
   });
 
+  describe('ignoredTensors', () => {
+    class Ignoring extends Pair {
+      override readonly ignoredTensors = ['c', /^head\./];
+    }
+    class Outer extends Module {
+      inner = new Ignoring();
+    }
+
+    it.each<{ name: string; model: () => AnyModule; sd: Entries }>([
+      { name: 'a listed name', model: () => new Ignoring(), sd: unexpected },
+      {
+        name: 'names a RegExp matches',
+        model: () => new Ignoring(),
+        sd: { ...unexpected, 'head.w': new Float32Array(1), 'head.b': new Float32Array(1) },
+      },
+      {
+        name: "names under a child's path",
+        model: () => new Outer(),
+        sd: {
+          'inner.a': new Float32Array(2),
+          'inner.b': new Float32Array(2),
+          'inner.c': new Float32Array(2),
+          'inner.head.w': new Float32Array(1),
+        },
+      },
+    ])('loads $name silently, also when strict', async ({ model, sd }) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const upload = recorder();
+      await loadLazyStateDict(model(), dict(sd), { upload, strict: true });
+      await loadLazyStateDict(model(), dict(sd), { upload });
+      expect(warn).not.toHaveBeenCalled();
+      // a and b, in each of the two loads.
+      expect(upload).toHaveBeenCalledTimes(4);
+      warn.mockRestore();
+    });
+
+    it.each<{ name: string; model: () => AnyModule; sd: Entries; unread: string }>([
+      {
+        name: 'a name it does not list',
+        model: () => new Ignoring(),
+        sd: { ...unexpected, d: new Float32Array(1) },
+        unread: 'd',
+      },
+      // A child's names are relative to it, so a root-level c is not its c.
+      {
+        name: "a name outside the listing module's path",
+        model: () => new Outer(),
+        sd: {
+          'inner.a': new Float32Array(2),
+          'inner.b': new Float32Array(2),
+          c: new Float32Array(2),
+        },
+        unread: 'c',
+      },
+    ])('still warns about $name', async ({ model, sd, unread }) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await loadLazyStateDict(model(), dict(sd), { upload: recorder() });
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        `loadStateDict: state dict has tensors the model does not read: ${unread}.`,
+      );
+      warn.mockRestore();
+    });
+
+    it('still rejects a missing parameter', async () => {
+      const upload = recorder();
+      await expect(
+        loadLazyStateDict(
+          new Ignoring(),
+          dict({ a: new Float32Array(2), c: new Float32Array(2) }),
+          {
+            upload,
+          },
+        ),
+      ).rejects.toMatchObject({ code: 'CHECKPOINT_MISMATCH', message: /missing: b\.$/ });
+      expect(upload).not.toHaveBeenCalled();
+    });
+  });
+
   it('rejects a tensor whose element count differs from the slot', async () => {
     await expect(
       load(new Pair(), { a: new Float32Array(2), b: new Float32Array(3) }),
