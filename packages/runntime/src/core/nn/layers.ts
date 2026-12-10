@@ -7,6 +7,7 @@ import {
   type SlotAct,
   conv1d,
   conv2d,
+  conv2dPads,
   convTranspose2d,
   gatherRows,
   gatherRowsFrom,
@@ -1049,7 +1050,14 @@ export class GroupNorm extends Module {
  *  with toHwc4 and leave with toChw. Weight and bias are f32 until half()
  *  makes them f16, which needs shader-f16; the activations have the weight's
  *  dtype. Groups are 1 or fully depthwise. BatchNorm folds in at load rather
- *  than running, so `bias: true` is normal for BN-fused checkpoints. */
+ *  than running, so `bias: true` is normal for BN-fused checkpoints.
+ *
+ *  `padding` takes torch's number; padTop, padBottom, padLeft and padRight
+ *  pad each side independently instead, each 0 when left out. TensorFlow's
+ *  SAME at stride 2 pads one less before an even input than after it: a 3×3
+ *  kernel takes `padBottom: 1, padRight: 1`, a 5×5 one `padTop: 1,
+ *  padBottom: 2, padLeft: 1, padRight: 2`. The constructor throws for
+ *  `padding` together with a side's pad. */
 export class Conv2d extends Module {
   readonly weight: Parameter;
   readonly bias?: Parameter;
@@ -1060,6 +1068,10 @@ export class Conv2d extends Module {
       kernelSize: number | [number, number];
       stride?: number;
       padding?: number;
+      padTop?: number;
+      padBottom?: number;
+      padLeft?: number;
+      padRight?: number;
       groups?: number;
       bias?: boolean;
       /** Fuses silu, gelu, relu or relu6 into the conv kernel. */
@@ -1071,10 +1083,12 @@ export class Conv2d extends Module {
     },
   ) {
     super();
-    const { kernelSize, stride = 1, padding = 0, groups = 1, bias = true, winograd } = opts;
+    const { kernelSize, stride = 1, groups = 1, bias = true, winograd } = opts;
     const [kH, kW] = typeof kernelSize === 'number' ? [kernelSize, kernelSize] : kernelSize;
+    const pads = conv2dPads('Conv2d', opts);
+    const unpadded = Object.values(pads).every((pad) => pad === 0);
     // The convs the dispatch runs on the 1×1 kernels.
-    const pointwise = kH === 1 && kW === 1 && stride === 1 && padding === 0 && groups === 1;
+    const pointwise = kH === 1 && kW === 1 && stride === 1 && unpadded && groups === 1;
     const dw = groups === inChannels && inChannels === outChannels;
     if (groups !== 1 && !dw) {
       throw new Error(
@@ -1109,11 +1123,11 @@ export class Conv2d extends Module {
       : undefined;
   }
   forward(x: Value): Value {
-    const { kernelSize, stride = 1, padding = 0, groups = 1, activation, winograd } = this.opts;
+    const { kernelSize, stride = 1, groups = 1, activation, winograd } = this.opts;
     return conv2d(x, this.weight.value, this.bias?.value, {
       kernelSize,
       stride,
-      padding,
+      ...conv2dPads('Conv2d', this.opts),
       groups,
       activation,
       winograd,

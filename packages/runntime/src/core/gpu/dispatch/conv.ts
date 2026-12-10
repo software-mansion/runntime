@@ -319,7 +319,22 @@ function holderBlocks(
 
 export const conv2dHwc4Spec = defineSpec({
   attrs: (p) => {
-    const [kH, kW, stride, padding, groups, hasBias, hasAct, winograd] = p.attrs as [
+    const [
+      kH,
+      kW,
+      stride,
+      padTop,
+      groups,
+      hasBias,
+      hasAct,
+      winograd,
+      padBottom,
+      padLeft,
+      padRight,
+    ] = p.attrs as [
+      number,
+      number,
+      number,
       number,
       number,
       number,
@@ -329,7 +344,19 @@ export const conv2dHwc4Spec = defineSpec({
       number,
       number,
     ];
-    return { kH, kW, stride, padding, groups, hasBias, hasAct: hasAct ?? 0, winograd };
+    return {
+      kH,
+      kW,
+      stride,
+      padTop,
+      padBottom,
+      padLeft,
+      padRight,
+      groups,
+      hasBias,
+      hasAct: hasAct ?? 0,
+      winograd,
+    };
   },
   cfg: (node, attrs, _ctx, extras) => {
     const [cIn, h, w] = node.pending!.inputs[0]!.shape.dims as [number, number, number];
@@ -339,7 +366,7 @@ export const conv2dHwc4Spec = defineSpec({
       attrs.kH === 1 &&
       attrs.kW === 1 &&
       attrs.stride === 1 &&
-      attrs.padding === 0 &&
+      attrs.padTop + attrs.padBottom + attrs.padLeft + attrs.padRight === 0 &&
       attrs.groups === 1;
     const kind1x1 = is1x1 ? conv1x1Kind(pixels, cOut) : 0;
     const oneByOne = kind1x1 === 1;
@@ -358,7 +385,10 @@ export const conv2dHwc4Spec = defineSpec({
       kH: attrs.kH,
       kW: attrs.kW,
       stride: attrs.stride,
-      padding: attrs.padding,
+      padTop: attrs.padTop,
+      padBottom: attrs.padBottom,
+      padLeft: attrs.padLeft,
+      padRight: attrs.padRight,
       hasBias: attrs.hasBias,
       hasAct: attrs.hasAct,
       hasAdd: extras?.addend !== undefined ? 1 : 0,
