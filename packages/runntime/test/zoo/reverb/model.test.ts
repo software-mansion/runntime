@@ -22,7 +22,7 @@ const cfg: ReverbConfig = {
   codebooks: 3,
   codes: 5,
 };
-const { hidden, kvHeads, headDim: d, codebooks, codes } = cfg;
+const { hidden, kvHeads, headDim: d, codebooks } = cfg;
 const layers = Array.from({ length: cfg.layers }, (_, i) => `llm.layers.${i}`);
 
 /** A zero checkpoint with the tensor names of a Reverb release file,
@@ -30,14 +30,9 @@ const layers = Array.from({ length: cfg.layers }, (_, i) => `llm.layers.${i}`);
 const hostedFile = (extra: Record<string, number[]> = {}) =>
   zeroCheckpoint(
     new ReverbModel(cfg),
-    [
-      'audio_heads.coarse.weight',
-      'audio_heads.fine.weight',
-      ...layers.map((L) => `${L}.self_attn.qk_norm`),
-    ],
+    layers.map((L) => `${L}.self_attn.qk_norm`),
     {
       codebook_layer_offsets: [codebooks],
-      'audio_heads.weight': [codebooks * codes, hidden],
       ...Object.fromEntries(
         layers.flatMap((L) => [
           [`${L}.self_attn.q_norm.weight`, [d]],
@@ -51,9 +46,9 @@ const hostedFile = (extra: Record<string, number[]> = {}) =>
 describe('ReverbModel', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  // Every layer stacks q with k and up with gate, and the hook tiles the
-  // norms and splits the audio heads in two. Each must bind where the file
-  // holds its sources, or the loader fetches an evicted chunk again.
+  // Every layer stacks q with k and up with gate, and the hook tiles the q
+  // and k norms. Each must bind where the file holds its sources, or the
+  // loader fetches an evicted chunk again.
   it('fetches each chunk of its checkpoint once, in file order', async () => {
     // A [32, 32] projection is 4 KB: two to a chunk, and the file spans far
     // more chunks than the 4 the source keeps.

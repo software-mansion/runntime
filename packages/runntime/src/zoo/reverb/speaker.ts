@@ -22,7 +22,6 @@ import { ropeTables } from '../shared/rope.ts';
 import type { HiggsDecoder } from '../higgs/decoder.ts';
 import { COARSE_CODEBOOKS, MASK, type ReverbLanguage } from './config.ts';
 import type { ReverbCall, ReverbModel } from './model.ts';
-import { headRows } from './stateDictHooks.ts';
 import {
   mainPassUpdate,
   POLISH_BIAS,
@@ -95,12 +94,9 @@ export function createReverbSpeaker(
   const act = model.llm.norm.weight.shape.dtype === 'f16' ? 'f16' : 'f32';
   // Read off the bias: a quantized conv weight is typed quantW.
   const codecAct = codec.acoustic_decoder.conv1.bias!.shape.dtype === 'f16' ? 'f16' : 'f32';
-  // A pass's widest buffer has one row per input row: the fine logits, the
-  // up and gate rows or the q and k rows. Counted in f32, it must stay
-  // bindable.
-  const rowBytes =
-    4 *
-    Math.max(headRows(codebooks - COARSE_CODEBOOKS, codes), 2 * ffn, (heads + kvHeads) * headDim);
+  // A pass's widest buffer has one row per input row: the logits, the up and
+  // gate rows or the q and k rows. Counted in f32, it must stay bindable.
+  const rowBytes = 4 * Math.max(codebooks * codes, 2 * ffn, (heads + kvHeads) * headDim);
   const limit = root.device.limits.maxStorageBufferBindingSize;
   const maxRows = Math.floor(limit / rowBytes);
   // The codec decoder's widest buffer is its last block's transposed conv
@@ -215,7 +211,13 @@ export function createReverbSpeaker(
           let held: Value | undefined;
           try {
             const h = model.forward(model.audioRows(ids), call);
-            const logits = (fine ? model.audio_heads.fine : model.audio_heads.coarse).forward(h);
+            // The head scores every codebook. A coarse pass reads the first
+            // two; a fine pass reads them all and skips those two below.
+            // matmul takes no column window, so a coarse pass pays for all
+            // eight. Only the fp16 file's head is centered per codebook; on
+            // the others each codebook's mean rides in the logits and widens
+            // their rounding, most in f16.
+            const logits = model.audio_heads.forward(h);
             const guide = fine && guided ? lastFine : undefined;
             // A coarse pass also reads the log-probability of each slot's code.
             if (!fine) {
@@ -223,7 +225,7 @@ export function createReverbSpeaker(
               held = tensor(root, Float32Array.from(tokens.subarray(0, n)), [n, 1]);
             }
             const stats = logitStats(logits, {
-              blocks: booksOf(fine),
+              blocks: fine ? codebooks : COARSE_CODEBOOKS,
               block: codes,
               argmaxCols: MASK,
               guide,
@@ -245,14 +247,16 @@ export function createReverbSpeaker(
               } else ex.releaseValues([logits]);
             }
             const n = booksOf(fine) * T;
+            const skip = fine ? COARSE_CODEBOOKS * T : 0;
             const width = stats.shape.dims![1]!;
             const best = new Int32Array(n);
             const confidence = new Float32Array(n);
             const heldConfidence = held ? new Float32Array(n) : undefined;
             for (let i = 0; i < n; i++) {
-              best[i] = out[width * i]!;
-              confidence[i] = out[width * i + 1]!;
-              if (heldConfidence) heldConfidence[i] = out[width * i + 2]!;
+              const row = width * (skip + i);
+              best[i] = out[row]!;
+              confidence[i] = out[row + 1]!;
+              if (heldConfidence) heldConfidence[i] = out[row + 2]!;
             }
             return { best, confidence, heldConfidence };
           } finally {

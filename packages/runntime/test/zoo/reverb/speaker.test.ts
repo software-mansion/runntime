@@ -4,8 +4,8 @@ import { ReverbModel } from '../../../src/zoo/reverb/model.ts';
 import { createReverbSpeaker, type Voice } from '../../../src/zoo/reverb/speaker.ts';
 import { HiggsDecoder } from '../../../src/zoo/higgs/decoder.ts';
 
-// The default 128 MiB binding limit. Reverb's widest row is its 6152 fine
-// logits in f32, so a pass runs at most 5454 rows. The codec decoder's widest
+// The default 128 MiB binding limit. Reverb's widest row is its 8200
+// logits in f32, so a pass runs at most 4092 rows. The codec decoder's widest
 // buffer is 320·T + 1 rows of 96 values, so it decodes at most 1092 frames in
 // f32 and 2184 in f16. Node has no WebGPU, and open() checks the lengths
 // before it touches the device.
@@ -52,11 +52,11 @@ describe('createReverbSpeaker', () => {
   });
 
   it('refuses a voice and prompt past the rows a pass can bind', () => {
-    // 3 prompt tokens and 5452 reference frames.
-    expect(() => speaker.open('a'.repeat(60), voice(5452))).toThrow(
+    // 3 prompt tokens and 4090 reference frames.
+    expect(() => speaker.open('a'.repeat(60), voice(4090))).toThrow(
       expect.objectContaining({
         code: 'INVALID_ARGUMENT',
-        message: expect.stringMatching(/5455 rows/),
+        message: expect.stringMatching(/4093 rows, more than the 4092 /),
       }),
     );
   });
