@@ -147,50 +147,6 @@ describe('layerNorm kernel', () => {
     });
   });
 
-  // addRow adds one table row to every row of x before the statistics, as
-  // BertEmbeddings adds token type 0. The reference normalizes x + row.
-  it.for(
-    (['f32', 'f16'] as const).flatMap((dtype) =>
-      [false, true].flatMap((bias) =>
-        [
-          { name: 'first row', rows: 4, cols: 65, tableRows: 2, row: 0 },
-          { name: 'last row', rows: 3, cols: 7, tableRows: 3, row: 2 },
-          { name: 'MiniLM width', rows: 128, cols: 384, tableRows: 2, row: 0 },
-        ].map((shape) => ({ dtype, bias, ...shape })),
-      ),
-    ),
-  )(
-    '$dtype adds the $name of a table, bias $bias: [$rows, $cols]',
-    async ({ dtype, bias, rows, cols, tableRows, row }, ctx) => {
-      if (dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
-      const round = dtype === 'f16' ? roundF16 : (v: Float32Array) => v;
-      const x = round(randomF32(rows * cols, 1));
-      const table = round(randomF32(tableRows * cols, 4));
-      const weight = round(randomF32(cols, 2));
-      const b = bias ? round(randomF32(cols, 3)) : undefined;
-      const meta = (r: number, n: number) => ({ ...matrix(r, n), dtype });
-      const got = await toArray(
-        layerNorm(
-          upload(root, x, meta(rows, cols)),
-          upload(root, weight, meta(1, cols)),
-          1e-5,
-          b && upload(root, b, meta(1, cols)),
-          { addRow: { table: upload(root, table, meta(tableRows, cols)), row } },
-        ),
-        ex,
-      );
-      // x + row in f64, as the kernel sums in f32 before rounding anything.
-      const shifted = new Float64Array(rows * cols);
-      for (let r = 0; r < rows; r++) {
-        for (let j = 0; j < cols; j++) {
-          shifted[r * cols + j] = x[r * cols + j]! + table[row * cols + j]!;
-        }
-      }
-      const want = layerNormRef(Float32Array.from(shifted), weight, rows, cols, 1e-5, b);
-      expectClose(got, want, TOLERANCE[dtype]);
-    },
-  );
-
   it('runs past 2^24 elements', async () => {
     const rows = 4100;
     const cols = 4096;

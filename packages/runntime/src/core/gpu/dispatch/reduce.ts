@@ -71,38 +71,24 @@ export const meanSpec = defineSpec({
 });
 
 export const layerNormSpec = defineSpec({
-  // An added row rides attrs, and its table is the last input.
-  attrs: (p) => {
-    const addRow = p.attrs?.[0];
-    return { eps: p.scalar!, hasBias: p.inputs.length > (addRow === undefined ? 2 : 3), addRow };
-  },
-  cfg: (_node, attrs) => ({ addRow: attrs.addRow !== undefined }),
-  pipeline: (root, dtype, cfg) => createLayerNormPipeline(root, elemFor(dtype), cfg.addRow),
+  attrs: (p) => ({ eps: p.scalar!, hasBias: p.inputs.length > 2 }),
+  cfg: () => undefined,
+  pipeline: (root, dtype) => createLayerNormPipeline(root, elemFor(dtype)),
   encode: ({ node, attrs, pipeline, inputs, out, ctx }) => {
     // An hwc4 image is one row per pixel: the op lets in whole channel blocks only.
     const cols = node.shape.dims![node.shape.layout === 'hwc4' ? 0 : 1]!;
     const rows = node.shape.elems / cols;
     const dtype = node.shape.dtype;
     const bias = attrs.hasBias ? narrowFloat(inputs[2]!, dtype) : ctx.dummy(floatDtype(dtype));
-    const { addRow } = attrs;
-    const table =
-      addRow === undefined ? ctx.dummy(floatDtype(dtype)) : narrowFloat(inputs.at(-1)!, dtype);
     return [
       layerNormHandle(
         ctx.root,
         pipeline,
-        {
-          rows,
-          cols,
-          eps: attrs.eps,
-          hasBias: attrs.hasBias ? 1 : 0,
-          addRowOffset: (addRow ?? 0) * cols,
-        },
+        { rows, cols, eps: attrs.eps, hasBias: attrs.hasBias ? 1 : 0 },
         {
           x: narrowFloat(inputs[0]!, dtype),
           weight: narrowFloat(inputs[1]!, dtype),
           bias,
-          addRow: table,
           out: narrowFloat(out, dtype),
         },
         elemFor(dtype),
