@@ -101,6 +101,16 @@ describe('benchResultProblems', () => {
       want: ['result.model is not a non-empty string'],
     },
     {
+      name: 'a model that is a path',
+      json: withValue(['model'], '../whisper'),
+      want: ['result.model is not a name of letters, digits, - and _'],
+    },
+    {
+      name: 'a model with a line break after it',
+      json: withValue(['model'], 'whisper\n'),
+      want: ['result.model is not a name of letters, digits, - and _'],
+    },
+    {
       name: 'a machine of spaces',
       json: withValue(['machine'], '  '),
       want: ['result.machine is not a non-empty string'],
@@ -202,12 +212,22 @@ describe('benchResultProblems', () => {
     {
       name: 'digits that are not whole',
       json: withValue([...METRICS, 0, 'digits'], 1.5),
-      want: [`${first}.metrics[0].digits is not a whole number from 0`],
+      want: [`${first}.metrics[0].digits is not a whole number from 0 to 6`],
     },
     {
       name: 'negative digits',
       json: withValue([...METRICS, 0, 'digits'], -1),
-      want: [`${first}.metrics[0].digits is not a whole number from 0`],
+      want: [`${first}.metrics[0].digits is not a whole number from 0 to 6`],
+    },
+    {
+      name: 'more digits than a value is printed with',
+      json: withValue([...METRICS, 0, 'digits'], 7),
+      want: [`${first}.metrics[0].digits is not a whole number from 0 to 6`],
+    },
+    {
+      name: 'a value below 0',
+      json: withValue([...ROWS, 0, 'values', 'realtime'], -0.5),
+      want: [`${first}.rows[0].values.realtime is not a finite number from 0`],
     },
     {
       name: 'a metric that says neither higher nor lower',
@@ -257,18 +277,18 @@ describe('benchResultProblems', () => {
     {
       name: 'a metric the row has no value for',
       json: without([...ROWS, 1, 'values', 'msPerToken']),
-      want: [`${first}.rows[1].values.msPerToken is not a finite number`],
+      want: [`${first}.rows[1].values.msPerToken is not a finite number from 0`],
     },
     {
       // A JSON file holds 1e999, which parses to Infinity.
       name: 'a value past the largest number',
       json: withValue([...ROWS, 0, 'values', 'realtime'], Infinity),
-      want: [`${first}.rows[0].values.realtime is not a finite number`],
+      want: [`${first}.rows[0].values.realtime is not a finite number from 0`],
     },
     {
       name: 'a value that is a string',
       json: withValue([...ROWS, 0, 'values', 'realtime'], '72.8'),
-      want: [`${first}.rows[0].values.realtime is not a finite number`],
+      want: [`${first}.rows[0].values.realtime is not a finite number from 0`],
     },
     {
       // `values.constructor` is Object.prototype's when the row has none.
@@ -276,9 +296,9 @@ describe('benchResultProblems', () => {
       json: withValue([...METRICS, 1, 'id'], 'constructor'),
       want: [
         `${first}.rows[0].values.msPerToken is not a field of the format`,
-        `${first}.rows[0].values.constructor is not a finite number`,
+        `${first}.rows[0].values.constructor is not a finite number from 0`,
         `${first}.rows[1].values.msPerToken is not a field of the format`,
-        `${first}.rows[1].values.constructor is not a finite number`,
+        `${first}.rows[1].values.constructor is not a finite number from 0`,
       ],
     },
     {

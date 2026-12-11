@@ -173,7 +173,8 @@ export function comparisonProblems<In, Out>(
 /** The row of an adapter measured under `spec`: its numbers and its check,
  *  or `failed:` and the first line of why, with the `error` itself, when the
  *  adapter threw or outlived `limits`, its values are not one finite number
- *  per metric or its check does not say what it held and how it came out. */
+ *  from 0 per metric or its check does not say what it held and how it came
+ *  out. */
 export async function benchRow<In, Out>(
   adapter: BenchAdapter<In, Out>,
   spec: ComparisonSpec<In, Out>,
@@ -184,7 +185,7 @@ export async function benchRow<In, Out>(
     const values = spec.values(samples);
     const ids = spec.metrics.map((metric) => metric.id);
     const wrong = [...ids, ...Object.keys(values)].find(
-      (id) => !ids.includes(id) || !Number.isFinite(values[id]),
+      (id) => !ids.includes(id) || !Number.isFinite(values[id]) || values[id]! < 0,
     );
     if (wrong !== undefined) throw new Error(`the value of ${wrong} is not a metric's number`);
     const check = spec.check(samples);

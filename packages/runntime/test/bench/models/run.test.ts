@@ -238,6 +238,14 @@ describe('benchRow', () => {
       error: "the value of sum is not a metric's number",
     },
     {
+      name: 'a value is below 0',
+      adapter: doubler([]),
+      values: () => ({ sum: 12, third: -0.5 }),
+      check: spec.check,
+      reason: "failed: the value of third is not a metric's number",
+      error: "the value of third is not a metric's number",
+    },
+    {
       name: 'a metric has no value',
       adapter: doubler([]),
       values: () => ({ sum: 12 }),
