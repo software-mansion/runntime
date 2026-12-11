@@ -11,6 +11,7 @@ import {
   materialized,
   matrix,
   nn,
+  slice,
   uploadF32,
   type LazyStateDict,
   type Value,
@@ -58,11 +59,11 @@ class MinilmEmbeddings extends nn.Module<
       add(this.word_embeddings.forward(ids), this.position_embeddings.forward(positions)),
     );
   }
-  /** LayerNorm of the word and position sum plus token type 0, in its dispatch. */
+  /** LayerNorm of the word and position sum plus token type 0. */
   private normalize(x: Value): Value {
-    return this.LayerNorm.forward(x, {
-      addRow: { table: this.token_type_embeddings.weight.value, row: 0 },
-    });
+    // Row 0 of the token-type table, [1, hidden], broadcast over the tokens.
+    const tokenType = slice(this.token_type_embeddings.weight.value, 0, 0, 1);
+    return this.LayerNorm.forward(add(x, tokenType));
   }
 }
 
