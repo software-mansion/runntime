@@ -1,17 +1,21 @@
 /** `pnpm --filter runntime bench:report <model>.bench.json [-o <file>.html] [-b <ref>]`:
  *  writes the report of a model from its benchmark result, its parity
- *  manifests in `test/zoo/<model>`, their tables in `.parity/results` and
- *  the kernels this branch adds or changes since `-b`: the `main` of
- *  `origin` as last fetched, unless given.
+ *  manifests in `test/zoo/<model>`, their tables in `.parity/results`, the
+ *  kernels this branch adds or changes since `-b`, the `main` of `origin` as
+ *  last fetched unless given, and the kernel A/B `bench:ab` left in
+ *  `.bench`.
  *  Without `-o` the page is `<model>.report.html` next to the result. */
 import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
+  abElsewhere,
+  abUnfinished,
   branchKernelChanges,
   measuredElsewhere,
   parityFamilies,
   readBenchResult,
+  readKernelAb,
   reportHtml,
   writeReport,
 } from './report.ts';
@@ -52,7 +56,12 @@ try {
   const elsewhere = measuredElsewhere(result, kernels);
   if (elsewhere !== undefined) console.error(printable(`warning: ${elsewhere}`));
   if (kernels.commits === 0) console.error(`warning: no commit since ${kernels.base}`);
-  writeReport(out, reportHtml(result, families, kernels));
+  const ab = readKernelAb(pkg);
+  if (ab === undefined) console.error('warning: no run.json of bench:ab in .bench');
+  for (const warning of ab ? [abUnfinished(ab), abElsewhere(ab, kernels)] : []) {
+    if (warning !== undefined) console.error(printable(`warning: ${warning}`));
+  }
+  writeReport(out, reportHtml(result, families, kernels, ab));
   console.log(`wrote ${out}`);
 } catch (err) {
   console.error(printable(err instanceof Error ? err.message : String(err)));

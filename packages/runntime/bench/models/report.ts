@@ -1,11 +1,13 @@
 /** The report of a model as one HTML page: its benchmark result as bars and
- *  tables, its parity runs next to the tolerances they are held to, and the
- *  kernels and graph ops its branch adds or changes. The page is drawn by a
- *  pure function; the ones around it read its inputs and write it. */
+ *  tables, its parity runs next to the tolerances they are held to, the
+ *  kernels and graph ops its branch adds or changes, and the kernel A/B of
+ *  the branch. The page is drawn by a pure function; the ones around it read
+ *  its inputs and write it. */
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
   lstatSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -13,8 +15,10 @@ import {
 } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import type { ParityManifest, Threshold } from '../../test/parity/manifest.ts';
+import { caseCells, HEADER, type AbRun, type CaseResult, type Verdict } from '../stats.ts';
 import {
   benchResultProblems,
+  isFields,
   type BenchComparison,
   type BenchMetric,
   type BenchResult,
@@ -56,6 +60,16 @@ export interface KernelChanges {
   ops: SourceChange[];
   /** Kernel files of `src/zoo`: the kernels kept with a model. */
   zoo: SourceChange[];
+}
+
+/** A kernel A/B run, as `bench:ab` writes it to `.bench`. */
+export interface KernelAb {
+  /** What was compared. */
+  run: AbRun;
+  /** The cases of every kernel that ran. */
+  cases: CaseResult[];
+  /** The day of the run. */
+  day: string;
 }
 
 /** The characters a commit is printed with. */
@@ -322,6 +336,67 @@ function kernels(result: BenchResult, branch: KernelChanges): Html {
   `;
 }
 
+/** The commit a kernel A/B ran on, marked when it had changes on top. */
+const abHead = ({ head, dirty }: AbRun) => head + (dirty ? ' with uncommitted changes' : '');
+
+/** The warning for a kernel A/B that did not finish: a kernel that ran has
+ *  no case. */
+export function abUnfinished({ run, cases }: KernelAb): string | undefined {
+  const missing = run.kernels.filter((kernel) => !cases.some((c) => c.kernel === kernel));
+  if (missing.length === 0) return undefined;
+  return `The kernel A/B did not finish: no case of ${missing.join(', ')}. Its numbers do not cover them.`;
+}
+
+/** Why the kernel A/B may not be of `branch`, when it is not of the
+ *  branch's commit as committed. */
+export function abElsewhere({ run }: KernelAb, branch: KernelChanges): string | undefined {
+  if (!run.dirty && branch.head.startsWith(run.head)) return undefined;
+  return `The kernel A/B is of ${abHead(run)}, the branch is at ${branch.head.slice(0, SHORT)}: it may not be of this branch.`;
+}
+
+function kernelAb(ab: KernelAb | undefined, branch: KernelChanges): Html {
+  if (ab === undefined) {
+    return html`
+      <section>
+        <h2>Kernel A/B against the base</h2>
+        <p><em>No results: no run.json of bench:ab in .bench.</em></p>
+      </section>
+    `;
+  }
+  const { run, cases, day } = ab;
+  const warnings = [abUnfinished(ab), abElsewhere(ab, branch)].filter((w) => w !== undefined);
+  const slower = cases.filter((c) => c.comparison?.verdict === 'slower');
+  const differing = cases.filter((c) => c.comparison && c.maxAbsDiff !== 0);
+  const unmeasured = cases.filter((c) => !c.comparison);
+  return html`
+    <section>
+      <h2>Kernel A/B against the base</h2>
+      ${warnings.map((warning) => html`<p class="fail">${warning}</p>`)}
+      <p>
+        Results as of ${day}, from .bench: A is ${run.base} at ${run.baseCommit}, B is
+        ${abHead(run)}. Kernels run: ${run.kernels.join(', ')}.
+        ${run.leftOut.length === 0 ? '' : `Left out with -k: ${run.leftOut.join(', ')}.`}
+      </p>
+      <p>
+        Cases: ${cases.length}. Slower past the noise: ${slower.length}. With another output than A:
+        ${differing.length}. Not measured: ${unmeasured.length}.
+      </p>
+      <table>
+        <tr>
+          ${HEADER.map((column) => html`<th>${column}</th>`)}
+        </tr>
+        ${cases.map(
+          (c) => html`
+            <tr${slower.includes(c) ? new Html(' class="fail"') : ''}>
+              ${caseCells(c).map((cell) => html`<td>${cell}</td>`)}
+            </tr>
+          `,
+        )}
+      </table>
+    </section>
+  `;
+}
+
 const STYLE = `
   :root { color-scheme: light dark; --line: #8884; --bar: #8a8a8a; --ours: #2f6fed;
     --failed: #d33; }
@@ -340,11 +415,13 @@ const STYLE = `
 `;
 
 /** The page of a model: what was measured and on what, a section per
- *  comparison, its parity families, and the kernels of its branch. */
+ *  comparison, its parity families, the kernels of its branch and the kernel
+ *  A/B, when one was run. */
 export function reportHtml(
   result: BenchResult,
   parity: ParityFamily[],
   branch: KernelChanges,
+  ab?: KernelAb,
 ): string {
   const page = html`<!doctype html>
     <html lang="en">
@@ -377,7 +454,7 @@ export function reportHtml(
               : parity.map(family)
           }
         </section>
-        ${kernels(result, branch)}
+        ${kernels(result, branch)} ${kernelAb(ab, branch)}
       </body>
     </html>`;
   return `${page.text}\n`;
@@ -434,6 +511,72 @@ export async function parityFamilies(
       return { manifest, results };
     });
   return { manifests, families };
+}
+
+const isVerdict = (x: unknown): x is Verdict => x === 'faster' || x === 'slower' || x === 'same';
+
+/** `x` as a list of strings, or nothing when it is not one. */
+const namesOf = (x: unknown): string[] | undefined =>
+  Array.isArray(x) && x.every((name): name is string => typeof name === 'string') ? x : undefined;
+
+/** `x` as the description of a kernel A/B run, or nothing when it is not
+ *  one. */
+function abRun(x: unknown): AbRun | undefined {
+  if (!isFields(x)) return undefined;
+  const { base, baseCommit, head, dirty } = x;
+  const kernels = namesOf(x.kernels);
+  const leftOut = namesOf(x.leftOut);
+  if (typeof base !== 'string' || typeof baseCommit !== 'string') return undefined;
+  if (typeof head !== 'string' || typeof dirty !== 'boolean') return undefined;
+  if (kernels === undefined || leftOut === undefined) return undefined;
+  return { base, baseCommit, head, dirty, kernels, leftOut };
+}
+
+/** `x` as one case of a kernel A/B, or nothing when it is not one. */
+function abCase(x: unknown): CaseResult | undefined {
+  if (!isFields(x) || typeof x.kernel !== 'string' || typeof x.case !== 'string') return undefined;
+  const { kernel, case: name, note, comparison, maxAbsDiff } = x;
+  if (typeof note === 'string') return { kernel, case: name, note };
+  if (!isFields(comparison)) return undefined;
+  const { aUs, bUs, delta, noise, verdict } = comparison;
+  if (typeof aUs !== 'number' || typeof bUs !== 'number') return undefined;
+  if (typeof delta !== 'number' || typeof noise !== 'number' || !isVerdict(verdict)) {
+    return undefined;
+  }
+  // JSON has no Infinity: `bench:ab` writes it as null.
+  const diff = maxAbsDiff === null ? Infinity : maxAbsDiff;
+  if (typeof diff !== 'number') return undefined;
+  return { kernel, case: name, comparison: { aUs, bUs, delta, noise, verdict }, maxAbsDiff: diff };
+}
+
+/** The kernel A/B in `.bench` of the package at `pkg`, or nothing without
+ *  a `run.json`. Throws when a file there is not one `bench:ab` writes. */
+export function readKernelAb(pkg: string): KernelAb | undefined {
+  const file = `${pkg}/.bench/run.json`;
+  if (!existsSync(file)) return undefined;
+  const read = <T>(path: string, as: (json: unknown) => T | undefined): T => {
+    let json: unknown;
+    try {
+      json = JSON.parse(readFileSync(path, 'utf8'));
+    } catch {
+      throw new Error(`${path} is not a JSON file that can be read`);
+    }
+    const held = as(json);
+    if (held === undefined) throw new Error(`${path} is not a file of bench:ab`);
+    return held;
+  };
+  const results = `${pkg}/.bench/results`;
+  // A run that stops before its first kernel has no results directory.
+  const cases = (existsSync(results) ? readdirSync(results) : [])
+    .filter((name) => name.endsWith('.json'))
+    .sort()
+    .flatMap((name) =>
+      read(`${results}/${name}`, (json) => {
+        const rows = Array.isArray(json) ? json.map(abCase) : [undefined];
+        return rows.every((row) => row !== undefined) ? rows : undefined;
+      }),
+    );
+  return { run: read(file, abRun), cases, day: dayOf(statSync(file).mtime) };
 }
 
 /** Writes `page` to `path`. Throws for a path that is a link: the page

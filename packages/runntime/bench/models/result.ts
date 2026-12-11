@@ -82,9 +82,10 @@ const MODEL_NAME = /^[\w-]+$/;
 /** Whether `name` can be a result's `model`: letters, digits, `-` and `_`. */
 export const isModelName = (name: string): boolean => MODEL_NAME.test(name);
 
-type Fields = Record<string, unknown>;
+export type Fields = Record<string, unknown>;
 
-const isFields = (x: unknown): x is Fields =>
+/** Whether `x` is an object and not a list. */
+export const isFields = (x: unknown): x is Fields =>
   typeof x === 'object' && x !== null && !Array.isArray(x);
 
 const isText = (x: unknown): x is string => typeof x === 'string' && x.trim() !== '';
