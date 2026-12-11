@@ -166,6 +166,12 @@ export function tanh(x: Value): Value {
   return pending({ ...x.shape }, 'tanh', [x]);
 }
 
+/** out = eˣ, elementwise. */
+export function exp(x: Value): Value {
+  refuseHwc4('exp', x);
+  return pending({ ...x.shape }, 'exp', [x]);
+}
+
 /** out = x·Φ(x), elementwise. The exact-erf GELU. */
 export function gelu(x: Value): Value {
   return pending({ ...x.shape }, 'gelu', [x]);
