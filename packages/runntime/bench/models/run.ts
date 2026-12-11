@@ -7,11 +7,15 @@ import { benchResultProblems, type BenchMetric, type BenchRow } from './result.t
 /** One engine at one size and precision, as the benchmark of a model writes
  *  it. */
 export interface BenchAdapter<In, Out> {
-  /** Like `ruNNtime`, `transformers.js` or `ONNX Runtime`. */
+  /** Like `ruNNtime`, `transformers.js` or `ONNX Runtime`. Its version is in
+   *  the `engines` given to `modelBench`, under this name. ruNNtime's is the
+   *  commit of this checkout. */
   engine: string;
   /** Like `tiny`, for a model that comes in sizes. */
   size?: string;
-  /** Like `f16`, `int8` or `q4`. */
+  /** The engine's own name for the precision of its weights, like `f16`,
+   *  `int8` or `q4`. Not translated to a common name: `q4` of one engine and
+   *  `int4` of another are different weights. */
   precision: string;
   /** Loads the model. Not timed. */
   load(): Promise<void>;
