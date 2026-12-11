@@ -268,7 +268,8 @@ const CASES: LeakCase[] = [
     },
   },
   {
-    // The first call uploads the distance bias rows, dispose() frees them.
+    // The first call uploads the distance bias rows and frees relative_k_proj,
+    // dispose() frees the rows and is a no-op for relative_k_proj.
     name: 'EmbeddingGemma 2 audio tower',
     build(root) {
       const model = new EmbeddingGemma2AudioModel(TINY_EMBEDDINGGEMMA2_AUDIO);

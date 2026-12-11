@@ -11,7 +11,15 @@ import {
 import { encodeAudio, logMel } from '../../../src/zoo/embeddinggemma2/audioEncoder.ts';
 import { EmbeddingGemma2AudioModel } from '../../../src/zoo/embeddinggemma2/audioModel.ts';
 import { EMBEDDINGGEMMA2_TEXT } from '../../../src/zoo/embeddinggemma2/config.ts';
-import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../gpu.ts';
+import {
+  expectClose,
+  gpu,
+  liveBuffers,
+  randomF32,
+  requireFeature,
+  roundF16,
+  upload,
+} from '../../gpu.ts';
 import { checkpoint } from '../../core/weights/checkpoint.ts';
 import { loadRandomWeights } from '../randomWeights.ts';
 import { AUDIO, audioFile } from './towerCheckpoints.ts';
@@ -280,10 +288,13 @@ describe('EmbeddingGemma2AudioModel on the GPU', () => {
     const layers = random.audio_tower.layers.items;
     const spies = layers.map((layer) => vi.spyOn(layer, 'forward'));
     try {
+      // The first call frees relative_k_proj, so its weights are read before.
+      const weights = await Promise.all(
+        layers.map((layer) => toArray(layer.self_attn.relative_k_proj.weight.value, ex)),
+      );
       await encodeAudio(random, clip, ex);
       const positions = sinusoidRef();
-      for (const [index, layer] of layers.entries()) {
-        const weight = await toArray(layer.self_attn.relative_k_proj.weight.value, ex);
+      for (const [index, weight] of weights.entries()) {
         // Linear keeps W as [in, out]: rel[j, o] = Σ_i positions[j, i] · W[i, o].
         const want = new Float64Array(window * hidden);
         for (let j = 0; j < window; j++) {
@@ -304,37 +315,36 @@ describe('EmbeddingGemma2AudioModel on the GPU', () => {
     }
   });
 
-  it('runs no relative_k_proj matmul after the first call, with the tokens of one run every call', async () => {
+  it('frees relative_k_proj after the first call, with the tokens of the first call every call', async () => {
     const random = randomModel();
     const counts: number[] = [];
     const counted = gpuExecutor(root, { perf: { onSubmit: (n) => counts.push(n) } });
     const layers = random.audio_tower.layers.items;
+    const weights = layers.map((layer) =>
+      root.unwrap(layer.self_attn.relative_k_proj.weight.value.buffer),
+    );
     const matmuls = layers.map((layer) => vi.spyOn(layer.self_attn.relative_k_proj, 'forward'));
     try {
-      await encodeAudio(random, clip, counted);
+      const tokens = await encodeAudio(random, clip, counted);
       // The first call computes the bias rows in a submit of its own.
       expect(counts).toEqual([AUDIO.layers, expect.any(Number)]);
       const perCall = counts[1]!;
-      for (const matmul of matmuls) expect(matmul).toHaveBeenCalledTimes(1);
-
-      counts.length = 0;
-      const tokens = await encodeAudio(random, clip, counted);
-      expect(counts).toEqual([perCall]);
-      for (const matmul of matmuls) expect(matmul).toHaveBeenCalledTimes(1);
-
-      // Each layer with its relative_k_proj matmul back in the graph of the
-      // call: one more dispatch per layer, the same tokens.
-      const positions = random.audio_tower.relative_positions.table.value;
-      for (const layer of layers) {
-        const forward = layer.forward.bind(layer);
-        vi.spyOn(layer, 'forward').mockImplementation((x) =>
-          forward(x, layer.self_attn.relative_k_proj.forward(positions)),
-        );
+      const live = liveBuffers();
+      for (const [i, layer] of layers.entries()) {
+        expect(layer.self_attn.relative_k_proj.weight.loaded).toBe(false);
+        expect(live.has(weights[i]!)).toBe(false);
       }
-      counts.length = 0;
-      const perCallMatmul = await encodeAudio(random, clip, counted);
-      expect(counts).toEqual([perCall + AUDIO.layers]);
-      expectClose(tokens, perCallMatmul, { atol: 0, rtol: 0 });
+
+      for (let call = 0; call < 2; call++) {
+        counts.length = 0;
+        expectClose(await encodeAudio(random, clip, counted), tokens, { atol: 0, rtol: 0 });
+        expect(counts).toEqual([perCall]);
+      }
+      for (const matmul of matmuls) expect(matmul).toHaveBeenCalledTimes(1);
+      // The rows came from the weights of this load.
+      await expect(random.loadStateDict(sd, { root })).rejects.toThrow(
+        'dispose() before loading again',
+      );
     } finally {
       random.dispose();
       counted.dispose();
