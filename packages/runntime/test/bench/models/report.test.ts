@@ -21,12 +21,16 @@ import {
   parityFamilies,
   readBenchResult,
   readKernelAb,
+  readWeights,
   reportHtml,
   sourceChanges,
+  weightsFiles,
   writeReport,
   type KernelAb,
+  type HubRepo,
   type KernelChanges,
   type ParityFamily,
+  type Weights,
 } from '../../../bench/models/report.ts';
 import type { BenchResult, BenchRow } from '../../../bench/models/result.ts';
 import type { AbRun, CaseResult } from '../../../bench/stats.ts';
@@ -101,6 +105,8 @@ const NO_KERNELS: KernelChanges = {
   zoo: [],
 };
 
+const NO_WEIGHTS: Weights = { code: 'MIT', files: [], repos: [] };
+
 /** `html` with the space between and around its tags gone. */
 const tight = (html: string) => html.replace(/\s*(<[^>]+>)\s*/g, '$1').replace(/\s+/g, ' ');
 
@@ -110,7 +116,7 @@ const bar = (name: string, kind: string, width: string, value: string) =>
 
 describe('reportHtml', () => {
   it('names the model, the day, the machine, the browser and the engine versions', () => {
-    const page = tight(reportHtml(resultOf([]), [], NO_KERNELS));
+    const page = tight(reportHtml(resultOf([]), [], NO_KERNELS, NO_WEIGHTS));
     expect(page).toContain('<title>whisper report</title>');
     expect(page).toContain('<h1>whisper<small>2026-12-10</small></h1>');
     expect(page).toContain('<p>Apple M2 Pro, 16 GB. Chromium 156, WebGPU on apple metal-3.</p>');
@@ -122,7 +128,7 @@ describe('reportHtml', () => {
       { engine: 'ruNNtime', size: 'tiny', precision: 'f16', values: { ms: 12.34 }, check: passed },
       { engine: 'ONNX Runtime', precision: 'q4', values: { ms: 49.36 }, check: passed },
     ];
-    const page = tight(reportHtml(resultOf(rows), [], NO_KERNELS));
+    const page = tight(reportHtml(resultOf(rows), [], NO_KERNELS, NO_WEIGHTS));
     expect(page).toContain('<h3>Encoder<small>lower is better</small></h3>');
     // 12.34 / 49.36 is a quarter.
     expect(page).toContain(bar('ruNNtime tiny f16', 'bar ours', '25.00', '12.3 ms'));
@@ -142,7 +148,7 @@ describe('reportHtml', () => {
       digits: 0,
       better: 'higher',
     });
-    const page = tight(reportHtml(result, [], NO_KERNELS));
+    const page = tight(reportHtml(result, [], NO_KERNELS, NO_WEIGHTS));
     expect(page).toContain(bar('ruNNtime f16', 'bar ours', '25.00', '10.0 ms'));
     expect(page).toContain('<h3>× realtime<small>higher is better</small></h3>');
     expect(page).toContain(bar('ruNNtime f16', 'bar ours', '100.00', '80×'));
@@ -163,7 +169,7 @@ describe('reportHtml', () => {
         check: { what: 'the text differs', passed: false },
       },
     ];
-    const page = tight(reportHtml(resultOf(rows), [], NO_KERNELS));
+    const page = tight(reportHtml(resultOf(rows), [], NO_KERNELS, NO_WEIGHTS));
     expect(page).toContain(bar('ruNNtime f16', 'bar ours', '50.00', '20.0 ms'));
     // Longer than the scale: as long as the longest.
     expect(page).toContain(
@@ -187,6 +193,7 @@ describe('reportHtml', () => {
       ),
       [],
       NO_KERNELS,
+      NO_WEIGHTS,
     );
     expect(page.match(/style="width: [^%]+%/g)).toEqual(rows.map(() => 'style="width: 0.00%'));
   });
@@ -195,7 +202,7 @@ describe('reportHtml', () => {
     const rows: BenchRow[] = [
       { engine: 'ONNX Runtime', precision: 'q4', notMeasured: 'failed: device lost' },
     ];
-    const page = tight(reportHtml(resultOf(rows), [], NO_KERNELS));
+    const page = tight(reportHtml(resultOf(rows), [], NO_KERNELS, NO_WEIGHTS));
     expect(page).toContain('<span>ONNX Runtime q4</span><em>failed: device lost</em>');
     expect(page).toContain('<td>q4</td><td colspan="2"><em>failed: device lost</em></td>');
   });
@@ -217,7 +224,7 @@ describe('reportHtml', () => {
       row: '<td>ruNNtime</td><td>f16</td><td>1.0 ms</td>',
     },
   ])('has $name', ({ rows, head, row }) => {
-    const page = tight(reportHtml(resultOf(rows), [], NO_KERNELS));
+    const page = tight(reportHtml(resultOf(rows), [], NO_KERNELS, NO_WEIGHTS));
     expect(page).toContain(head);
     expect(page).toContain(row);
   });
@@ -226,7 +233,7 @@ describe('reportHtml', () => {
     const result = resultOf([]);
     result.comparisons[0]!.method = 'Four clips.\nThe median.';
     result.comparisons[0]!.note = 'ONNX Runtime has no int8 file.';
-    const page = reportHtml(result, [], NO_KERNELS);
+    const page = reportHtml(result, [], NO_KERNELS, NO_WEIGHTS);
     expect(page).toContain('<p class="text">Four clips.\nThe median.</p>');
     expect(page).toContain('<p class="text">ONNX Runtime has no int8 file.</p>');
     expect(page).toContain('.text { white-space: pre-line; }');
@@ -296,7 +303,7 @@ describe('reportHtml', () => {
       ops: [{ path: mark(), change: 'added' }],
       zoo: [{ path: mark(), change: 'removed' }],
     };
-    const page = reportHtml(result, [marked, unreadable, missing], kernels);
+    const page = reportHtml(result, [marked, unreadable, missing], kernels, NO_WEIGHTS);
     expect(page).not.toContain('<x-');
     // Every mark is on the page, escaped. The threshold's two are there
     // once for the threshold and once for the margin of each family.
@@ -305,13 +312,13 @@ describe('reportHtml', () => {
   });
 
   it('lets the page load nothing and run no script', () => {
-    expect(reportHtml(resultOf([]), [], NO_KERNELS)).toContain(
+    expect(reportHtml(resultOf([]), [], NO_KERNELS, NO_WEIGHTS)).toContain(
       `content="default-src 'none'; style-src 'unsafe-inline'"`,
     );
   });
 
   it("states a family's reference, inputs, settings, tolerances and near-tie margins", () => {
-    const page = tight(reportHtml(resultOf([]), [family], NO_KERNELS));
+    const page = tight(reportHtml(resultOf([]), [family], NO_KERNELS, NO_WEIGHTS));
     expect(page).toContain(
       '<h3>whisper-tiny</h3><p>Against openai/whisper-tiny at 169d4a43 in f32, on 40 inputs (CC BY 4.0): LibriSpeech test-clean.</p><p>Settings: maxSeconds 30.</p>',
     );
@@ -328,7 +335,7 @@ describe('reportHtml', () => {
   });
 
   it('turns the table of a parity run on its side, under the day of its file', () => {
-    const page = tight(reportHtml(resultOf([]), [family], NO_KERNELS));
+    const page = tight(reportHtml(resultOf([]), [family], NO_KERNELS, NO_WEIGHTS));
     expect(page).toContain(
       '<p>Results as of 2026-12-08, from whisper-tiny.md in .parity/results.</p>',
     );
@@ -365,7 +372,7 @@ describe('reportHtml', () => {
       text: unreadable,
     },
   ])('says so for $name', ({ parity, text }) => {
-    expect(tight(reportHtml(resultOf([]), parity, NO_KERNELS))).toContain(
+    expect(tight(reportHtml(resultOf([]), parity, NO_KERNELS, NO_WEIGHTS))).toContain(
       `<p><em>${text}</em></p>`,
     );
   });
@@ -374,20 +381,25 @@ describe('reportHtml', () => {
 describe('the kernels of a report', () => {
   it('lists the files of each kind with what the branch does to them', () => {
     const page = tight(
-      reportHtml(resultOf([]), [], {
-        ...NO_KERNELS,
-        core: [
-          { path: 'src/core/kernels/conv/conv1d.ts', change: 'changed' },
-          { path: 'src/core/kernels/gated.ts', change: 'moved', from: 'src/core/kernels/glu.ts' },
-          {
-            path: 'src/core/kernels/norm.ts',
-            change: 'moved and changed',
-            from: 'src/core/kernels/rms.ts',
-          },
-        ],
-        routes: [{ path: 'src/core/gpu/dispatch/conv.ts', change: 'changed' }],
-        zoo: [{ path: 'src/zoo/whisper/logMel.ts', change: 'added' }],
-      }),
+      reportHtml(
+        resultOf([]),
+        [],
+        {
+          ...NO_KERNELS,
+          core: [
+            { path: 'src/core/kernels/conv/conv1d.ts', change: 'changed' },
+            { path: 'src/core/kernels/gated.ts', change: 'moved', from: 'src/core/kernels/glu.ts' },
+            {
+              path: 'src/core/kernels/norm.ts',
+              change: 'moved and changed',
+              from: 'src/core/kernels/rms.ts',
+            },
+          ],
+          routes: [{ path: 'src/core/gpu/dispatch/conv.ts', change: 'changed' }],
+          zoo: [{ path: 'src/zoo/whisper/logMel.ts', change: 'added' }],
+        },
+        NO_WEIGHTS,
+      ),
     );
     const head = '<table><tr><th>File</th><th>Change</th></tr>';
     expect(page).toContain(
@@ -406,12 +418,12 @@ describe('the kernels of a report', () => {
   });
 
   it('counts one commit as one', () => {
-    const page = tight(reportHtml(resultOf([]), [], { ...NO_KERNELS, commits: 1 }));
+    const page = tight(reportHtml(resultOf([]), [], { ...NO_KERNELS, commits: 1 }, NO_WEIGHTS));
     expect(page).toContain('moves in its 1 commit since it left main at 1b8a3e63.</p>');
   });
 
   it('has no list for a branch with no commit since the base, and says so', () => {
-    const page = tight(reportHtml(resultOf([]), [], { ...NO_KERNELS, commits: 0 }));
+    const page = tight(reportHtml(resultOf([]), [], { ...NO_KERNELS, commits: 0 }, NO_WEIGHTS));
     expect(page).toContain(
       '<h2>Kernels and graph ops</h2><p><em>The branch at 37564006 has no commit since main at 1b8a3e63: no file to list.</em></p></section>',
     );
@@ -420,7 +432,9 @@ describe('the kernels of a report', () => {
   describe('measuredElsewhere', () => {
     it('is nothing for a result of the commit the lists are of', () => {
       expect(measuredElsewhere(resultOf([]), NO_KERNELS)).toBeUndefined();
-      expect(reportHtml(resultOf([]), [], NO_KERNELS)).not.toContain('The benchmark is of');
+      expect(reportHtml(resultOf([]), [], NO_KERNELS, NO_WEIGHTS)).not.toContain(
+        'The benchmark is of',
+      );
     });
 
     it.each<{ name: string; engines: Record<string, string>; of: string }>([
@@ -439,7 +453,7 @@ describe('the kernels of a report', () => {
       const result = resultOf([], { engines });
       const text = `The benchmark is of ${of}, the lists are of 37564006: they may not be of what was measured.`;
       expect(measuredElsewhere(result, NO_KERNELS)).toBe(text);
-      expect(tight(reportHtml(result, [], NO_KERNELS))).toContain(
+      expect(tight(reportHtml(result, [], NO_KERNELS, NO_WEIGHTS))).toContain(
         `<h2>Kernels and graph ops</h2><p><em>${text}</em></p>`,
       );
     });
@@ -812,7 +826,7 @@ const abOf = (run: Partial<AbRun> = {}, cases = AB_CASES): KernelAb => ({
 
 describe('the kernel A/B of a report', () => {
   const section = (ab?: KernelAb) => {
-    const page = tight(reportHtml(resultOf([]), [], NO_KERNELS, ab));
+    const page = tight(reportHtml(resultOf([]), [], NO_KERNELS, NO_WEIGHTS, ab));
     return page.slice(page.indexOf('<h2>Kernel A/B against the base</h2>'));
   };
 
@@ -911,6 +925,163 @@ describe('the kernel A/B of a report', () => {
       expect(section(abOf(run))).toContain(
         `<h2>Kernel A/B against the base</h2><p class="fail">${text}</p><p>Results as of`,
       );
+    });
+  });
+});
+
+const HUB = 'https://huggingface.co/software-mansion/runntime-whisper/resolve/main';
+
+describe('the weights of a report', () => {
+  const section = (weights: Weights) => {
+    const page = tight(reportHtml(resultOf([]), [], NO_KERNELS, weights));
+    return page.slice(page.indexOf('<h2>Weights and licenses</h2>'), page.indexOf('<h2>Kernels'));
+  };
+  const row = (cells: string[]) => `<tr>${cells.map((c) => `<td>${c}</td>`).join('')}</tr>`;
+  const whisper: HubRepo = {
+    repo: 'software-mansion/runntime-whisper',
+    revision: 'main',
+    commit: '50c213cf94fa6587aabdb8b32c725f45aa1a5c7c',
+    license: 'apache-2.0',
+    sizes: { 'tiny/f16/model.safetensors': 75_540_168 },
+  };
+
+  it('has the license of the code, and says so for a model with no weights file', () => {
+    expect(section(NO_WEIGHTS)).toBe(
+      [
+        '<h2>Weights and licenses</h2>',
+        '<p>The code of the library: MIT, as its package.json states.</p>',
+        '<p><em>No weights file: no parity variant to name one.</em></p></section><section>',
+      ].join(''),
+    );
+  });
+
+  it.each<{ name: string; url: string; repos: HubRepo[]; cells: string[] }>([
+    {
+      name: 'the megabytes of a file the Hub lists',
+      url: `${HUB}/tiny/f16/model.safetensors`,
+      repos: [whisper],
+      cells: ['software-mansion/runntime-whisper at main', 'tiny/f16/model.safetensors', '75.5 MB'],
+    },
+    {
+      name: 'that a file is not among those the Hub lists',
+      url: `${HUB}/tiny/q4/model.safetensors`,
+      repos: [whisper],
+      cells: [
+        'software-mansion/runntime-whisper at main',
+        'tiny/q4/model.safetensors',
+        'not in the repository',
+      ],
+    },
+    {
+      name: 'no size from the file list of another revision',
+      url: `${HUB.replace('main', 'e0d9ccd2')}/tiny/f16/model.safetensors`,
+      repos: [whisper],
+      cells: [
+        'software-mansion/runntime-whisper at e0d9ccd2',
+        'tiny/f16/model.safetensors',
+        'not read',
+      ],
+    },
+    {
+      name: 'that the repository was not read',
+      url: `${HUB}/tiny/f16/model.safetensors`,
+      repos: [{ repo: whisper.repo, revision: 'main', notRead: 'HTTP 404' }],
+      cells: [
+        'software-mansion/runntime-whisper at main',
+        'tiny/f16/model.safetensors',
+        'not read',
+      ],
+    },
+    {
+      name: 'that a file is not on the Hub',
+      url: 'whisper-tiny.safetensors',
+      repos: [],
+      cells: ['', 'whisper-tiny.safetensors', 'not a file on the Hub'],
+    },
+    {
+      name: 'that a file under another address of the Hub is not one of its repositories',
+      url: 'https://huggingface.co/api/models/a/b/resolve/main/x',
+      repos: [],
+      cells: ['', 'https://huggingface.co/api/models/a/b/resolve/main/x', 'not a file on the Hub'],
+    },
+  ])('gives a weights file $name', ({ url, repos, cells }) => {
+    const files = [{ family: 'whisper-tiny', variant: 'F16', url }];
+    expect(section({ code: 'MIT', files, repos })).toContain(
+      `<th>File</th><th>Size</th></tr>${row(['whisper-tiny', 'F16', ...cells])}</table>`,
+    );
+  });
+
+  it('has the license of each repository, or that it states none or was not read', () => {
+    const files = [{ family: 'whisper-tiny', variant: 'F16', url: `${HUB}/x` }];
+    const repos: HubRepo[] = [
+      whisper,
+      { repo: 'software-mansion/Reverb-TTS', revision: 'main', commit: 'e0d9ccd2', sizes: {} },
+      { repo: 'software-mansion/versorMT-EU10', revision: 'main', notRead: 'HTTP 404' },
+    ];
+    expect(section({ code: 'MIT', files, repos })).toContain(
+      [
+        '<table><tr><th>Repository</th><th>Commit</th><th>License on the Hub</th></tr>',
+        row(['software-mansion/runntime-whisper at main', '50c213cf', 'apache-2.0']),
+        row(['software-mansion/Reverb-TTS at main', 'e0d9ccd2', '<em>none stated</em>']),
+        row(['software-mansion/versorMT-EU10 at main', '', '<em>not read: HTTP 404</em>']),
+        '</table></section>',
+      ].join(''),
+    );
+  });
+
+  it('reads no size from a file named like a part of every object', () => {
+    const files = [{ family: 'f', variant: 'v', url: `${HUB}/constructor` }];
+    expect(section({ code: 'MIT', files, repos: [whisper] })).toContain('not in the repository');
+  });
+
+  it('writes no string of the weights as markup', () => {
+    const markup = '<b>&"\'';
+    const page = section({
+      code: markup,
+      files: [{ family: markup, variant: markup, url: markup }],
+      repos: [
+        { repo: markup, revision: markup, commit: markup, license: markup, sizes: {} },
+        { repo: markup, revision: markup, notRead: markup },
+      ],
+    });
+    expect(page).not.toContain(markup);
+    // Eleven times: the code, 3 for the file, 4 for the repository that was
+    // read and 3 for the one that was not.
+    expect(page.split('&lt;b&gt;&amp;&quot;&#39;')).toHaveLength(12);
+  });
+
+  describe('weightsFiles', () => {
+    it('is every safetensors file of every variant of every family, under whichever field', () => {
+      // A `models` entry has more file fields than the manifest type names.
+      const reverbLike = {
+        modelPath: 't.safetensors',
+        visionPath: 'v.safetensors',
+        codecPath: 'c.safetensors',
+        tokenizerPath: 'tokenizer.json',
+        dtype: 'f32',
+      } as const;
+      const towers: ParityFamily = {
+        manifest: {
+          ...family.manifest,
+          family: 'gemma',
+          variants: [
+            {
+              name: 'F32',
+              config: reverbLike,
+              thresholds: {},
+            },
+            { name: 'F16', config: { modelPath: 'h.safetensors' }, thresholds: {} },
+          ],
+        },
+      };
+      expect(weightsFiles([family, towers])).toEqual([
+        { family: 'whisper-tiny', variant: 'F16', url: 'whisper-tiny.safetensors' },
+        { family: 'gemma', variant: 'F32', url: 't.safetensors' },
+        { family: 'gemma', variant: 'F32', url: 'v.safetensors' },
+        { family: 'gemma', variant: 'F32', url: 'c.safetensors' },
+        { family: 'gemma', variant: 'F16', url: 'h.safetensors' },
+      ]);
+      expect(weightsFiles([])).toEqual([]);
     });
   });
 });
@@ -1085,6 +1256,160 @@ describe('the files of a report', () => {
       run('ab-bad-cases');
       const path = file('ab-bad-cases/.bench/results/conv.json', text);
       expect(() => readKernelAb(pkg('ab-bad-cases'))).toThrow(`${path} is not a`);
+    });
+  });
+
+  describe('readWeights', () => {
+    afterEach(() => vi.unstubAllGlobals());
+    const pkg = join(root, 'licensed');
+    file('licensed/package.json', JSON.stringify({ name: 'runntime', license: 'MIT' }));
+    const families = (...urls: string[]): ParityFamily[] => [
+      {
+        manifest: {
+          ...family.manifest,
+          variants: urls.map((modelPath, i) => ({
+            name: `V${i}`,
+            config: { modelPath },
+            thresholds: {},
+          })),
+        },
+      },
+    ];
+    /** Stubs the Hub: `answer` replies to each request. Returns the URLs
+     *  requested. */
+    const hub = (answer: (url: string) => Response | Promise<Response>) => {
+      const asked: string[] = [];
+      vi.stubGlobal('fetch', async (url: string) => {
+        asked.push(url);
+        return answer(url);
+      });
+      return asked;
+    };
+    const api = 'https://huggingface.co/api/models/software-mansion/runntime-whisper/revision';
+
+    it('asks the Hub once for each repository and revision, and for no other file', async () => {
+      const asked = hub((url) =>
+        Response.json({
+          sha: 'c0ffee',
+          cardData: url.includes('/main?') ? { license: 'apache-2.0' } : { license: ['mit'] },
+          siblings: [
+            { rfilename: 'tiny/f16/model.safetensors', size: 75_540_168 },
+            { rfilename: 'README.md' },
+            { rfilename: 'broken.safetensors', size: -5 },
+            { rfilename: 'endless.safetensors', size: 1.5 },
+            'tokenizer.json',
+          ],
+        }),
+      );
+      const pinned = HUB.replace('main', 'e0d9ccd2');
+      const weights = await readWeights(
+        families(
+          `${HUB}/tiny/f16/model.safetensors`,
+          `${HUB}/tiny/int8/model.safetensors`,
+          `${pinned}/x.safetensors`,
+          'local.safetensors',
+        ),
+        pkg,
+      );
+      expect(asked).toEqual([`${api}/main?blobs=true`, `${api}/e0d9ccd2?blobs=true`]);
+      const sizes = { 'tiny/f16/model.safetensors': 75_540_168 };
+      expect(weights.code).toBe('MIT');
+      expect(weights.files).toHaveLength(4);
+      // Strict: a file with an invalid size is no key, and a license that
+      // is not a string is no field.
+      expect(weights.repos).toStrictEqual([
+        {
+          repo: 'software-mansion/runntime-whisper',
+          revision: 'main',
+          commit: 'c0ffee',
+          license: 'apache-2.0',
+          sizes,
+        },
+        {
+          repo: 'software-mansion/runntime-whisper',
+          revision: 'e0d9ccd2',
+          commit: 'c0ffee',
+          sizes,
+        },
+      ]);
+    });
+
+    it('names the license a card calls other', async () => {
+      hub(() =>
+        Response.json({
+          sha: 'c0ffee',
+          cardData: { license: 'other', license_name: 'flux-1-dev-non-commercial-license' },
+          siblings: [],
+        }),
+      );
+      const { repos } = await readWeights(families(`${HUB}/x.safetensors`), pkg);
+      expect(repos).toMatchObject([{ license: 'other: flux-1-dev-non-commercial-license' }]);
+    });
+
+    it('gives the Hub a limit of time', async () => {
+      const signals: unknown[] = [];
+      vi.stubGlobal('fetch', async (_: string, init?: RequestInit) => {
+        signals.push(init?.signal);
+        return Response.json({});
+      });
+      await readWeights(families(`${HUB}/x.safetensors`), pkg);
+      expect(signals).toEqual([expect.any(AbortSignal)]);
+    });
+
+    it.each([
+      {
+        name: 'answers with an error',
+        answer: () => new Response('', { status: 404 }),
+        why: /^HTTP 404$/,
+      },
+      {
+        name: 'keeps private or does not have',
+        answer: () => new Response('', { status: 401 }),
+        why: 'HTTP 401: private, or no such repository',
+      },
+      {
+        name: 'answers for with no commit',
+        answer: () => Response.json({ siblings: [] }),
+        why: 'not a model of the Hub',
+      },
+      {
+        name: 'answers with no model',
+        answer: () => Response.json({ error: 'x' }),
+        why: 'not a model of the Hub',
+      },
+      { name: 'answers with no JSON', answer: () => new Response('<html>'), why: /JSON/ },
+      {
+        name: 'cannot be reached',
+        answer: () => Promise.reject(new Error('fetch failed')),
+        why: 'fetch failed',
+      },
+    ])('says why for a repository the Hub $name', async ({ answer, why }) => {
+      hub(answer);
+      const { repos } = await readWeights(families(`${HUB}/x.safetensors`), pkg);
+      expect(repos).toEqual([
+        {
+          repo: 'software-mansion/runntime-whisper',
+          revision: 'main',
+          notRead: expect.stringMatching(why),
+        },
+      ]);
+    });
+
+    it('asks nothing for a model with no weights file on the Hub', async () => {
+      const asked = hub(() => Response.json({}));
+      expect(await readWeights(families('local.safetensors'), pkg)).toEqual({
+        code: 'MIT',
+        files: [{ family: 'whisper-tiny', variant: 'V0', url: 'local.safetensors' }],
+        repos: [],
+      });
+      expect(asked).toEqual([]);
+    });
+
+    it('throws for a package that states no license', async () => {
+      file('unlicensed/package.json', JSON.stringify({ name: 'runntime' }));
+      await expect(readWeights([], join(root, 'unlicensed'))).rejects.toThrow(
+        `${join(root, 'unlicensed')}/package.json states no license`,
+      );
     });
   });
 
