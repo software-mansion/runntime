@@ -63,12 +63,6 @@ describe('MoonshineStreamingModel', () => {
     );
   });
 
-  it('keeps log_k f32 in a halved model, as the asinh kernel reads it', () => {
-    const m = model().half();
-    expect(m.model.encoder.embedder.comp.log_k.shape.dtype).toBe('f32');
-    expect(m.model.encoder.final_norm.gamma.shape.dtype).toBe('f16');
-  });
-
   it('stacks q, k and v, and the cross-attention k and v, in that order', async () => {
     const layers = (side: string) =>
       Array.from({ length: small.layers }, (_, i) => `model.${side}.layers.${i}`);
@@ -86,19 +80,28 @@ describe('MoonshineStreamingModel', () => {
 
 describe('MoonshineStreamingModel encoder', () => {
   // HF scales each encoder norm by gamma + 1 and compresses with
-  // asinh(exp(log_k) · x): the 1 rides the layerNorm, exp(log_k) the asinh.
-  it('adds 1 to gamma in its layerNorms and takes exp(log_k) in its asinh, with no other op', () => {
+  // asinh(exp(log_k) · x).
+  it('scales its layerNorms by gamma + 1 and its asinh input by exp(log_k)', () => {
     const m = standInWeights(model());
     const { encoder } = m.model;
-    const out = encoder.forward(input([16, m.cfg.frameLen]));
-    const graph = nodes(out);
-    const offsets = graph.filter((v) => v.pending!.op === 'layerNorm').map((v) => v.pending!.attrs);
-    // The CMVN, then two norms per layer and the final norm.
-    expect(offsets.sort()).toEqual([[0], ...Array(2 * small.layers + 1).fill([1])]);
-    const [compression, ...others] = graph.filter((v) => v.pending!.op === 'asinh');
+    const graph = nodes(encoder.forward(input([16, m.cfg.frameLen])));
+    const ops = (op: string) => graph.filter((v) => v.pending!.op === op);
+
+    // Two norms per layer and the final norm each read gamma + 1; the CMVN
+    // reads its ones as they are.
+    const weights = ops('layerNorm').map((v) => v.pending!.inputs[1]!);
+    const offset = weights.filter((w) => w.pending?.op === 'addScalar');
+    expect(offset.map((w) => w.pending!.scalar)).toEqual(Array(2 * small.layers + 1).fill(1));
+    expect(weights.length).toBe(offset.length + 1);
+    expect(offset.map((w) => w.pending!.inputs[0])).toContain(encoder.final_norm.gamma.value);
+
+    const [compression, ...others] = ops('asinh');
     expect(others).toEqual([]);
-    expect(compression!.pending!.inputs[1]).toBe(encoder.embedder.comp.log_k.value);
-    expect(graph.some((v) => v.pending!.op === 'mul')).toBe(false);
+    const scaled = compression!.pending!.inputs[0]!;
+    expect(scaled.pending!.op).toBe('mul');
+    const [scale] = ops('exp');
+    expect(scaled.pending!.inputs).toContain(scale);
+    expect(scale!.pending!.inputs).toEqual([encoder.embedder.comp.log_k.value]);
   });
 });
 

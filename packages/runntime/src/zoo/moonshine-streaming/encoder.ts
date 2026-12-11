@@ -5,13 +5,12 @@
  *
  *  Module fields are named like the checkpoint. */
 
-import { chunk, gelu, layerNorm, nn, type Value } from '../../core/internal.ts';
+import { add, chunk, gelu, layerNorm, nn, type Value } from '../../core/internal.ts';
 import type { MoonshineStreamingConfig } from './config.ts';
 import { StreamingEmbedder } from './frontend.ts';
 
 /** HF's MoonshineStreamingLayerNorm: a bias-free LayerNorm scaled by
- *  gamma + 1. The checkpoint stores gamma, and the kernel adds the 1 in f32,
- *  so an f16 gamma keeps its low bits. */
+ *  gamma + 1. The checkpoint stores gamma. */
 class UnitOffsetLayerNorm extends nn.Module {
   readonly gamma: nn.Parameter;
   constructor(n: number) {
@@ -19,7 +18,7 @@ class UnitOffsetLayerNorm extends nn.Module {
     this.gamma = new nn.Parameter({ elems: n, dtype: 'f32', dims: [n] });
   }
   forward(x: Value): Value {
-    return layerNorm(x, this.gamma.value, undefined, undefined, { weightOffset: 1 });
+    return layerNorm(x, add(this.gamma.value, 1));
   }
 }
 
