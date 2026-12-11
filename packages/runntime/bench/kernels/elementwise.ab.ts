@@ -103,21 +103,6 @@ abSuite('elementwise', [
   },
   unary('asinh, streaming frontend [500,80]', 500, 80, 'f32', (version, x) => version.lib.asinh(x)),
   {
-    name: 'asinh with logScale, streaming frontend [500,80]',
-    build: (version) => {
-      const x = randMat(version, 500, 80);
-      const logScale = Math.log(2);
-      const logScaleValue = version.upload(new Float32Array([logScale]), mat(1, 1));
-      const scaled = () => version.lib.asinh(x, { logScale: logScaleValue });
-      // A base without logScale ignores it and reads only x. It runs the path
-      // the frontend used before, mul by exp(logScale) and then asinh, so the
-      // row also shows the dispatch the option saves.
-      if (scaled().pending?.inputs.length === 2) return scaled;
-      const scale = version.upload(new Float32Array([Math.exp(logScale)]), mat(1, 1));
-      return () => version.lib.asinh(version.lib.mul(x, scale));
-    },
-  },
-  {
     name: 'elu, Higgs semantic encoder [250,768]',
     build: (version) => {
       const x = randMat(version, 250, 768);
