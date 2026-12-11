@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
@@ -10,12 +11,17 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  branchKernelChanges,
+  kernelChanges,
+  measuredElsewhere,
   parityFamilies,
   readBenchResult,
   reportHtml,
+  sourceChanges,
   writeReport,
+  type KernelChanges,
   type ParityFamily,
 } from '../../../bench/models/report.ts';
 import type { BenchResult, BenchRow } from '../../../bench/models/result.ts';
@@ -78,6 +84,18 @@ const family: ParityFamily = {
   results: { table: TABLE, day: '2026-12-08' },
 };
 
+/** The commit the result of `resultOf` is of. */
+const HEAD = '375640065f0c4d6f9a3e2b1c7d8e9f0a1b2c3d4e';
+const NO_KERNELS: KernelChanges = {
+  base: 'main at 1b8a3e63',
+  head: HEAD,
+  commits: 3,
+  core: [],
+  routes: [],
+  ops: [],
+  zoo: [],
+};
+
 /** `html` with the space between and around its tags gone. */
 const tight = (html: string) => html.replace(/\s*(<[^>]+>)\s*/g, '$1').replace(/\s+/g, ' ');
 
@@ -87,7 +105,7 @@ const bar = (name: string, kind: string, width: string, value: string) =>
 
 describe('reportHtml', () => {
   it('names the model, the day, the machine, the browser and the engine versions', () => {
-    const page = tight(reportHtml(resultOf([]), []));
+    const page = tight(reportHtml(resultOf([]), [], NO_KERNELS));
     expect(page).toContain('<title>whisper report</title>');
     expect(page).toContain('<h1>whisper<small>2026-12-10</small></h1>');
     expect(page).toContain('<p>Apple M2 Pro, 16 GB. Chromium 156, WebGPU on apple metal-3.</p>');
@@ -99,7 +117,7 @@ describe('reportHtml', () => {
       { engine: 'ruNNtime', size: 'tiny', precision: 'f16', values: { ms: 12.34 }, check: passed },
       { engine: 'ONNX Runtime', precision: 'q4', values: { ms: 49.36 }, check: passed },
     ];
-    const page = tight(reportHtml(resultOf(rows), []));
+    const page = tight(reportHtml(resultOf(rows), [], NO_KERNELS));
     expect(page).toContain('<h3>Encoder<small>lower is better</small></h3>');
     // 12.34 / 49.36 is a quarter.
     expect(page).toContain(bar('ruNNtime tiny f16', 'bar ours', '25.00', '12.3 ms'));
@@ -119,7 +137,7 @@ describe('reportHtml', () => {
       digits: 0,
       better: 'higher',
     });
-    const page = tight(reportHtml(result, []));
+    const page = tight(reportHtml(result, [], NO_KERNELS));
     expect(page).toContain(bar('ruNNtime f16', 'bar ours', '25.00', '10.0 ms'));
     expect(page).toContain('<h3>× realtime<small>higher is better</small></h3>');
     expect(page).toContain(bar('ruNNtime f16', 'bar ours', '100.00', '80×'));
@@ -140,7 +158,7 @@ describe('reportHtml', () => {
         check: { what: 'the text differs', passed: false },
       },
     ];
-    const page = tight(reportHtml(resultOf(rows), []));
+    const page = tight(reportHtml(resultOf(rows), [], NO_KERNELS));
     expect(page).toContain(bar('ruNNtime f16', 'bar ours', '50.00', '20.0 ms'));
     // Longer than the scale: as long as the longest.
     expect(page).toContain(
@@ -163,6 +181,7 @@ describe('reportHtml', () => {
         })),
       ),
       [],
+      NO_KERNELS,
     );
     expect(page.match(/style="width: [^%]+%/g)).toEqual(rows.map(() => 'style="width: 0.00%'));
   });
@@ -171,7 +190,7 @@ describe('reportHtml', () => {
     const rows: BenchRow[] = [
       { engine: 'ONNX Runtime', precision: 'q4', notMeasured: 'failed: device lost' },
     ];
-    const page = tight(reportHtml(resultOf(rows), []));
+    const page = tight(reportHtml(resultOf(rows), [], NO_KERNELS));
     expect(page).toContain('<span>ONNX Runtime q4</span><em>failed: device lost</em>');
     expect(page).toContain('<td>q4</td><td colspan="2"><em>failed: device lost</em></td>');
   });
@@ -193,7 +212,7 @@ describe('reportHtml', () => {
       row: '<td>ruNNtime</td><td>f16</td><td>1.0 ms</td>',
     },
   ])('has $name', ({ rows, head, row }) => {
-    const page = tight(reportHtml(resultOf(rows), []));
+    const page = tight(reportHtml(resultOf(rows), [], NO_KERNELS));
     expect(page).toContain(head);
     expect(page).toContain(row);
   });
@@ -202,7 +221,7 @@ describe('reportHtml', () => {
     const result = resultOf([]);
     result.comparisons[0]!.method = 'Four clips.\nThe median.';
     result.comparisons[0]!.note = 'ONNX Runtime has no int8 file.';
-    const page = reportHtml(result, []);
+    const page = reportHtml(result, [], NO_KERNELS);
     expect(page).toContain('<p class="text">Four clips.\nThe median.</p>');
     expect(page).toContain('<p class="text">ONNX Runtime has no int8 file.</p>');
     expect(page).toContain('.text { white-space: pre-line; }');
@@ -263,7 +282,16 @@ describe('reportHtml', () => {
       results: { table: '', day: '' },
     };
     const missing = { manifest: { ...marked.manifest, family: mark() } };
-    const page = reportHtml(result, [marked, unreadable, missing]);
+    const kernels: KernelChanges = {
+      base: mark(),
+      head: HEAD,
+      commits: 1,
+      core: [{ path: mark(), change: 'moved', from: mark() }],
+      routes: [{ path: mark(), change: 'changed' }],
+      ops: [{ path: mark(), change: 'added' }],
+      zoo: [{ path: mark(), change: 'removed' }],
+    };
+    const page = reportHtml(result, [marked, unreadable, missing], kernels);
     expect(page).not.toContain('<x-');
     // Every mark is on the page, escaped. The threshold's two are there
     // once for the threshold and once for the margin of each family.
@@ -272,13 +300,13 @@ describe('reportHtml', () => {
   });
 
   it('lets the page load nothing and run no script', () => {
-    expect(reportHtml(resultOf([]), [])).toContain(
+    expect(reportHtml(resultOf([]), [], NO_KERNELS)).toContain(
       `content="default-src 'none'; style-src 'unsafe-inline'"`,
     );
   });
 
   it("states a family's reference, inputs, settings, tolerances and near-tie margins", () => {
-    const page = tight(reportHtml(resultOf([]), [family]));
+    const page = tight(reportHtml(resultOf([]), [family], NO_KERNELS));
     expect(page).toContain(
       '<h3>whisper-tiny</h3><p>Against openai/whisper-tiny at 169d4a43 in f32, on 40 inputs (CC BY 4.0): LibriSpeech test-clean.</p><p>Settings: maxSeconds 30.</p>',
     );
@@ -295,7 +323,7 @@ describe('reportHtml', () => {
   });
 
   it('turns the table of a parity run on its side, under the day of its file', () => {
-    const page = tight(reportHtml(resultOf([]), [family]));
+    const page = tight(reportHtml(resultOf([]), [family], NO_KERNELS));
     expect(page).toContain(
       '<p>Results as of 2026-12-08, from whisper-tiny.md in .parity/results.</p>',
     );
@@ -332,7 +360,410 @@ describe('reportHtml', () => {
       text: unreadable,
     },
   ])('says so for $name', ({ parity, text }) => {
-    expect(tight(reportHtml(resultOf([]), parity))).toContain(`<p><em>${text}</em></p>`);
+    expect(tight(reportHtml(resultOf([]), parity, NO_KERNELS))).toContain(
+      `<p><em>${text}</em></p>`,
+    );
+  });
+});
+
+describe('the kernels of a report', () => {
+  it('lists the files of each kind with what the branch does to them', () => {
+    const page = tight(
+      reportHtml(resultOf([]), [], {
+        ...NO_KERNELS,
+        core: [
+          { path: 'src/core/kernels/conv/conv1d.ts', change: 'changed' },
+          { path: 'src/core/kernels/gated.ts', change: 'moved', from: 'src/core/kernels/glu.ts' },
+          {
+            path: 'src/core/kernels/norm.ts',
+            change: 'moved and changed',
+            from: 'src/core/kernels/rms.ts',
+          },
+        ],
+        routes: [{ path: 'src/core/gpu/dispatch/conv.ts', change: 'changed' }],
+        zoo: [{ path: 'src/zoo/whisper/logMel.ts', change: 'added' }],
+      }),
+    );
+    const head = '<table><tr><th>File</th><th>Change</th></tr>';
+    expect(page).toContain(
+      '<h2>Kernels and graph ops</h2><p>The files the branch at 37564006 adds, changes, removes or moves in its 3 commits since it left main at 1b8a3e63.</p>',
+    );
+    expect(page).toContain(
+      `<h3>Kernels in core</h3>${head}<tr><td>src/core/kernels/conv/conv1d.ts</td><td>changed</td></tr><tr><td>src/core/kernels/gated.ts</td><td>moved from src/core/kernels/glu.ts</td></tr><tr><td>src/core/kernels/norm.ts</td><td>moved from src/core/kernels/rms.ts and changed</td></tr></table>`,
+    );
+    expect(page).toContain(
+      `<h3>Kernel routing in core</h3>${head}<tr><td>src/core/gpu/dispatch/conv.ts</td><td>changed</td></tr></table>`,
+    );
+    expect(page).toContain('<h3>Graph ops in core</h3><p><em>None.</em></p>');
+    expect(page).toContain(
+      `<h3>Kernels kept with a model</h3>${head}<tr><td>src/zoo/whisper/logMel.ts</td><td>added</td></tr></table>`,
+    );
+  });
+
+  it('counts one commit as one', () => {
+    const page = tight(reportHtml(resultOf([]), [], { ...NO_KERNELS, commits: 1 }));
+    expect(page).toContain('moves in its 1 commit since it left main at 1b8a3e63.</p>');
+  });
+
+  it('has no list for a branch with no commit since the base, and says so', () => {
+    const page = tight(reportHtml(resultOf([]), [], { ...NO_KERNELS, commits: 0 }));
+    expect(page).toContain(
+      '<h2>Kernels and graph ops</h2><p><em>The branch at 37564006 has no commit since main at 1b8a3e63: no file to list.</em></p></section>',
+    );
+  });
+
+  describe('measuredElsewhere', () => {
+    it('is nothing for a result of the commit the lists are of', () => {
+      expect(measuredElsewhere(resultOf([]), NO_KERNELS)).toBeUndefined();
+      expect(reportHtml(resultOf([]), [], NO_KERNELS)).not.toContain('The benchmark is of');
+    });
+
+    it.each<{ name: string; engines: Record<string, string>; of: string }>([
+      {
+        name: 'another commit',
+        engines: { ruNNtime: 'c8617129' },
+        of: 'ruNNtime c8617129',
+      },
+      {
+        name: 'the commit with changes on top',
+        engines: { ruNNtime: '37564006 with uncommitted changes' },
+        of: 'ruNNtime 37564006 with uncommitted changes',
+      },
+      { name: 'no commit', engines: { 'ONNX Runtime': '1.23.0' }, of: 'no stated ruNNtime commit' },
+    ])('says, on the page too, that the result is of $name', ({ engines, of }) => {
+      const result = resultOf([], { engines });
+      const text = `The benchmark is of ${of}, the lists are of 37564006: they may not be of what was measured.`;
+      expect(measuredElsewhere(result, NO_KERNELS)).toBe(text);
+      expect(tight(reportHtml(result, [], NO_KERNELS))).toContain(
+        `<h2>Kernels and graph ops</h2><p><em>${text}</em></p>`,
+      );
+    });
+  });
+
+  describe('sourceChanges', () => {
+    it('is the files of a diff, by what git says of each, with their paths in the package', () => {
+      const diff = [
+        ['A', 'packages/lib/src/a.ts'],
+        ['M', 'packages/lib/src/core/m.ts'],
+        ['T', 'packages/lib/src/t.ts'],
+        ['D', 'packages/lib/src/d.ts'],
+        ['R100', 'packages/lib/src/old.ts', 'packages/lib/src/new.ts'],
+        ['R087', 'packages/lib/src/was.ts', 'packages/lib/src/is.ts'],
+      ]
+        .map((fields) => fields.map((field) => `${field}\0`).join(''))
+        .join('');
+      expect(sourceChanges(diff, 'packages/lib')).toEqual([
+        { path: 'src/a.ts', change: 'added' },
+        { path: 'src/core/m.ts', change: 'changed' },
+        { path: 'src/t.ts', change: 'changed' },
+        { path: 'src/d.ts', change: 'removed' },
+        { path: 'src/new.ts', change: 'moved', from: 'src/old.ts' },
+        { path: 'src/is.ts', change: 'moved and changed', from: 'src/was.ts' },
+      ]);
+    });
+
+    it('is no file for no diff', () => {
+      expect(sourceChanges('', 'packages/lib')).toEqual([]);
+    });
+
+    it('throws for a status it does not know', () => {
+      expect(() => sourceChanges('U\0packages/lib/src/a.ts\0', 'packages/lib')).toThrow(
+        'git diff gave a status of U',
+      );
+    });
+  });
+
+  describe('kernelChanges', () => {
+    const KERNEL = "/** Log-mel. */\n'use gpu';\nexport const a = 1;";
+    const PLAIN = "// Kernels carry 'use gpu'.\nexport const b = 2;";
+    const changed = (path: string) => ({ path, change: 'changed' as const });
+    const moved = (from: string, path: string) => ({ path, change: 'moved' as const, from });
+
+    it('sorts the files of core by their directory, where they are or were', () => {
+      const out = moved('src/core/kernels/toGpu.ts', 'src/core/gpu/toGpu.ts');
+      const toZoo = moved('src/core/graph/ops/op.ts', 'src/zoo/toy/op.ts');
+      const files = [
+        changed('src/core/kernels/conv/conv1d.ts'),
+        changed('src/core/kernels.ts'),
+        changed('src/core/gpu/dispatch/conv.ts'),
+        changed('src/core/gpu/eval.ts'),
+        changed('src/core/graph/ops/conv/conv1d.ts'),
+        changed('src/core/graph/ops.ts'),
+        out,
+        toZoo,
+      ];
+      expect(kernelChanges(files, () => [PLAIN])).toEqual({
+        core: [changed('src/core/kernels/conv/conv1d.ts'), out],
+        routes: [changed('src/core/gpu/dispatch/conv.ts')],
+        ops: [changed('src/core/graph/ops/conv/conv1d.ts'), toZoo],
+        zoo: [],
+      });
+    });
+
+    it.each([
+      { name: 'the directive on a line of its own', texts: [KERNEL], kernel: true },
+      { name: 'the directive indented, in double quotes', texts: ['  "use gpu";'], kernel: true },
+      { name: 'the directive on the side the branch leaves', texts: [KERNEL, PLAIN], kernel: true },
+      { name: 'the directive on the side the branch makes', texts: [PLAIN, KERNEL], kernel: true },
+      { name: 'the words in a comment', texts: [PLAIN], kernel: false },
+      {
+        name: 'the directive after blank lines only',
+        texts: [`${'\n'.repeat(3)}'use gpu'`],
+        kernel: true,
+      },
+      { name: 'no side', texts: [], kernel: false },
+    ])('takes a zoo file with $name as a kernel file: $kernel', ({ texts, kernel }) => {
+      const file = changed('src/zoo/whisper/logMel.ts');
+      expect(kernelChanges([file], () => texts).zoo).toEqual(kernel ? [file] : []);
+    });
+
+    it('lists a kernel file that left the zoo', () => {
+      const file = moved('src/zoo/toy/kernel.ts', 'src/core/kernels/kernel.ts');
+      expect(kernelChanges([file], () => [KERNEL, KERNEL])).toMatchObject({
+        core: [file],
+        zoo: [file],
+      });
+    });
+
+    it('looks for the directive within a line, however many blank ones a file has', () => {
+      const file = changed('src/zoo/whisper/blank.ts');
+      const start = performance.now();
+      expect(kernelChanges([file], () => ['\n'.repeat(200_000)]).zoo).toEqual([]);
+      expect(performance.now() - start).toBeLessThan(1000);
+    });
+  });
+
+  describe('branchKernelChanges', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bench-kernels-')));
+    const repo = join(root, 'repo');
+    afterAll(() => rmSync(root, { recursive: true }));
+    afterEach(() => vi.unstubAllEnvs());
+
+    /** git on `dir`, whatever repository and settings the test runs under. */
+    const gitIn =
+      (dir: string) =>
+      (...args: string[]) =>
+        execFileSync(
+          'git',
+          ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args],
+          {
+            cwd: dir,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore'],
+            env: {
+              PATH: process.env.PATH,
+              GIT_CONFIG_GLOBAL: '/dev/null',
+              GIT_CONFIG_NOSYSTEM: '1',
+              GIT_AUTHOR_NAME: 't',
+              GIT_AUTHOR_EMAIL: 't@example.com',
+              GIT_COMMITTER_NAME: 't',
+              GIT_COMMITTER_EMAIL: 't@example.com',
+            },
+          },
+        );
+    const git = gitIn(repo);
+    const at = (path: string) => join(repo, 'packages/lib', path);
+    const write = (path: string, text: string) => {
+      mkdirSync(join(at(path), '..'), { recursive: true });
+      writeFileSync(at(path), text);
+    };
+    const commit = (message: string) => {
+      git('add', '-A');
+      git('commit', '-q', '-m', message);
+      return git('rev-parse', 'HEAD').trim();
+    };
+    /** A kernel file, long enough for git to follow when it moves. */
+    const kernel = (name: string) => `'use gpu';\n${`export const ${name} = 1;\n`.repeat(20)}`;
+    let fork: string;
+    let head: string;
+
+    beforeAll(() => {
+      mkdirSync(repo);
+      git('init', '-q', '-b', 'main');
+      write('src/core/kernels/a.ts', kernel('a'));
+      write('src/core/kernels/gone.ts', kernel('gone'));
+      write('src/core/kernels/glu.ts', kernel('glu'));
+      write('src/core/kernels/rms.ts', kernel('rms'));
+      write('src/core/kernels/toGpu.ts', kernel('toGpu'));
+      write('src/core/kernels/onMain.ts', kernel('onMain'));
+      write('src/core/gpu/dispatch/conv.ts', 'export const route = 1;\n');
+      write('src/core/graph/ops/op.ts', 'export const op = 1;\n');
+      write('src/zoo/toy/kernel.ts', kernel('kernel'));
+      write('src/zoo/toy/old.ts', kernel('old'));
+      write('src/zoo/toy/was.ts', kernel('was'));
+      write('src/zoo/toy/here.ts', kernel('here'));
+      write('src/zoo/toy/model.ts', 'export const model = 1;\n');
+      write('test/a.test.ts', 'export {};\n');
+      fork = commit('base');
+
+      git('checkout', '-q', '-b', 'port');
+      write('src/core/kernels/a.ts', kernel('changed'));
+      rmSync(at('src/core/kernels/gone.ts'));
+      git('mv', at('src/core/kernels/glu.ts'), at('src/core/kernels/gated.ts'));
+      git('mv', at('src/core/kernels/rms.ts'), at('src/core/kernels/norm.ts'));
+      write('src/core/kernels/norm.ts', `${kernel('rms')}export const more = 1;\n`);
+      git('mv', at('src/core/kernels/toGpu.ts'), at('src/core/gpu/toGpu.ts'));
+      write('src/core/kernels/added.ts', kernel('added'));
+      write('src/core/gpu/dispatch/conv.ts', 'export const route = 2;\n');
+      write('src/core/graph/ops/op.ts', 'export const op = 2;\n');
+      write('src/zoo/toy/kernel.ts', kernel('changedKernel'));
+      rmSync(at('src/zoo/toy/old.ts'));
+      // A kernel file at the base, a plain one on the branch.
+      write('src/zoo/toy/was.ts', 'export const was = 1;\n');
+      git('mv', at('src/zoo/toy/here.ts'), at('src/zoo/toy/there.ts'));
+      write('src/zoo/toy/new.ts', kernel('new'));
+      write('src/zoo/toy/plain.ts', 'export const plain = 1;\n');
+      write('src/zoo/toy/model.ts', 'export const model = 2;\n');
+      write('test/a.test.ts', 'export const t = 1;\n');
+      commit('port');
+      write('src/core/kernels/second.ts', kernel('second'));
+      head = commit('port, second commit');
+
+      // After the branch left it: not the branch's change.
+      git('checkout', '-q', 'main');
+      write('src/core/kernels/onMain.ts', kernel('later'));
+      commit('later on main');
+      // The branch with the base's later commit merged in.
+      git('checkout', '-q', '-b', 'merged', 'port');
+      git('merge', '-q', '--no-edit', 'main');
+      // A history of its own.
+      git('checkout', '-q', '--orphan', 'alone');
+      commit('alone');
+      // Two branches that each merged the other's first commit.
+      git('checkout', '-q', '-b', 'left', fork);
+      write('src/core/kernels/left.ts', kernel('left'));
+      const left = commit('left');
+      git('checkout', '-q', '-b', 'right', fork);
+      write('src/core/kernels/right.ts', kernel('right'));
+      const right = commit('right');
+      git('merge', '-q', '--no-edit', left);
+      git('checkout', '-q', 'left');
+      git('merge', '-q', '--no-edit', right);
+
+      git('checkout', '-q', 'port');
+      // Not committed: not in the branch's diff.
+      write('src/core/kernels/draft.ts', kernel('draft'));
+      // The tips of every branch, and no commit under them.
+      gitIn(root)('clone', '-q', '--depth', '1', '--no-single-branch', `file://${repo}`, 'shallow');
+    });
+
+    const byPath = (a: { path: string }, b: { path: string }) => a.path.localeCompare(b.path);
+    const CORE = [
+      { path: 'src/core/gpu/toGpu.ts', change: 'moved', from: 'src/core/kernels/toGpu.ts' },
+      { path: 'src/core/kernels/a.ts', change: 'changed' },
+      { path: 'src/core/kernels/added.ts', change: 'added' },
+      { path: 'src/core/kernels/gated.ts', change: 'moved', from: 'src/core/kernels/glu.ts' },
+      { path: 'src/core/kernels/gone.ts', change: 'removed' },
+      {
+        path: 'src/core/kernels/norm.ts',
+        change: 'moved and changed',
+        from: 'src/core/kernels/rms.ts',
+      },
+      { path: 'src/core/kernels/second.ts', change: 'added' },
+    ];
+    const expectPort = () => {
+      const got = branchKernelChanges(repo, 'packages/lib', 'main');
+      expect(got.base).toBe(`main at ${fork.slice(0, 8)}`);
+      expect(got.head).toBe(head);
+      expect(got.commits).toBe(2);
+      expect(got.core.sort(byPath)).toEqual(CORE);
+      expect(got.routes).toEqual([{ path: 'src/core/gpu/dispatch/conv.ts', change: 'changed' }]);
+      expect(got.ops).toEqual([{ path: 'src/core/graph/ops/op.ts', change: 'changed' }]);
+      // Each read on the side it is on: the new one on the branch, the
+      // removed one and the one that is no kernel file any more at the base.
+      expect(got.zoo.sort(byPath)).toEqual([
+        { path: 'src/zoo/toy/kernel.ts', change: 'changed' },
+        { path: 'src/zoo/toy/new.ts', change: 'added' },
+        { path: 'src/zoo/toy/old.ts', change: 'removed' },
+        { path: 'src/zoo/toy/there.ts', change: 'moved', from: 'src/zoo/toy/here.ts' },
+        { path: 'src/zoo/toy/was.ts', change: 'changed' },
+      ]);
+    };
+
+    /** `check` with `branch` checked out. */
+    const on = (branch: string, check: () => void) => {
+      git('checkout', '-q', branch);
+      try {
+        check();
+      } finally {
+        git('checkout', '-q', 'port');
+      }
+    };
+
+    it('is what the branch commits since it left the base', expectPort);
+
+    it('reads its own repo when git is pointed at another', () => {
+      const other = join(root, 'other');
+      mkdirSync(other);
+      gitIn(other)('init', '-q', '-b', 'main');
+      vi.stubEnv('GIT_DIR', join(other, '.git'));
+      vi.stubEnv('GIT_WORK_TREE', other);
+      expectPort();
+    });
+
+    it("leaves out what the base's later commits do, merged into the branch or not", () => {
+      on('merged', () => {
+        const got = branchKernelChanges(repo, 'packages/lib', 'main');
+        // The two of the branch and the merge.
+        expect(got.commits).toBe(3);
+        expect(got.core.sort(byPath)).toEqual(CORE);
+      });
+    });
+
+    it.each(['HEAD', 'port'])('has no file and no commit against %s, the branch itself', (base) => {
+      expect(branchKernelChanges(repo, 'packages/lib', base)).toEqual({
+        base: `${base} at ${head.slice(0, 8)}`,
+        head,
+        commits: 0,
+        core: [],
+        routes: [],
+        ops: [],
+        zoo: [],
+      });
+    });
+
+    it.each([
+      { base: 'nope', error: 'nope is not a commit of this repository' },
+      { base: '--output=x', error: '--output=x is not a commit of this repository' },
+      { base: 'HEAD:packages', error: 'HEAD:packages is not a commit of this repository' },
+      { base: 'alone', error: 'this branch and alone share no commit in this clone' },
+    ])('throws for the base $base', ({ base, error }) => {
+      expect(() => branchKernelChanges(repo, 'packages/lib', base)).toThrow(error);
+    });
+
+    it('throws for a base the branch left at two commits', () => {
+      on('left', () => {
+        expect(() => branchKernelChanges(repo, 'packages/lib', 'right')).toThrow(
+          'this branch left right at more than one commit: name one with -b',
+        );
+      });
+    });
+
+    it('throws in a clone too shallow to hold where the branch left the base', () => {
+      expect(() =>
+        branchKernelChanges(join(root, 'shallow'), 'packages/lib', 'origin/main'),
+      ).toThrow('this branch and origin/main share no commit in this clone');
+    });
+
+    it("names a remote's branch without where git keeps it", () => {
+      const clone = join(root, 'shallow');
+      expect(branchKernelChanges(clone, 'packages/lib', 'refs/remotes/origin/port')).toMatchObject({
+        base: `origin/port at ${head.slice(0, 8)}`,
+        commits: 0,
+      });
+    });
+
+    it('throws for a directory inside a repository', () => {
+      expect(() => branchKernelChanges(join(repo, 'packages'), 'lib', 'main')).toThrow(
+        `${join(repo, 'packages')} is not the top of a git repository`,
+      );
+    });
+
+    it('throws with what git says where there is no repository', () => {
+      expect(() => branchKernelChanges(root, 'packages/lib', 'main')).toThrow(
+        /^git rev-parse exited with 128: fatal: not a git repository/,
+      );
+    });
   });
 });
 
