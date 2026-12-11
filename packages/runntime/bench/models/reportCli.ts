@@ -9,18 +9,15 @@
 import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { abElsewhere, abUnfinished, measuredElsewhere, reportHtml } from './report.ts';
 import {
-  abElsewhere,
-  abUnfinished,
   branchKernelChanges,
-  measuredElsewhere,
   parityFamilies,
   readBenchResult,
   readKernelAb,
   readWeights,
-  reportHtml,
   writeReport,
-} from './report.ts';
+} from './reportFiles.ts';
 
 const SUFFIX = '.bench.json';
 const pkg = resolve(fileURLToPath(new URL('../..', import.meta.url)));
