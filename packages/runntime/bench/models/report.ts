@@ -1,8 +1,16 @@
 /** The report of a model as one HTML page: its benchmark result as bars and
- *  tables, and its parity runs next to the tolerances they are held to. The
- *  page is drawn by a pure function; the ones around it read its inputs and
- *  write it. */
-import { existsSync, lstatSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+ *  tables, its parity runs next to the tolerances they are held to, and the
+ *  kernels and graph ops its branch adds or changes. The page is drawn by a
+ *  pure function; the ones around it read its inputs and write it. */
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import type { ParityManifest, Threshold } from '../../test/parity/manifest.ts';
 import {
@@ -21,6 +29,37 @@ export interface ParityFamily {
    *  written, when there is one. */
   results?: { table: string; day: string };
 }
+
+/** One file of the library that a branch adds, changes, removes or moves. */
+export interface SourceChange {
+  /** The path in the package, like `src/core/kernels/conv/conv1d.ts`. */
+  path: string;
+  change: 'added' | 'changed' | 'removed' | 'moved' | 'moved and changed';
+  /** Where a moved file was. */
+  from?: string;
+}
+
+/** What a branch does to the kernels and graph ops, against its base. A
+ *  file moved out of a list's directory is in the list too. */
+export interface KernelChanges {
+  /** The base, as it was named, and the commit the branch left it at. */
+  base: string;
+  /** The commit of the branch. */
+  head: string;
+  /** How many commits the branch has since the base: 0 has no file to list. */
+  commits: number;
+  /** Files of `src/core/kernels`. */
+  core: SourceChange[];
+  /** Files of `src/core/gpu/dispatch`: which kernel an op runs. */
+  routes: SourceChange[];
+  /** Files of `src/core/graph/ops`. */
+  ops: SourceChange[];
+  /** Kernel files of `src/zoo`: the kernels kept with a model. */
+  zoo: SourceChange[];
+}
+
+/** The characters a commit is printed with. */
+const SHORT = 8;
 
 /** A piece of the page, already HTML. */
 class Html {
@@ -226,6 +265,63 @@ function family({ manifest, results }: ParityFamily): Html {
   `;
 }
 
+function changes(title: string, files: SourceChange[]): Html {
+  return html`
+    <h3>${title}</h3>
+    ${
+      files.length === 0
+        ? html`<p><em>None.</em></p>`
+        : html`<table>
+            <tr>
+              <th>File</th>
+              <th>Change</th>
+            </tr>
+            ${files.map(
+              ({ path, change, from }) => html`
+                <tr>
+                  <td>${path}</td>
+                  <td>
+                    ${from === undefined ? change : change.replace('moved', `moved from ${from}`)}
+                  </td>
+                </tr>
+              `,
+            )}
+          </table>`
+    }
+  `;
+}
+
+/** Why the lists of `branch` may not be of what `result` measured, when
+ *  the result is not of the branch's commit. */
+export function measuredElsewhere(result: BenchResult, branch: KernelChanges): string | undefined {
+  const measured = result.engines.ruNNtime;
+  if (measured !== undefined && branch.head.startsWith(measured)) return undefined;
+  const of = measured === undefined ? 'no stated ruNNtime commit' : `ruNNtime ${measured}`;
+  return `The benchmark is of ${of}, the lists are of ${branch.head.slice(0, SHORT)}: they may not be of what was measured.`;
+}
+
+function kernels(result: BenchResult, branch: KernelChanges): Html {
+  const { base, head, commits, core, routes, ops, zoo } = branch;
+  const elsewhere = measuredElsewhere(result, branch);
+  const at = head.slice(0, SHORT);
+  return html`
+    <section>
+      <h2>Kernels and graph ops</h2>
+      ${elsewhere === undefined ? '' : html`<p><em>${elsewhere}</em></p>`}
+      ${
+        commits === 0
+          ? html`<p><em>The branch at ${at} has no commit since ${base}: no file to list.</em></p>`
+          : html`<p>
+                The files the branch at ${at} adds, changes, removes or moves in its
+                ${commits === 1 ? '1 commit' : `${commits} commits`} since it left ${base}.
+              </p>
+              ${changes('Kernels in core', core)} ${changes('Kernel routing in core', routes)}
+              ${changes('Graph ops in core', ops)} ${changes('Kernels kept with a model', zoo)}`
+      }
+    </section>
+  `;
+}
+
 const STYLE = `
   :root { color-scheme: light dark; --line: #8884; --bar: #8a8a8a; --ours: #2f6fed;
     --failed: #d33; }
@@ -244,8 +340,12 @@ const STYLE = `
 `;
 
 /** The page of a model: what was measured and on what, a section per
- *  comparison, and its parity families. */
-export function reportHtml(result: BenchResult, parity: ParityFamily[]): string {
+ *  comparison, its parity families, and the kernels of its branch. */
+export function reportHtml(
+  result: BenchResult,
+  parity: ParityFamily[],
+  branch: KernelChanges,
+): string {
   const page = html`<!doctype html>
     <html lang="en">
       <head>
@@ -277,6 +377,7 @@ export function reportHtml(result: BenchResult, parity: ParityFamily[]): string 
               : parity.map(family)
           }
         </section>
+        ${kernels(result, branch)}
       </body>
     </html>`;
   return `${page.text}\n`;
@@ -342,4 +443,108 @@ export function writeReport(path: string, page: string): void {
     throw new Error(`${path} is a link: give the report a file of its own`);
   }
   writeFileSync(path, page);
+}
+
+const CHANGES: Record<string, SourceChange['change']> = {
+  A: 'added',
+  M: 'changed',
+  T: 'changed',
+  D: 'removed',
+  // A move is `R` and how much of the file is the same, of 100.
+  R100: 'moved',
+  R: 'moved and changed',
+};
+
+/** The files of a `git diff --name-status -z -M` of the `src` of the package
+ *  at `pkg`, each with its path in the package. */
+export function sourceChanges(diff: string, pkg: string): SourceChange[] {
+  const inPackage = (path: string) => path.slice(`${pkg}/`.length);
+  const fields = diff.split('\0');
+  const out: SourceChange[] = [];
+  for (let i = 0; i + 1 < fields.length;) {
+    const status = fields[i++]!;
+    const change = CHANGES[status] ?? CHANGES[status[0]!];
+    if (!change) throw new Error(`git diff gave a status of ${status}`);
+    // A move has two paths: where the file was and where it is.
+    const from = status.startsWith('R') ? inPackage(fields[i++]!) : undefined;
+    const path = inPackage(fields[i++]!);
+    out.push(from === undefined ? { path, change } : { path, change, from });
+  }
+  return out;
+}
+
+/** The directive a kernel file carries. */
+const USE_GPU = /^[ \t]*(['"])use gpu\1/m;
+
+/** `files` sorted into the kernels, routing and graph ops of core and the
+ *  kernel files of the zoo. `texts` reads a file on each side of the diff it
+ *  is on: a zoo file is a kernel file when either carries the directive. */
+export function kernelChanges(
+  files: SourceChange[],
+  texts: (file: SourceChange) => string[],
+): Pick<KernelChanges, 'core' | 'routes' | 'ops' | 'zoo'> {
+  const under = (dir: string) =>
+    files.filter((file) => file.path.startsWith(dir) || file.from?.startsWith(dir));
+  return {
+    core: under('src/core/kernels/'),
+    routes: under('src/core/gpu/dispatch/'),
+    ops: under('src/core/graph/ops/'),
+    zoo: under('src/zoo/').filter((file) => texts(file).some((text) => USE_GPU.test(text))),
+  };
+}
+
+/** What `HEAD` of the repo at `repo` does to the kernels and graph ops of
+ *  its package at `pkg`, a path in the repo, since it left `base`. Throws
+ *  for a `repo` that is not the top of a repository and for a `base` that is
+ *  no commit, shares no commit with the branch or was left at several. */
+export function branchKernelChanges(repo: string, pkg: string, base: string): KernelChanges {
+  // In git's own words, and without the variables that point it at another
+  // repository than `repo`.
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))),
+    LC_ALL: 'C',
+  };
+  const run = (...args: string[]) => {
+    const done = spawnSync('git', args, { cwd: repo, env, encoding: 'utf8', maxBuffer: 2 ** 28 });
+    if (done.error) throw new Error(`git ${args[0]} did not finish: ${done.error.message}`);
+    return done;
+  };
+  /** The output of a git command that has to go through. */
+  const git = (...args: string[]) => {
+    const { status, stdout, stderr } = run(...args);
+    if (status === 0) return stdout;
+    const [said] = stderr.trim().split('\n');
+    throw new Error(`git ${args[0]} exited with ${status}${said ? `: ${said}` : ''}`);
+  };
+
+  // A directory inside another repository would be read as that one.
+  if (realpathSync(git('rev-parse', '--show-toplevel').trim()) !== realpathSync(repo)) {
+    throw new Error(`${repo} is not the top of a git repository`);
+  }
+  const head = git('rev-parse', 'HEAD').trim();
+  // Checked as a commit first: a base is a word from the command line.
+  const named = run('rev-parse', '--verify', '--quiet', '--end-of-options', `${base}^{commit}`);
+  if (named.status !== 0) throw new Error(`${base} is not a commit of this repository`);
+  const forks = run('merge-base', '--all', named.stdout.trim(), head);
+  const [fork, ...others] = forks.stdout.trim().split('\n');
+  if (forks.status !== 0 || !fork) {
+    throw new Error(`this branch and ${base} share no commit in this clone`);
+  }
+  if (others.length > 0) {
+    throw new Error(`this branch left ${base} at more than one commit: name one with -b`);
+  }
+
+  const diff = git('diff', '--name-status', '-z', '-M', fork, head, '--', `${pkg}/src`);
+  const show = (commit: string, path: string) => git('show', `${commit}:${pkg}/${path}`);
+  const sorted = kernelChanges(sourceChanges(diff, pkg), ({ path, change, from }) => [
+    ...(change === 'added' ? [] : [show(fork, from ?? path)]),
+    ...(change === 'removed' ? [] : [show(head, path)]),
+  ]);
+  return {
+    // A remote's branch by the name it is known by.
+    base: `${base.replace(/^refs\/remotes\//, '')} at ${fork.slice(0, SHORT)}`,
+    head,
+    commits: Number(git('rev-list', '--count', `${fork}..${head}`)),
+    ...sorted,
+  };
 }
