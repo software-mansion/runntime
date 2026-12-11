@@ -4,6 +4,7 @@ import {
   asinh,
   clamp,
   elu,
+  exp,
   gelu,
   mul,
   rsqrt,
@@ -170,6 +171,7 @@ describe('unary ops', () => {
     ['rsqrt', rsqrt],
     ['sigmoid', sigmoid],
     ['tanh', tanh],
+    ['exp', exp],
     ['gelu', gelu],
     ['silu', silu],
     ['asinh', asinh],
@@ -192,6 +194,7 @@ describe('unary ops', () => {
   it.each([
     ['rsqrt', rsqrt],
     ['sigmoid', sigmoid],
+    ['exp', exp],
   ] as const)('%s refuses hwc4, since it does not map 0 to 0', (_, op) => {
     expect(() => op(hwc4Input(5, 2, 2))).toThrow(/refuses hwc4/);
   });

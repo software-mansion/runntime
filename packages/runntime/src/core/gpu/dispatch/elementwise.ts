@@ -15,6 +15,7 @@ import {
   createAsinhPipeline,
   createClampScalarPipeline,
   createEluPipeline,
+  createExpPipeline,
   createGeluPipeline,
   createMulScalarPipeline,
   createRsqrtPipeline,
@@ -105,6 +106,7 @@ export const addScalarSpec = unarySpec('addScalar', createAddScalarPipeline, sca
 export const sigmoidSpec = unarySpec('sigmoid', createSigmoidPipeline, scalarOnly);
 export const mulScalarSpec = unarySpec('mulScalar', createMulScalarPipeline, scalarOnly);
 export const tanhSpec = unarySpec('tanh', createTanhPipeline, scalarOnly);
+export const expSpec = unarySpec('exp', createExpPipeline, scalarOnly);
 export const geluSpec = unarySpec('gelu', createGeluPipeline, scalarOnly);
 export const siluSpec = unarySpec('silu', createSiluPipeline, scalarOnly);
 export const eluSpec = unarySpec('elu', createEluPipeline, scalarOnly);

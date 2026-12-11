@@ -5,6 +5,7 @@ import {
   asinh,
   clamp,
   elu,
+  exp,
   gelu,
   mul,
   rsqrt,
@@ -68,6 +69,7 @@ const OPS: {
     scale: 4,
   },
   { name: 'tanh', op: tanh, ref: Math.tanh, scale: 4 },
+  { name: 'exp', op: exp, ref: Math.exp, scale: 4 },
   // gelu: erf from Abramowitz and Stegun 7.1.26, good to 1.5e-7
   {
     name: 'gelu',
@@ -115,7 +117,7 @@ describe('unary kernels', () => {
 
   // Values worked out by hand: sigmoid(0) = 0.5, silu(-1) = -1/(1 + e),
   // gelu(1) = Φ(1) = 0.841344746, asinh(1) = ln(1 + √2), rsqrt(4) = 0.5,
-  // elu(-1) = 1/e − 1.
+  // elu(-1) = 1/e − 1, exp(1) = e.
   it.each([
     { name: 'sigmoid(0)', op: sigmoid, x: 0, want: 0.5 },
     { name: 'silu(-1)', op: silu, x: -1, want: -1 / (1 + Math.E) },
@@ -129,6 +131,7 @@ describe('unary kernels', () => {
     },
     { name: 'rsqrt(4)', op: rsqrt, x: 4, want: 0.5 },
     { name: 'elu(-1)', op: elu, x: -1, want: 1 / Math.E - 1 },
+    { name: 'exp(1)', op: exp, x: 1, want: Math.E },
   ])('$name', async ({ op, x, want }) => {
     const got = await toArray(op(upload(root, new Float32Array([x]), [1, 1])), ex);
     expectClose(got, [want], { atol: 1e-7, rtol: 1e-6 });

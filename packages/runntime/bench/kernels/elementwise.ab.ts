@@ -91,6 +91,16 @@ abSuite('elementwise', [
   unary('silu, streaming [500,320]', 500, 320, 'f32', (version, x) => version.lib.silu(x)),
   unary('sigmoid [512,640]', 512, 640, 'f32', (version, x) => version.lib.sigmoid(x)),
   unary('tanh [512,640]', 512, 640, 'f32', (version, x) => version.lib.tanh(x)),
+  {
+    name: 'exp [512,640]',
+    build: (version) => {
+      const x = randMat(version, 512, 640);
+      const call = () => version.lib.exp(x);
+      // Built once here, so a base without exp throws and skips the case.
+      call();
+      return call;
+    },
+  },
   unary('asinh, streaming frontend [500,80]', 500, 80, 'f32', (version, x) => version.lib.asinh(x)),
   {
     name: 'asinh with logScale, streaming frontend [500,80]',

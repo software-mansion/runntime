@@ -8,6 +8,7 @@ export {
   asinh,
   clamp,
   elu,
+  exp,
   gelu,
   mul,
   rsqrt,
