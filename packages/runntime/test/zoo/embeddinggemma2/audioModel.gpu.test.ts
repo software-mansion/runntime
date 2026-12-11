@@ -1,7 +1,8 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { toArray } from '../../../src/core/gpu/eval.ts';
+import { gpuExecutor, toArray } from '../../../src/core/gpu/eval.ts';
 import { toHwc, toHwc4 } from '../../../src/core/graph/ops.ts';
 import { tensor3d } from '../../../src/core/graph/value.ts';
+import { CpuParameter } from '../../../src/core/nn/module.ts';
 import {
   bufferSource,
   fromSafetensors,
@@ -10,15 +11,24 @@ import {
 import { encodeAudio, logMel } from '../../../src/zoo/embeddinggemma2/audioEncoder.ts';
 import { EmbeddingGemma2AudioModel } from '../../../src/zoo/embeddinggemma2/audioModel.ts';
 import { EMBEDDINGGEMMA2_TEXT } from '../../../src/zoo/embeddinggemma2/config.ts';
-import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../gpu.ts';
+import {
+  expectClose,
+  gpu,
+  liveBuffers,
+  randomF32,
+  requireFeature,
+  roundF16,
+  upload,
+} from '../../gpu.ts';
 import { checkpoint } from '../../core/weights/checkpoint.ts';
+import { loadRandomWeights } from '../randomWeights.ts';
 import { AUDIO, audioFile } from './towerCheckpoints.ts';
 
 const { root, ex } = await gpu();
 
 const ATTN = 'audio_tower.layers.0.self_attn';
 const PARTS = ['q_proj', 'k_proj', 'v_proj'];
-const { hidden, mels, convKernel, eps } = AUDIO;
+const { hidden, mels, convKernel, eps, window } = AUDIO;
 const [c0, c1] = AUDIO.convChannels;
 /** Bounds q, k and v share, as the hook requires. The input range is
  *  narrower than the random input's [-2, 2), the output range wide enough
@@ -240,5 +250,104 @@ describe('EmbeddingGemma2AudioModel on the GPU', () => {
     const { weight } = model.audio_tower.layers.items[0]!.lconv1d.depthwise_conv1d;
     expect(weight.shape.dims).toEqual([convKernel, hidden]);
     expectClose(await toArray(weight.value, ex), want, { atol: 0, rtol: 0 });
+  });
+
+  /** A model with random weights and bounds too wide to clamp, so every
+   *  layer's distance bias reaches the tokens. The caller disposes it. */
+  function randomModel(): EmbeddingGemma2AudioModel {
+    const random = new EmbeddingGemma2AudioModel(AUDIO);
+    loadRandomWeights(random, root);
+    for (const [name, p] of random.namedParameters()) {
+      if (!(p instanceof CpuParameter)) continue;
+      p.bindData(Float32Array.of(name.endsWith('_min') ? -1e4 : 1e4));
+    }
+    return random;
+  }
+
+  /** Sinusoidal rows for key distances 0 … window − 1 [window, hidden]:
+   *  distance j, column i < hidden / 2 is sin(j · 10000^(−i / (hidden / 2 − 1))),
+   *  column hidden / 2 + i its cosine. */
+  function sinusoidRef(): Float64Array {
+    const half = hidden / 2;
+    const out = new Float64Array(window * hidden);
+    for (let j = 0; j < window; j++) {
+      for (let i = 0; i < half; i++) {
+        const angle = j * 10000 ** (-i / (half - 1));
+        out[j * hidden + i] = Math.sin(angle);
+        out[j * hidden + half + i] = Math.cos(angle);
+      }
+    }
+    return out;
+  }
+
+  // 7 frames of samples: 161 for the first, 160 for each one after.
+  const clip = randomF32(161 + 6 * 160, 22);
+
+  it('hands each layer its relative_k_proj of the sinusoidal rows as the distance bias', async () => {
+    const random = randomModel();
+    const layers = random.audio_tower.layers.items;
+    const spies = layers.map((layer) => vi.spyOn(layer, 'forward'));
+    try {
+      // The first call frees relative_k_proj, so its weights are read before.
+      const weights = await Promise.all(
+        layers.map((layer) => toArray(layer.self_attn.relative_k_proj.weight.value, ex)),
+      );
+      await encodeAudio(random, clip, ex);
+      const positions = sinusoidRef();
+      for (const [index, weight] of weights.entries()) {
+        // Linear keeps W as [in, out]: rel[j, o] = Σ_i positions[j, i] · W[i, o].
+        const want = new Float64Array(window * hidden);
+        for (let j = 0; j < window; j++) {
+          for (let o = 0; o < hidden; o++) {
+            let s = 0;
+            for (let i = 0; i < hidden; i++) {
+              s += positions[j * hidden + i]! * weight[i * hidden + o]!;
+            }
+            want[j * hidden + o] = s;
+          }
+        }
+        const rel = spies[index]!.mock.calls[0]![1];
+        expect(rel.shape).toMatchObject({ dtype: 'f32', dims: [window, hidden] });
+        expectClose(await toArray(rel, ex), want, { atol: 1e-5, rtol: 1e-4 });
+      }
+    } finally {
+      random.dispose();
+    }
+  });
+
+  it('frees relative_k_proj after the first call, with the tokens of the first call every call', async () => {
+    const random = randomModel();
+    const counts: number[] = [];
+    const counted = gpuExecutor(root, { perf: { onSubmit: (n) => counts.push(n) } });
+    const layers = random.audio_tower.layers.items;
+    const weights = layers.map((layer) =>
+      root.unwrap(layer.self_attn.relative_k_proj.weight.value.buffer),
+    );
+    const matmuls = layers.map((layer) => vi.spyOn(layer.self_attn.relative_k_proj, 'forward'));
+    try {
+      const tokens = await encodeAudio(random, clip, counted);
+      // The first call computes the bias rows in a submit of its own.
+      expect(counts).toEqual([AUDIO.layers, expect.any(Number)]);
+      const perCall = counts[1]!;
+      const live = liveBuffers();
+      for (const [i, layer] of layers.entries()) {
+        expect(layer.self_attn.relative_k_proj.weight.loaded).toBe(false);
+        expect(live.has(weights[i]!)).toBe(false);
+      }
+
+      for (let call = 0; call < 2; call++) {
+        counts.length = 0;
+        expectClose(await encodeAudio(random, clip, counted), tokens, { atol: 0, rtol: 0 });
+        expect(counts).toEqual([perCall]);
+      }
+      for (const matmul of matmuls) expect(matmul).toHaveBeenCalledTimes(1);
+      // The rows came from the weights of this load.
+      await expect(random.loadStateDict(sd, { root })).rejects.toThrow(
+        'dispose() before loading again',
+      );
+    } finally {
+      random.dispose();
+      counted.dispose();
+    }
   });
 });
