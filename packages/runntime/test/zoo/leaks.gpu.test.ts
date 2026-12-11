@@ -7,6 +7,8 @@ import { describe, expect, it } from 'vitest';
 import { matrix, tensor3d, toArray } from '../../src/core/internal.ts';
 import { tensor } from '../../src/core/gpu/buffers.ts';
 import { gpuExecutor } from '../../src/core/gpu/eval.ts';
+import { encodeAudio } from '../../src/zoo/embeddinggemma2/audioEncoder.ts';
+import { EmbeddingGemma2AudioModel } from '../../src/zoo/embeddinggemma2/audioModel.ts';
 import { REVERB } from '../../src/zoo/reverb/config.ts';
 import { ReverbModel } from '../../src/zoo/reverb/model.ts';
 import { createReverbSpeaker, type Voice } from '../../src/zoo/reverb/speaker.ts';
@@ -23,6 +25,7 @@ import { VersorMT } from '../../src/zoo/versormt/model.ts';
 import { createTranslator } from '../../src/zoo/versormt/translator.ts';
 import { EagerModel as PrivacyFilterModel } from '../../src/zoo/privacy-filter/model.ts';
 import { buffersSince, gpu, liveBuffers, randomF32, repeated, requireFeature } from '../gpu.ts';
+import { AUDIO as TINY_EMBEDDINGGEMMA2_AUDIO } from './embeddinggemma2/towerCheckpoints.ts';
 import { CFG as HIGGS_ENCODER_CFG } from './higgs/encoderCheckpoint.ts';
 import { loadRandomWeights } from './randomWeights.ts';
 
@@ -263,6 +266,26 @@ const CASES: LeakCase[] = [
         dispose: () => speaker.dispose(),
       };
     },
+  },
+  {
+    // The first call uploads the distance bias rows, dispose() frees them.
+    name: 'EmbeddingGemma 2 audio tower',
+    build(root) {
+      const model = new EmbeddingGemma2AudioModel(TINY_EMBEDDINGGEMMA2_AUDIO);
+      loadRandomWeights(model, root);
+      const ex = gpuExecutor(root);
+      // 7 frames: 161 samples for the first, 160 for each one after.
+      const clip = randomF32(161 + 6 * 160);
+      return {
+        call: () => encodeAudio(model, clip, ex),
+        dispose: () => {
+          model.dispose();
+          ex.dispose();
+        },
+      };
+    },
+    // toArray keeps its [2, 512] tokens out of the pool.
+    leftPerCall: ['4096 B, usage 140'],
   },
   { name: 'Privacy Filter', build: tinyPrivacyFilter },
   {
