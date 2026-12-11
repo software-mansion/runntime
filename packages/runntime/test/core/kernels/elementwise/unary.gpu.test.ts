@@ -82,14 +82,6 @@ const OPS: {
   { name: 'elu', op: elu, ref: (x) => (x > 0 ? x : Math.expm1(x)), scale: 8 },
   // asinh: log(1 + x) for small x loses the digits past f32's 2^-24
   { name: 'asinh', op: asinh, ref: Math.asinh, scale: 20, tol: { atol: 1e-6, rtol: 1e-5 } },
-  // asinh(e^logScale · x), the scale taken as f32 whatever x's dtype
-  ...[1.5, -2].map((logScale) => ({
-    name: `asinh, logScale ${logScale}`,
-    op: (x: Value) => asinh(x, { logScale: upload(root, new Float32Array([logScale]), [1, 1]) }),
-    ref: (x: number) => Math.asinh(Math.exp(logScale) * x),
-    scale: 20,
-    tol: { atol: 1e-6, rtol: 1e-5 },
-  })),
 ];
 
 const TOLERANCE = { f32: { atol: 1e-7, rtol: 1e-6 }, f16: { atol: 1e-3, rtol: 2e-3 } };
@@ -123,12 +115,6 @@ describe('unary kernels', () => {
     { name: 'silu(-1)', op: silu, x: -1, want: -1 / (1 + Math.E) },
     { name: 'gelu(1)', op: gelu, x: 1, want: 0.841344746 },
     { name: 'asinh(1)', op: asinh, x: 1, want: Math.log(1 + Math.SQRT2) },
-    {
-      name: 'asinh(e^ln2 · 1) = asinh(2)',
-      op: (x: Value) => asinh(x, { logScale: upload(root, new Float32Array([Math.LN2]), [1, 1]) }),
-      x: 1,
-      want: Math.log(2 + Math.sqrt(5)),
-    },
     { name: 'rsqrt(4)', op: rsqrt, x: 4, want: 0.5 },
     { name: 'elu(-1)', op: elu, x: -1, want: 1 / Math.E - 1 },
     { name: 'exp(1)', op: exp, x: 1, want: Math.E },

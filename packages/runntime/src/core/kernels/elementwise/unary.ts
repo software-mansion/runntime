@@ -1,7 +1,6 @@
 import tgpu, { d, std } from 'typegpu';
 import type { TgpuRoot } from 'typegpu';
 import {
-  type F32Buffer,
   type FloatBuffer,
   type KernelHandle,
   flatIndex,
@@ -15,22 +14,9 @@ import { type Elem, F32_ELEM } from '../elem.ts';
 /** `a` is the scalar operand, or clamp's lo bound; `b` is clamp's hi bound. */
 const Meta = d.struct({ total: d.u32, a: d.f32, b: d.f32 });
 
-const asinhOf = (x: number): number => {
-  'use gpu';
-  const ax = std.abs(x);
-  return std.sign(x) * std.log(ax + std.sqrt(ax * ax + 1));
-};
-
 function makeUnaryVariant(elem: Elem) {
   const layout = tgpu.bindGroupLayout({
     x: { storage: d.arrayOf(elem.scalar), access: 'readonly' },
-    out: { storage: d.arrayOf(elem.scalar), access: 'mutable' },
-    meta: { uniform: Meta },
-  });
-  /** asinh(exp(logScale[0]) · x): the scale's exp runs in the kernel. */
-  const scaledLayout = tgpu.bindGroupLayout({
-    x: { storage: d.arrayOf(elem.scalar), access: 'readonly' },
-    logScale: { storage: d.arrayOf(d.f32), access: 'readonly' },
     out: { storage: d.arrayOf(elem.scalar), access: 'mutable' },
     meta: { uniform: Meta },
   });
@@ -100,15 +86,9 @@ function makeUnaryVariant(elem: Elem) {
     'use gpu';
     const i = flatIndex(gid);
     if (i >= layout.$.meta.total) return;
-    layout.$.out[i] = store(asinhOf(d.f32(layout.$.x[i]!)));
-  });
-
-  const scaledAsinh = shell(({ gid }) => {
-    'use gpu';
-    const i = flatIndex(gid);
-    if (i >= scaledLayout.$.meta.total) return;
-    const scale = std.exp(scaledLayout.$.logScale[0]!);
-    scaledLayout.$.out[i] = store(asinhOf(scale * d.f32(scaledLayout.$.x[i]!)));
+    const x = d.f32(layout.$.x[i]!);
+    const ax = std.abs(x);
+    layout.$.out[i] = store(std.sign(x) * std.log(ax + std.sqrt(ax * ax + 1)));
   });
 
   const silu = shell(({ gid }) => {
@@ -128,7 +108,6 @@ function makeUnaryVariant(elem: Elem) {
 
   return {
     layout,
-    scaledLayout,
     rsqrt,
     addScalar,
     sigmoid,
@@ -138,7 +117,6 @@ function makeUnaryVariant(elem: Elem) {
     exp,
     gelu: geluFn,
     asinh,
-    scaledAsinh,
     silu,
     elu,
   };
@@ -184,9 +162,6 @@ export function createSiluPipeline(root: TgpuRoot, elem: Elem = F32_ELEM) {
 export function createAsinhPipeline(root: TgpuRoot, elem: Elem = F32_ELEM) {
   return root.createComputePipeline({ compute: unaryVariant(elem).asinh });
 }
-export function createScaledAsinhPipeline(root: TgpuRoot, elem: Elem = F32_ELEM) {
-  return root.createComputePipeline({ compute: unaryVariant(elem).scaledAsinh });
-}
 export function createEluPipeline(root: TgpuRoot, elem: Elem = F32_ELEM) {
   return root.createComputePipeline({ compute: unaryVariant(elem).elu });
 }
@@ -204,16 +179,4 @@ export function unaryHandle(
   const meta = cachedUniform(root, Meta, { total, a, b });
   const bindGroup = cachedBindGroup(root, unaryVariant(elem).layout, { ...buffers, meta });
   return makeHandle(pipeline, name, bindGroup, Math.ceil(total / WORKGROUP_SIZE));
-}
-
-export function scaledAsinhHandle(
-  root: TgpuRoot,
-  pipeline: ReturnType<typeof createScaledAsinhPipeline>,
-  total: number,
-  buffers: { x: FloatBuffer; logScale: F32Buffer; out: FloatBuffer },
-  elem: Elem = F32_ELEM,
-): KernelHandle {
-  const meta = cachedUniform(root, Meta, { total, a: 0, b: 0 });
-  const bindGroup = cachedBindGroup(root, unaryVariant(elem).scaledLayout, { ...buffers, meta });
-  return makeHandle(pipeline, 'asinh', bindGroup, Math.ceil(total / WORKGROUP_SIZE));
 }
