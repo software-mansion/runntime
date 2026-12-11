@@ -13,18 +13,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  abElsewhere,
+  abUnfinished,
   branchKernelChanges,
   kernelChanges,
   measuredElsewhere,
   parityFamilies,
   readBenchResult,
+  readKernelAb,
   reportHtml,
   sourceChanges,
   writeReport,
+  type KernelAb,
   type KernelChanges,
   type ParityFamily,
 } from '../../../bench/models/report.ts';
 import type { BenchResult, BenchRow } from '../../../bench/models/result.ts';
+import type { AbRun, CaseResult } from '../../../bench/stats.ts';
 
 const passed = { what: 'the text is the reference', passed: true };
 
@@ -767,6 +772,149 @@ describe('the kernels of a report', () => {
   });
 });
 
+const AB_CASES: CaseResult[] = [
+  {
+    kernel: 'matmul',
+    case: 'gemv 384',
+    comparison: { aUs: 12.5, bUs: 12.4, delta: -0.008, noise: 0.03, verdict: 'same' },
+    maxAbsDiff: 0,
+  },
+  {
+    kernel: 'matmul',
+    case: 'tiled 1500x384',
+    comparison: { aUs: 200, bUs: 260, delta: 0.3, noise: 0.05, verdict: 'slower' },
+    maxAbsDiff: 0,
+  },
+  {
+    kernel: 'matmul',
+    case: 'plain 3x5',
+    comparison: { aUs: 40, bUs: 30, delta: -0.25, noise: 0.03, verdict: 'faster' },
+    maxAbsDiff: 0.0015,
+  },
+  { kernel: 'conv', case: 'conv1d', note: 'failed: device lost' },
+];
+
+/** A kernel A/B of `AB_CASES` on the commit of `NO_KERNELS`, with the
+ *  fields of `run` over it. */
+const abOf = (run: Partial<AbRun> = {}, cases = AB_CASES): KernelAb => ({
+  run: {
+    base: 'main',
+    baseCommit: '65e316e5',
+    head: '37564006',
+    dirty: false,
+    kernels: ['conv', 'matmul'],
+    leftOut: [],
+    ...run,
+  },
+  cases,
+  day: '2026-12-11',
+});
+
+describe('the kernel A/B of a report', () => {
+  const section = (ab?: KernelAb) => {
+    const page = tight(reportHtml(resultOf([]), [], NO_KERNELS, ab));
+    return page.slice(page.indexOf('<h2>Kernel A/B against the base</h2>'));
+  };
+
+  it('has every case of the run, with what it is of and how the cases came out', () => {
+    const cells = (tag: string, row: string[]) => row.map((c) => `<${tag}>${c}</${tag}>`).join('');
+    expect(section(abOf())).toBe(
+      [
+        '<h2>Kernel A/B against the base</h2>',
+        '<p>Results as of 2026-12-11, from .bench: A is main at 65e316e5, B is 37564006.',
+        ' Kernels run: conv, matmul.</p>',
+        '<p>Cases: 4. Slower past the noise: 1. With another output than A: 1.',
+        ' Not measured: 1.</p>',
+        '<table><tr>',
+        cells('th', [
+          'kernel',
+          'case',
+          'A (µs)',
+          'B (µs)',
+          'Δ',
+          'noise',
+          'verdict',
+          'max abs(A−B)',
+        ]),
+        '</tr><tr>',
+        cells('td', ['matmul', 'gemv 384', '12.5', '12.4', '-0.8%', '±3.0%', 'same', '0']),
+        '</tr><tr class="fail">',
+        cells('td', ['matmul', 'tiled 1500x384', '200', '260', '+30.0%', '±5.0%', 'slower', '0']),
+        '</tr><tr>',
+        cells('td', ['matmul', 'plain 3x5', '40.0', '30.0', '-25.0%', '±3.0%', 'faster', '1.5e-3']),
+        '</tr><tr>',
+        cells('td', ['conv', 'conv1d', '', '', '', '', 'failed: device lost', '']),
+        '</tr></table></section></body></html>',
+      ].join(''),
+    );
+  });
+
+  it('says so when no A/B was run', () => {
+    expect(section()).toContain('<p><em>No results: no run.json of bench:ab in .bench.</em></p>');
+  });
+
+  it('names the kernels a run left out', () => {
+    expect(section(abOf())).not.toContain('Left out');
+    expect(section(abOf({ leftOut: ['reduce', 'ssm'] }))).toContain(
+      'Kernels run: conv, matmul. Left out with -k: reduce, ssm.</p>',
+    );
+  });
+
+  describe('abUnfinished', () => {
+    it('is nothing for a run with a case of every kernel it ran', () => {
+      expect(abUnfinished(abOf())).toBeUndefined();
+      expect(section(abOf())).not.toContain('did not finish');
+    });
+
+    it.each([
+      { name: 'one kernel', cases: AB_CASES.slice(0, 3), missing: 'conv' },
+      { name: 'every kernel', cases: [], missing: 'conv, matmul' },
+    ])('says, on the page too, that a run left no case of $name', ({ cases, missing }) => {
+      const text = `The kernel A/B did not finish: no case of ${missing}. Its numbers do not cover them.`;
+      expect(abUnfinished(abOf({}, cases))).toBe(text);
+      expect(section(abOf({}, cases))).toContain(
+        `<h2>Kernel A/B against the base</h2><p class="fail">${text}</p><p>Results as of`,
+      );
+    });
+  });
+
+  it('writes no string of a run as markup', () => {
+    const markup = '<b>&"\'';
+    const escaped = '&lt;b&gt;&amp;&quot;&#39;';
+    const page = section(
+      abOf(
+        { base: markup, baseCommit: markup, head: markup, kernels: [markup], leftOut: [markup] },
+        [{ kernel: markup, case: markup, note: markup }],
+      ),
+    );
+    expect(page).not.toContain(markup);
+    // Nine times: each string once, and the commit again in the warning.
+    expect(page.split(escaped)).toHaveLength(10);
+  });
+
+  describe('abElsewhere', () => {
+    it('is nothing for a run of the commit of the branch', () => {
+      expect(abElsewhere(abOf(), NO_KERNELS)).toBeUndefined();
+      expect(section(abOf())).not.toContain('The kernel A/B is of');
+    });
+
+    it.each([
+      { name: 'another commit', run: { head: 'c8617129' }, of: 'c8617129' },
+      {
+        name: 'the commit with changes on top',
+        run: { dirty: true },
+        of: '37564006 with uncommitted changes',
+      },
+    ])('says, on the page too, that the run is of $name', ({ run, of }) => {
+      const text = `The kernel A/B is of ${of}, the branch is at 37564006: it may not be of this branch.`;
+      expect(abElsewhere(abOf(run), NO_KERNELS)).toBe(text);
+      expect(section(abOf(run))).toContain(
+        `<h2>Kernel A/B against the base</h2><p class="fail">${text}</p><p>Results as of`,
+      );
+    });
+  });
+});
+
 describe('the files of a report', () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'bench-report-')));
   afterAll(() => rmSync(root, { recursive: true }));
@@ -849,6 +997,94 @@ describe('the files of a report', () => {
         manifests: join(root, 'pkg/test/zoo/other/parity.manifest.ts'),
         families: [],
       });
+    });
+  });
+
+  describe('readKernelAb', () => {
+    const pkg = (name: string) => join(root, name);
+    const run = (name: string, text = JSON.stringify(abOf().run)) => {
+      const path = file(`${name}/.bench/run.json`, text);
+      // Noon, so the day is the same in every time zone a test runs in.
+      utimesSync(path, new Date(2026, 11, 11, 12), new Date(2026, 11, 11, 12));
+      mkdirSync(join(root, name, '.bench/results'), { recursive: true });
+    };
+
+    it('is nothing for a package bench:ab did not run in', () => {
+      expect(readKernelAb(pkg('no-ab'))).toBeUndefined();
+    });
+
+    it('is the run, its day and the cases of every kernel, a report.md next to them left out', () => {
+      run('ab');
+      file('ab/.bench/results/matmul.json', JSON.stringify(AB_CASES.slice(0, 3)));
+      file('ab/.bench/results/conv.json', JSON.stringify(AB_CASES.slice(3)));
+      file('ab/.bench/results/report.md', 'A: `main` (65e316e5), B: `HEAD` (37564006)');
+      expect(readKernelAb(pkg('ab'))).toEqual(
+        abOf({}, [...AB_CASES.slice(3), ...AB_CASES.slice(0, 3)]),
+      );
+    });
+
+    it('is a run with no case for one that stopped before its first kernel', () => {
+      file('ab-stopped/.bench/run.json', JSON.stringify(abOf().run));
+      expect(readKernelAb(pkg('ab-stopped'))).toMatchObject({ run: abOf().run, cases: [] });
+    });
+
+    it('reads outputs that could not be compared, null in the file, as infinitely apart', () => {
+      run('ab-null');
+      const [measured] = AB_CASES;
+      file(
+        'ab-null/.bench/results/matmul.json',
+        JSON.stringify([{ ...measured, maxAbsDiff: Infinity }]),
+      );
+      expect(readKernelAb(pkg('ab-null'))?.cases).toEqual([{ ...measured, maxAbsDiff: Infinity }]);
+    });
+
+    it.each([
+      { name: 'no JSON', text: 'A: `main`', error: 'is not a JSON file that can be read' },
+      { name: 'no object', text: '[]', error: 'is not a file of bench:ab' },
+      {
+        name: 'a run with no commit',
+        text: JSON.stringify({ ...abOf().run, baseCommit: undefined }),
+        error: 'is not a file of bench:ab',
+      },
+      {
+        name: 'a run that does not say what -k left out',
+        text: JSON.stringify({ ...abOf().run, leftOut: undefined }),
+        error: 'is not a file of bench:ab',
+      },
+      {
+        name: 'a kernel that is no name',
+        text: JSON.stringify({ ...abOf().run, kernels: ['matmul', 1] }),
+        error: 'is not a file of bench:ab',
+      },
+    ])('throws for a run.json that is $name', ({ text, error }) => {
+      run('ab-bad-run', text);
+      expect(() => readKernelAb(pkg('ab-bad-run'))).toThrow(
+        `${join(root, 'ab-bad-run/.bench/run.json')} ${error}`,
+      );
+    });
+
+    it.each([
+      { name: 'no JSON', text: '| kernel |' },
+      { name: 'no list', text: '{}' },
+      { name: 'a case with no name', text: JSON.stringify([{ kernel: 'conv', note: 'failed' }]) },
+      {
+        name: 'a case with neither numbers nor a note',
+        text: JSON.stringify([{ kernel: 'conv', case: 'conv1d' }]),
+      },
+      {
+        name: 'a case with a verdict of its own',
+        text: JSON.stringify([
+          { ...AB_CASES[0], comparison: { ...AB_CASES[0]!.comparison, verdict: 'fine' } },
+        ]),
+      },
+      {
+        name: 'a case with no output difference',
+        text: JSON.stringify([{ ...AB_CASES[0], maxAbsDiff: undefined }]),
+      },
+    ])('throws for the cases of a kernel that are $name', ({ text }) => {
+      run('ab-bad-cases');
+      const path = file('ab-bad-cases/.bench/results/conv.json', text);
+      expect(() => readKernelAb(pkg('ab-bad-cases'))).toThrow(`${path} is not a`);
     });
   });
 

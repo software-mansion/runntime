@@ -83,6 +83,23 @@ export function maxAbsDiff(a: ArrayLike<number>, b: ArrayLike<number>): number {
   return max;
 }
 
+/** What one kernel A/B run compares. `bench/cli.ts` writes it to
+ *  `.bench/run.json`. */
+export interface AbRun {
+  /** The base ref as given, like `main`. */
+  base: string;
+  /** The commit of the base. */
+  baseCommit: string;
+  /** The commit of the checkout. */
+  head: string;
+  /** Whether `src` has uncommitted changes on top of `head`. */
+  dirty: boolean;
+  /** The kernels that ran. */
+  kernels: string[];
+  /** The kernels `-k` left out. Empty when all ran. */
+  leftOut: string[];
+}
+
 export interface CaseResult {
   kernel: string;
   case: string;
@@ -117,7 +134,8 @@ const COLUMNS: { name: string; isNumber?: boolean; cell: (r: Measured) => string
     cell: (r) => (r.maxAbsDiff === 0 ? '0' : r.maxAbsDiff!.toExponential(1)),
   },
 ];
-const HEADER = COLUMNS.map((c) => c.name);
+/** The names of the report's columns, in order. */
+export const HEADER = COLUMNS.map((c) => c.name);
 const VERDICT = HEADER.indexOf('verdict');
 
 const cells = (r: Measured) => COLUMNS.map((c) => c.cell(r));
@@ -126,6 +144,9 @@ const cells = (r: Measured) => COLUMNS.map((c) => c.cell(r));
 const noteCells = (r: CaseResult) =>
   HEADER.map((_, j) => (j === 0 ? r.kernel : j === 1 ? r.case : j === VERDICT ? r.note! : ''));
 
+/** The cells of one case, a column each. */
+export const caseCells = (r: CaseResult) => (r.comparison ? cells(r as Measured) : noteCells(r));
+
 const markdownRow = (c: readonly string[]) => `|${c.map((s) => (s ? ` ${s} ` : ' ')).join('|')}|`;
 
 /** The report as a markdown table for the pull request, one row per case. */
@@ -133,7 +154,7 @@ export function formatTable(results: readonly CaseResult[]): string {
   return [
     markdownRow(HEADER),
     markdownRow(COLUMNS.map((c) => (c.isNumber ? '--:' : '---'))),
-    ...results.map((r) => markdownRow(r.comparison ? cells(r as Measured) : noteCells(r))),
+    ...results.map((r) => markdownRow(caseCells(r))),
   ].join('\n');
 }
 
