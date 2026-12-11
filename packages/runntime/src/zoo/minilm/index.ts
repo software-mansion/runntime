@@ -3,5 +3,4 @@
 
 export { EMBEDDING_DIM, MINILM_L6, type MinilmConfig } from './config.ts';
 export { MinilmModel, type MinilmReplayInputs } from './model.ts';
-export { transformMinilmStateDict } from './stateDictHooks.ts';
 export { createMinilmTokenizer, MINILM_MAX_WORDPIECES, type MinilmTokenizer } from './tokenizer.ts';

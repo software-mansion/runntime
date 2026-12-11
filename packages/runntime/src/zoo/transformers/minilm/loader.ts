@@ -11,8 +11,7 @@ import { RunntimeBertModel } from './model.ts';
 import { cacheKey, loadCachedWeights } from '../weights.ts';
 import type { RunntimeModelLoader } from '../registry.ts';
 
-/** The hosted f16 export; loadStateDict fuses qkv and folds the token-type
- *  embedding while loading it. */
+/** The hosted f16 export; loadStateDict fuses qkv while loading it. */
 const MINILM_WEIGHTS_URL = models.embedding.ALL_MINILM_L6_V2.DEFAULT.modelPath;
 
 export const MINILM_MODEL_IDS = [
