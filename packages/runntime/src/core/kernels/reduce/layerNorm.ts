@@ -17,16 +17,10 @@ import { type Elem, F32_ELEM } from '../elem.ts';
  *  cancellation. The tree pairing is fixed, so results are deterministic per
  *  (cols, workgroup size).
  *
- *  Everything rides the uniform, so one pipeline serves every width, eps,
- *  weight offset and bias form. The offset is added to the weight in f32. */
+ *  Everything rides the uniform, so one pipeline serves every width, eps and
+ *  bias form. */
 
-const Dims = d.struct({
-  rows: d.u32,
-  cols: d.u32,
-  eps: d.f32,
-  hasBias: d.u32,
-  weightOffset: d.f32,
-});
+const Dims = d.struct({ rows: d.u32, cols: d.u32, eps: d.f32, hasBias: d.u32 });
 
 const makeLayout = (elem: Elem) =>
   tgpu.bindGroupLayout({
@@ -107,13 +101,13 @@ function makeVariant(elem: Elem) {
     // Normalize: threads stride the columns again (x is L1-hot by now).
     for (let j = tid; j < D.cols; j += WORKGROUP_SIZE) {
       if (f16) {
-        let v = (d.f32(L.$.x[base + j]!) - m) * inv * (d.f32(L.$.weight[j]!) + D.weightOffset);
+        let v = (d.f32(L.$.x[base + j]!) - m) * inv * d.f32(L.$.weight[j]!);
         if (D.hasBias > 0) {
           v += d.f32(L.$.bias[j]!);
         }
         L.$.out[base + j] = d.f16(v);
       } else {
-        let v = (L.$.x[base + j]! - m) * inv * (L.$.weight[j]! + D.weightOffset);
+        let v = (L.$.x[base + j]! - m) * inv * L.$.weight[j]!;
         if (D.hasBias > 0) {
           v += L.$.bias[j]!;
         }
@@ -143,7 +137,7 @@ export function createLayerNormPipeline(root: TgpuRoot, elem: Elem = F32_ELEM) {
 export function layerNormHandle(
   root: TgpuRoot,
   pipeline: ReturnType<typeof createLayerNormPipeline>,
-  args: { rows: number; cols: number; eps: number; hasBias: number; weightOffset: number },
+  args: { rows: number; cols: number; eps: number; hasBias: number },
   buffers: { x: FloatBuffer; weight: FloatBuffer; bias: FloatBuffer; out: FloatBuffer },
   elem: Elem = F32_ELEM,
 ): KernelHandle {
@@ -152,7 +146,6 @@ export function layerNormHandle(
     cols: args.cols,
     eps: args.eps,
     hasBias: args.hasBias,
-    weightOffset: args.weightOffset,
   });
   const bindGroup = cachedBindGroup(root, layerNormVariant(elem).layout, { ...buffers, dims });
   // One workgroup per row — not one thread.

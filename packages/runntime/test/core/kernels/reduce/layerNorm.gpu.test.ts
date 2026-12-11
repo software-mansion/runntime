@@ -6,8 +6,8 @@ import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '.
 
 const { root, ex } = await gpu();
 
-/** (x − mean) / sqrt(var + eps) · (weight + weightOffset) + bias over each
- *  row, with torch's biased 1/N variance, in f64. */
+/** (x − mean) / sqrt(var + eps) · weight + bias over each row, with torch's
+ *  biased 1/N variance, in f64. */
 function layerNormRef(
   x: Float32Array,
   weight: Float32Array,
@@ -15,7 +15,6 @@ function layerNormRef(
   cols: number,
   eps: number,
   bias?: Float32Array,
-  weightOffset = 0,
 ): Float64Array {
   const out = new Float64Array(rows * cols);
   for (let r = 0; r < rows; r++) {
@@ -26,8 +25,7 @@ function layerNormRef(
     for (let j = 0; j < cols; j++) sq += (x[r * cols + j]! - mean) ** 2;
     const inv = 1 / Math.sqrt(sq / cols + eps);
     for (let j = 0; j < cols; j++) {
-      out[r * cols + j] =
-        (x[r * cols + j]! - mean) * inv * (weight[j]! + weightOffset) + (bias ? bias[j]! : 0);
+      out[r * cols + j] = (x[r * cols + j]! - mean) * inv * weight[j]! + (bias ? bias[j]! : 0);
     }
   }
   return out;
@@ -45,11 +43,10 @@ interface Case {
   eps?: number;
   /** Added to every x, to check the variance does not cancel. */
   offset?: number;
-  weightOffset?: number;
 }
 
 async function checkLayerNorm(
-  { rows, cols, dtype, bias, eps = 1e-5, offset = 0, weightOffset }: Case,
+  { rows, cols, dtype, bias, eps = 1e-5, offset = 0 }: Case,
   tolerance = TOLERANCE[dtype],
 ) {
   const round = dtype === 'f16' ? roundF16 : (v: Float32Array) => v;
@@ -63,11 +60,10 @@ async function checkLayerNorm(
       upload(root, weight, meta(1, cols)),
       eps,
       b && upload(root, b, meta(1, cols)),
-      { weightOffset },
     ),
     ex,
   );
-  expectClose(got, layerNormRef(x, weight, rows, cols, eps, b, weightOffset), tolerance);
+  expectClose(got, layerNormRef(x, weight, rows, cols, eps, b), tolerance);
 }
 
 describe('layerNorm kernel', () => {
@@ -104,18 +100,6 @@ describe('layerNorm kernel', () => {
   });
 
   it('honours eps', () => checkLayerNorm({ rows: 3, cols: 50, dtype: 'f32', eps: 0.5 }));
-
-  // Moonshine v2 stores gamma − 1 and passes 1.
-  it.for(
-    (['f32', 'f16'] as const).flatMap((dtype) =>
-      [false, true].flatMap((bias) =>
-        [1, -0.5].map((weightOffset) => ({ dtype, bias, weightOffset })),
-      ),
-    ),
-  )('$dtype adds weightOffset $weightOffset to the weight, bias $bias', async (c, ctx) => {
-    if (c.dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
-    await checkLayerNorm({ rows: 5, cols: 65, ...c });
-  });
 
   // An hwc4 image [C, H, W] with C a multiple of 4 is one row of C channels
   // per pixel, so each pixel normalizes over its channels.

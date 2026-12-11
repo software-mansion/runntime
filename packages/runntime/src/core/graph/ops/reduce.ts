@@ -39,22 +39,12 @@ export function softmax(
 }
 
 /** Fused LayerNorm over the last dim, with torch's biased 1/N variance. eps
- *  and `weightOffset` ride the uniform, so they never key a pipeline.
- *
- *  `weightOffset` is added to every weight before it scales, in f32 even for
- *  an f16 weight: a checkpoint that stores gamma − 1, like Moonshine v2's
- *  encoder norms, passes 1. Default 0.
+ *  rides the uniform, so it never keys a pipeline.
  *
  *  An hwc4 image [C, H, W] normalizes each pixel over its channels and stays
  *  hwc4, like torch's LayerNorm on the image permuted to [H, W, C]. Throws
  *  unless its C is a multiple of 4: a padding lane would take the bias. */
-export function layerNorm(
-  x: Value,
-  weight: Value,
-  eps = 1e-5,
-  bias?: Value,
-  opts: { weightOffset?: number } = {},
-): Value {
+export function layerNorm(x: Value, weight: Value, eps = 1e-5, bias?: Value): Value {
   let n: number;
   let out: ValueMeta;
   if (isHwc4(x)) {
@@ -81,12 +71,8 @@ export function layerNorm(
     );
   }
   if (!(eps > 0)) throw new Error(`layerNorm: eps must be positive, got ${eps}`);
-  const { weightOffset = 0 } = opts;
-  if (!Number.isFinite(weightOffset)) {
-    throw new Error(`layerNorm: weightOffset must be finite, got ${weightOffset}`);
-  }
   const inputs = bias !== undefined ? [x, weight, bias] : [x, weight];
-  return pending(out, 'layerNorm', inputs, eps, [weightOffset]);
+  return pending(out, 'layerNorm', inputs, eps);
 }
 
 /** RMSNorm over the last dim in one dispatch: x · rsqrt(mean(x²) + eps) ·
