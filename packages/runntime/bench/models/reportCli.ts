@@ -1,9 +1,10 @@
 /** `pnpm --filter runntime bench:report <model>.bench.json [-o <file>.html] [-b <ref>]`:
  *  writes the report of a model from its benchmark result, its parity
  *  manifests in `test/zoo/<model>`, their tables in `.parity/results`, the
- *  kernels this branch adds or changes since `-b`, the `main` of `origin` as
- *  last fetched unless given, and the kernel A/B `bench:ab` left in
- *  `.bench`.
+ *  sizes and licenses of their weights as the Hugging Face Hub gives them,
+ *  the kernels this branch adds or changes since `-b`, the `main` of
+ *  `origin` as last fetched unless given, and the kernel A/B `bench:ab` left
+ *  in `.bench`.
  *  Without `-o` the page is `<model>.report.html` next to the result. */
 import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +17,7 @@ import {
   parityFamilies,
   readBenchResult,
   readKernelAb,
+  readWeights,
   reportHtml,
   writeReport,
 } from './report.ts';
@@ -61,7 +63,13 @@ try {
   for (const warning of ab ? [abUnfinished(ab), abElsewhere(ab, kernels)] : []) {
     if (warning !== undefined) console.error(printable(`warning: ${warning}`));
   }
-  writeReport(out, reportHtml(result, families, kernels, ab));
+  const weights = await readWeights(families, pkg);
+  for (const hub of weights.repos) {
+    if ('notRead' in hub) {
+      console.error(printable(`warning: ${hub.repo} not read from the Hub: ${hub.notRead}`));
+    }
+  }
+  writeReport(out, reportHtml(result, families, kernels, weights, ab));
   console.log(`wrote ${out}`);
 } catch (err) {
   console.error(printable(err instanceof Error ? err.message : String(err)));
