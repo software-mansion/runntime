@@ -1,12 +1,12 @@
 /** `pnpm bench:ab kernels [-b <ref>] [-k matmul,reduce]`: copies the base
  *  ref's `src` to `.bench/base`, runs the kernel A/B in headless Chromium and
  *  prints the report as a table, with a markdown copy for the pull request in
- *  `.bench/results/report.md`. */
+ *  `.bench/results/report.md` and what was compared in `.bench/run.json`. */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, styleText } from 'node:util';
-import { formatTable, formatTerminal, type CaseResult, type Verdict } from './stats.ts';
+import { formatTable, formatTerminal, type AbRun, type CaseResult, type Verdict } from './stats.ts';
 
 const pkg = fileURLToPath(new URL('..', import.meta.url));
 const base = `${pkg}.bench/base`;
@@ -56,6 +56,16 @@ const rows = readdirSync(results)
   .flatMap((f) => JSON.parse(readFileSync(`${results}/${f}`, 'utf8')) as CaseResult[]);
 const title = `A: \`${values.base}\` (${sha}), B: \`HEAD\` (${head})${dirty}`;
 writeFileSync(`${results}/report.md`, `${title}\n\n${formatTable(rows)}\n`);
+const ranKernels = values.kernels?.split(',') ?? known;
+const ran: AbRun = {
+  base: values.base,
+  baseCommit: sha,
+  head,
+  dirty: dirty !== '',
+  kernels: ranKernels,
+  leftOut: known.filter((k) => !ranKernels.includes(k)),
+};
+writeFileSync(`${pkg}.bench/run.json`, `${JSON.stringify(ran, null, 2)}\n`);
 
 const colors: Record<Verdict, 'green' | 'red' | 'dim'> = {
   faster: 'green',

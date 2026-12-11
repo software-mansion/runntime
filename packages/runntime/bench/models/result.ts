@@ -79,9 +79,10 @@ const MAX_DIGITS = 6;
 /** What a model's name is made of: it names files and a directory. */
 const MODEL_NAME = /^[\w-]+$/;
 
-type Fields = Record<string, unknown>;
+export type Fields = Record<string, unknown>;
 
-const isFields = (x: unknown): x is Fields =>
+/** Whether `x` is an object and not a list. */
+export const isFields = (x: unknown): x is Fields =>
   typeof x === 'object' && x !== null && !Array.isArray(x);
 
 const isText = (x: unknown): x is string => typeof x === 'string' && x.trim() !== '';

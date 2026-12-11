@@ -1,11 +1,14 @@
 /** The report of a model as one HTML page: its benchmark result as bars and
- *  tables, its parity runs next to the tolerances they are held to, and the
- *  kernels and graph ops its branch adds or changes. The page is drawn by a
- *  pure function; the ones around it read its inputs and write it. */
+ *  tables, its parity runs next to the tolerances they are held to, its
+ *  weights files with their sizes and licenses, the kernels and graph ops its
+ *  branch adds or changes, and the kernel A/B of the branch. The page is
+ *  drawn by a pure function; the ones around it read its inputs and write
+ *  it. */
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
   lstatSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -13,8 +16,10 @@ import {
 } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import type { ParityManifest, Threshold } from '../../test/parity/manifest.ts';
+import { caseCells, HEADER, type AbRun, type CaseResult, type Verdict } from '../stats.ts';
 import {
   benchResultProblems,
+  isFields,
   type BenchComparison,
   type BenchMetric,
   type BenchResult,
@@ -56,6 +61,59 @@ export interface KernelChanges {
   ops: SourceChange[];
   /** Kernel files of `src/zoo`: the kernels kept with a model. */
   zoo: SourceChange[];
+}
+
+/** A kernel A/B run, as `bench:ab` writes it to `.bench`. */
+export interface KernelAb {
+  /** What was compared. */
+  run: AbRun;
+  /** The cases of every kernel that ran. */
+  cases: CaseResult[];
+  /** The day of the run. */
+  day: string;
+}
+
+/** One weights file a parity variant loads. */
+export interface WeightsFile {
+  /** The parity family of the variant. */
+  family: string;
+  /** The variant's name, like `F16`. */
+  variant: string;
+  /** The URL the variant loads it from. */
+  url: string;
+}
+
+/** A Hugging Face Hub repository at one revision: its license and file
+ *  sizes, or why they were not read. */
+export type HubRepo = {
+  /** Like `software-mansion/runntime-whisper`. */
+  repo: string;
+  /** The branch or commit the files are loaded at. */
+  revision: string;
+} & (
+  | {
+      /** The commit the revision is at. */
+      commit: string;
+      /** The license on its model card. For `other`, the name the card
+       *  gives follows. */
+      license?: string;
+      /** The bytes of each file, by its path in the repository. */
+      sizes: Record<string, number>;
+    }
+  | {
+      /** Why the Hub's answer could not be read. */
+      notRead: string;
+    }
+);
+
+/** The weights files of a model and the licenses of weights and code. */
+export interface Weights {
+  /** The license of the library, from its `package.json`. */
+  code: string;
+  /** The weights file of every parity variant. */
+  files: WeightsFile[];
+  /** The Hub repositories the files are in. */
+  repos: HubRepo[];
 }
 
 /** The characters a commit is printed with. */
@@ -322,6 +380,144 @@ function kernels(result: BenchResult, branch: KernelChanges): Html {
   `;
 }
 
+/** The commit a kernel A/B ran on, marked when it had changes on top. */
+const abHead = ({ head, dirty }: AbRun) => head + (dirty ? ' with uncommitted changes' : '');
+
+/** The warning for a kernel A/B that did not finish: a kernel that ran has
+ *  no case. */
+export function abUnfinished({ run, cases }: KernelAb): string | undefined {
+  const missing = run.kernels.filter((kernel) => !cases.some((c) => c.kernel === kernel));
+  if (missing.length === 0) return undefined;
+  return `The kernel A/B did not finish: no case of ${missing.join(', ')}. Its numbers do not cover them.`;
+}
+
+/** Why the kernel A/B may not be of `branch`, when it is not of the
+ *  branch's commit as committed. */
+export function abElsewhere({ run }: KernelAb, branch: KernelChanges): string | undefined {
+  if (!run.dirty && branch.head.startsWith(run.head)) return undefined;
+  return `The kernel A/B is of ${abHead(run)}, the branch is at ${branch.head.slice(0, SHORT)}: it may not be of this branch.`;
+}
+
+function kernelAb(ab: KernelAb | undefined, branch: KernelChanges): Html {
+  if (ab === undefined) {
+    return html`
+      <section>
+        <h2>Kernel A/B against the base</h2>
+        <p><em>No results: no run.json of bench:ab in .bench.</em></p>
+      </section>
+    `;
+  }
+  const { run, cases, day } = ab;
+  const warnings = [abUnfinished(ab), abElsewhere(ab, branch)].filter((w) => w !== undefined);
+  const slower = cases.filter((c) => c.comparison?.verdict === 'slower');
+  const differing = cases.filter((c) => c.comparison && c.maxAbsDiff !== 0);
+  const unmeasured = cases.filter((c) => !c.comparison);
+  return html`
+    <section>
+      <h2>Kernel A/B against the base</h2>
+      ${warnings.map((warning) => html`<p class="fail">${warning}</p>`)}
+      <p>
+        Results as of ${day}, from .bench: A is ${run.base} at ${run.baseCommit}, B is
+        ${abHead(run)}. Kernels run: ${run.kernels.join(', ')}.
+        ${run.leftOut.length === 0 ? '' : `Left out with -k: ${run.leftOut.join(', ')}.`}
+      </p>
+      <p>
+        Cases: ${cases.length}. Slower past the noise: ${slower.length}. With another output than A:
+        ${differing.length}. Not measured: ${unmeasured.length}.
+      </p>
+      <table>
+        <tr>
+          ${HEADER.map((column) => html`<th>${column}</th>`)}
+        </tr>
+        ${cases.map(
+          (c) => html`
+            <tr${slower.includes(c) ? new Html(' class="fail"') : ''}>
+              ${caseCells(c).map((cell) => html`<td>${cell}</td>`)}
+            </tr>
+          `,
+        )}
+      </table>
+    </section>
+  `;
+}
+
+/** The URL of a Hub file: repository, revision and path. */
+const HUB_FILE = /^https:\/\/huggingface\.co\/([\w.-]+\/[\w.-]+)\/resolve\/([\w.-]+)\/(.+)$/;
+
+/** The repository, revision and path of a Hub file URL, or nothing for
+ *  another URL. */
+function hubFile(url: string): { repo: string; revision: string; path: string } | undefined {
+  const [, repo, revision, path] = HUB_FILE.exec(url) ?? [];
+  return repo && revision && path ? { repo, revision, path } : undefined;
+}
+
+/** Bytes in a megabyte, the unit a file size is printed in. */
+const BYTES_PER_MB = 1e6;
+
+/** The repository, path and size cells of a weights file's row. */
+function weightsCells(url: string, repos: HubRepo[]): [repo: string, file: string, size: string] {
+  const at = hubFile(url);
+  if (!at) return ['', url, 'not a file on the Hub'];
+  const hub = repos.find((r) => r.repo === at.repo && r.revision === at.revision);
+  const name = `${at.repo} at ${at.revision}`;
+  if (!hub || 'notRead' in hub) return [name, at.path, 'not read'];
+  if (!Object.hasOwn(hub.sizes, at.path)) return [name, at.path, 'not in the repository'];
+  return [name, at.path, `${(hub.sizes[at.path]! / BYTES_PER_MB).toFixed(1)} MB`];
+}
+
+function weightsAndLicenses({ code, files, repos }: Weights): Html {
+  return html`
+    <section>
+      <h2>Weights and licenses</h2>
+      <p>The code of the library: ${code}, as its package.json states.</p>
+      ${
+        files.length === 0
+          ? html`<p><em>No weights file: no parity variant to name one.</em></p>`
+          : html`<table>
+                <tr>
+                  <th>Family</th>
+                  <th>Variant</th>
+                  <th>Repository</th>
+                  <th>File</th>
+                  <th>Size</th>
+                </tr>
+                ${files.map(
+                  ({ family, variant, url }) => html`
+                    <tr>
+                      <td>${family}</td>
+                      <td>${variant}</td>
+                      ${weightsCells(url, repos).map((cell) => html`<td>${cell}</td>`)}
+                    </tr>
+                  `,
+                )}
+              </table>
+              <table>
+                <tr>
+                  <th>Repository</th>
+                  <th>Commit</th>
+                  <th>License on the Hub</th>
+                </tr>
+                ${repos.map(
+                  (hub) => html`
+                    <tr>
+                      <td>${hub.repo} at ${hub.revision}</td>
+                      <td>${'notRead' in hub ? '' : hub.commit.slice(0, SHORT)}</td>
+                      <td>
+                        ${
+                          'notRead' in hub
+                            ? html`<em>not read: ${hub.notRead}</em>`
+                            : (hub.license ?? html`<em>none stated</em>`)
+                        }
+                      </td>
+                    </tr>
+                  `,
+                )}
+              </table>`
+      }
+    </section>
+  `;
+}
+
 const STYLE = `
   :root { color-scheme: light dark; --line: #8884; --bar: #8a8a8a; --ours: #2f6fed;
     --failed: #d33; }
@@ -340,11 +536,14 @@ const STYLE = `
 `;
 
 /** The page of a model: what was measured and on what, a section per
- *  comparison, its parity families, and the kernels of its branch. */
+ *  comparison, its parity families, its weights and licenses, the kernels of
+ *  its branch and the kernel A/B, when one was run. */
 export function reportHtml(
   result: BenchResult,
   parity: ParityFamily[],
   branch: KernelChanges,
+  weights: Weights,
+  ab?: KernelAb,
 ): string {
   const page = html`<!doctype html>
     <html lang="en">
@@ -377,7 +576,7 @@ export function reportHtml(
               : parity.map(family)
           }
         </section>
-        ${kernels(result, branch)}
+        ${weightsAndLicenses(weights)} ${kernels(result, branch)} ${kernelAb(ab, branch)}
       </body>
     </html>`;
   return `${page.text}\n`;
@@ -434,6 +633,148 @@ export async function parityFamilies(
       return { manifest, results };
     });
   return { manifests, families };
+}
+
+/** The extension of a weights file. */
+const WEIGHTS_SUFFIX = '.safetensors';
+
+/** The weights files of the variants of `parity`: every safetensors file
+ *  in a variant's `models` entry, under any field. */
+export function weightsFiles(parity: ParityFamily[]): WeightsFile[] {
+  return parity.flatMap(({ manifest }) =>
+    manifest.variants.flatMap(({ name, config }) =>
+      Object.values(config)
+        .filter((value) => typeof value === 'string' && value.endsWith(WEIGHTS_SUFFIX))
+        .map((url) => ({ family: manifest.family, variant: name, url })),
+    ),
+  );
+}
+
+const isVerdict = (x: unknown): x is Verdict => x === 'faster' || x === 'slower' || x === 'same';
+
+/** `x` as a list of strings, or nothing when it is not one. */
+const namesOf = (x: unknown): string[] | undefined =>
+  Array.isArray(x) && x.every((name): name is string => typeof name === 'string') ? x : undefined;
+
+/** `x` as the description of a kernel A/B run, or nothing when it is not
+ *  one. */
+function abRun(x: unknown): AbRun | undefined {
+  if (!isFields(x)) return undefined;
+  const { base, baseCommit, head, dirty } = x;
+  const kernels = namesOf(x.kernels);
+  const leftOut = namesOf(x.leftOut);
+  if (typeof base !== 'string' || typeof baseCommit !== 'string') return undefined;
+  if (typeof head !== 'string' || typeof dirty !== 'boolean') return undefined;
+  if (kernels === undefined || leftOut === undefined) return undefined;
+  return { base, baseCommit, head, dirty, kernels, leftOut };
+}
+
+/** `x` as one case of a kernel A/B, or nothing when it is not one. */
+function abCase(x: unknown): CaseResult | undefined {
+  if (!isFields(x) || typeof x.kernel !== 'string' || typeof x.case !== 'string') return undefined;
+  const { kernel, case: name, note, comparison, maxAbsDiff } = x;
+  if (typeof note === 'string') return { kernel, case: name, note };
+  if (!isFields(comparison)) return undefined;
+  const { aUs, bUs, delta, noise, verdict } = comparison;
+  if (typeof aUs !== 'number' || typeof bUs !== 'number') return undefined;
+  if (typeof delta !== 'number' || typeof noise !== 'number' || !isVerdict(verdict)) {
+    return undefined;
+  }
+  // JSON has no Infinity: `bench:ab` writes it as null.
+  const diff = maxAbsDiff === null ? Infinity : maxAbsDiff;
+  if (typeof diff !== 'number') return undefined;
+  return { kernel, case: name, comparison: { aUs, bUs, delta, noise, verdict }, maxAbsDiff: diff };
+}
+
+/** The kernel A/B in `.bench` of the package at `pkg`, or nothing without
+ *  a `run.json`. Throws when a file there is not one `bench:ab` writes. */
+export function readKernelAb(pkg: string): KernelAb | undefined {
+  const file = `${pkg}/.bench/run.json`;
+  if (!existsSync(file)) return undefined;
+  const read = <T>(path: string, as: (json: unknown) => T | undefined): T => {
+    let json: unknown;
+    try {
+      json = JSON.parse(readFileSync(path, 'utf8'));
+    } catch {
+      throw new Error(`${path} is not a JSON file that can be read`);
+    }
+    const held = as(json);
+    if (held === undefined) throw new Error(`${path} is not a file of bench:ab`);
+    return held;
+  };
+  const results = `${pkg}/.bench/results`;
+  // A run that stops before its first kernel has no results directory.
+  const cases = (existsSync(results) ? readdirSync(results) : [])
+    .filter((name) => name.endsWith('.json'))
+    .sort()
+    .flatMap((name) =>
+      read(`${results}/${name}`, (json) => {
+        const rows = Array.isArray(json) ? json.map(abCase) : [undefined];
+        return rows.every((row) => row !== undefined) ? rows : undefined;
+      }),
+    );
+  return { run: read(file, abRun), cases, day: dayOf(statSync(file).mtime) };
+}
+
+/** Whether `x` is a whole number of bytes, 0 or more. */
+const isBytes = (x: unknown): x is number => Number.isSafeInteger(x) && Number(x) >= 0;
+
+/** Timeout of one Hub request, in ms. */
+const HUB_TIMEOUT_MS = 20_000;
+
+/** The commit, license and file sizes of `repo` at `revision`, from one
+ *  request to the Hub. Never throws: a failed request is the reason. */
+async function hubRepo(repo: string, revision: string): Promise<HubRepo> {
+  const notRead = (why: string): HubRepo => ({ repo, revision, notRead: why });
+  try {
+    const answer = await fetch(
+      `https://huggingface.co/api/models/${repo}/revision/${revision}?blobs=true`,
+      { signal: AbortSignal.timeout(HUB_TIMEOUT_MS) },
+    );
+    // The Hub answers 401 for a private repository and for a missing one.
+    if (answer.status === 401) return notRead('HTTP 401: private, or no such repository');
+    if (!answer.ok) return notRead(`HTTP ${answer.status}`);
+    const json: unknown = await answer.json();
+    if (!isFields(json) || !Array.isArray(json.siblings) || typeof json.sha !== 'string') {
+      return notRead('not a model of the Hub');
+    }
+    const sizes = Object.fromEntries(
+      json.siblings.flatMap((file: unknown) =>
+        isFields(file) && typeof file.rfilename === 'string' && isBytes(file.size)
+          ? [[file.rfilename, file.size]]
+          : [],
+      ),
+    );
+    const card = isFields(json.cardData) ? json.cardData : {};
+    if (typeof card.license !== 'string') return { repo, revision, commit: json.sha, sizes };
+    const named = card.license === 'other' && typeof card.license_name === 'string';
+    const license = named ? `other: ${String(card.license_name)}` : card.license;
+    return { repo, revision, commit: json.sha, license, sizes };
+  } catch (err) {
+    return notRead(err instanceof Error ? err.message : String(err));
+  }
+}
+
+/** The weights files of `parity`, their Hub repositories and the license
+ *  of the package at `pkg`. Each repository and revision is one request. A
+ *  repository that cannot be read stays in the list, with the reason. Throws
+ *  when the package states no license. */
+export async function readWeights(parity: ParityFamily[], pkg: string): Promise<Weights> {
+  const stated: unknown = JSON.parse(readFileSync(`${pkg}/package.json`, 'utf8'));
+  if (!isFields(stated) || typeof stated.license !== 'string') {
+    throw new Error(`${pkg}/package.json states no license`);
+  }
+  const files = weightsFiles(parity);
+  const asked = new Map(
+    files.flatMap(({ url }) => {
+      const at = hubFile(url);
+      return at ? [[`${at.repo} ${at.revision}`, at]] : [];
+    }),
+  );
+  const repos = await Promise.all(
+    [...asked.values()].map(({ repo, revision }) => hubRepo(repo, revision)),
+  );
+  return { code: stated.license, files, repos };
 }
 
 /** Writes `page` to `path`. Throws for a path that is a link: the page
