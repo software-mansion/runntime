@@ -19,11 +19,14 @@ export interface BenchMetric {
 /** One engine at one size and precision: its numbers and the check of its
  *  output, or why it has none. */
 export type BenchRow = {
-  /** Like `ruNNtime`, `transformers.js` or `ONNX Runtime`. */
+  /** Like `ruNNtime`, `transformers.js` or `ONNX Runtime`. Its version is in
+   *  the result's `engines`, under this name. */
   engine: string;
   /** Like `tiny`, for a model that comes in sizes. */
   size?: string;
-  /** Like `f16`, `int8` or `q4`. */
+  /** The engine's own name for the precision of its weights, like `f16`,
+   *  `int8` or `q4`. Not translated to a common name: `q4` of one engine and
+   *  `int4` of another are different weights. */
   precision: string;
 } & (
   | {
