@@ -8,6 +8,10 @@ import { WeightsGate } from './WeightsGate.tsx';
 const HAND_WEIGHTS =
   'https://huggingface.co/software-mansion/runntime-hands/resolve/main/full/f16/model.safetensors';
 
+/** Two open hands, MediaPipe's `left_hands.jpg` test photo (Apache-2.0).
+ *  `BASE_URL` is what the site is served under. */
+const SAMPLE_IMAGE = `${import.meta.env.BASE_URL}demos/hands.jpg`;
+
 /** Module scope on purpose: a stable identity, so the loader hook does not
  *  see a new factory on every render. */
 const loadTracker = (opts: LoadOptions) => createHandTracker({ modelPath: HAND_WEIGHTS }, opts);
@@ -47,7 +51,7 @@ function Skeletons({ tracker }: { tracker: HandTracker }) {
     [],
   );
 
-  return <CameraDemo track={track} reset={reset} draw={draw} stats={stats} />;
+  return <CameraDemo track={track} reset={reset} sample={SAMPLE_IMAGE} draw={draw} stats={stats} />;
 }
 
 export function Hands() {

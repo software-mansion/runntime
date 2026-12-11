@@ -24,11 +24,13 @@ type CameraDemoProps<T> =
     }
   | {
       /** Calls a model that follows one video on the GPU, like a hand
-       *  tracker, with the next frame. Replaces `run`. A still has no next
-       *  frame, so the sample picture is not offered. */
+       *  tracker, with the next frame. Replaces `run`. */
       track: (frame: GPUExternalTexture) => Promise<T>;
-      /** Called when the camera starts: its frames are a new video. */
+      /** Called when the camera starts or the sample is shown: its frames
+       *  are a new video. */
       reset: () => void;
+      /** The sample picture's URL, one that shows what the model follows. */
+      sample: string;
       draw: (ctx: CanvasRenderingContext2D, results: T) => void;
       /** Rendered in the footer next to the frame rate. */
       stats: (results: T) => string;
@@ -198,11 +200,18 @@ export function CameraDemo<T>(props: CameraDemoProps<T>) {
     stop();
     setError(undefined);
     try {
-      const bitmap = await createImageBitmap(await (await fetch(SAMPLE_IMAGE)).blob());
+      const url = 'track' in props ? props.sample : SAMPLE_IMAGE;
+      const bitmap = await createImageBitmap(await (await fetch(url)).blob());
       // A VideoFrame, so the GPU path can import it like a camera frame.
       const frame = new VideoFrame(bitmap, { timestamp: 0 });
       bitmap.close();
       try {
+        if ('track' in props) {
+          props.reset();
+          // A tracker finds a hand on one frame and has its landmarks from
+          // the next, so the still is its own next frame.
+          await step(frame, frame.displayWidth, frame.displayHeight, false);
+        }
         await step(frame, frame.displayWidth, frame.displayHeight, false);
       } finally {
         frame.close();
@@ -211,7 +220,7 @@ export function CameraDemo<T>(props: CameraDemoProps<T>) {
     } catch (err) {
       setError((err as Error).message);
     }
-  }, [step, stop]);
+  }, [props, step, stop]);
 
   const flip = () => {
     const next: Facing = facing === 'user' ? 'environment' : 'user';
@@ -239,11 +248,9 @@ export function CameraDemo<T>(props: CameraDemoProps<T>) {
             <button className="demo-button" onClick={() => void startCamera(facing)}>
               <span className="demo-glyph">●</span>Start camera
             </button>
-            {!('track' in props) && (
-              <button className="demo-button demo-button-quiet" onClick={() => void showSample()}>
-                Sample picture
-              </button>
-            )}
+            <button className="demo-button demo-button-quiet" onClick={() => void showSample()}>
+              Sample picture
+            </button>
           </>
         )}
       </div>
@@ -251,11 +258,7 @@ export function CameraDemo<T>(props: CameraDemoProps<T>) {
       <canvas ref={canvasRef} className="demo-canvas" hidden={source === 'idle'} />
       {source !== 'idle' && results !== undefined && 'below' in props && props.below?.(results)}
       {source === 'idle' && !error && (
-        <p className="demo-note">
-          {'track' in props
-            ? 'Start the camera to see live results.'
-            : 'Start the camera to see live results, or try the sample.'}
-        </p>
+        <p className="demo-note">Start the camera to see live results, or try the sample.</p>
       )}
 
       {error && <p className="demo-error">{error}</p>}
