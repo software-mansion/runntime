@@ -23,6 +23,19 @@ type CameraDemoProps<T> =
       stats: (results: T) => string;
     }
   | {
+      /** Calls a model that follows one video on the GPU, like a hand
+       *  tracker, with the next frame. Replaces `run`. */
+      track: (frame: GPUExternalTexture) => Promise<T>;
+      /** Called when the camera starts or the sample is shown: its frames
+       *  are a new video. */
+      reset: () => void;
+      /** The sample picture's URL, one that shows what the model follows. */
+      sample: string;
+      draw: (ctx: CanvasRenderingContext2D, results: T) => void;
+      /** Rendered in the footer next to the frame rate. */
+      stats: (results: T) => string;
+    }
+  | {
       /** Records the model from the frame into the canvas texture, with no
        *  CPU copy. Replaces `run` and `draw`. */
       encode: (source: GPUExternalTexture, target: GPUTexture) => void;
@@ -32,7 +45,8 @@ type CameraDemoProps<T> =
 
 /** A camera loop, or the sample picture, with a model's results drawn over
  *  every frame. `run` calls the model, `draw` paints its results after the
- *  frame; `encode` does both on the GPU. Frames wait for the previous run,
+ *  frame; `track` is `run` for a model that reads the frame on the GPU;
+ *  `encode` does both on the GPU. Frames wait for the previous run,
  *  so the loop never queues up. */
 export function CameraDemo<T>(props: CameraDemoProps<T>) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -94,7 +108,7 @@ export function CameraDemo<T>(props: CameraDemoProps<T>) {
         setSummary(props.stats);
         return;
       }
-      const { run, draw, stats } = props;
+      const { draw, stats } = props;
       const grab = (grabRef.current ??= new OffscreenCanvas(w, h));
       grab.width = w;
       grab.height = h;
@@ -107,7 +121,19 @@ export function CameraDemo<T>(props: CameraDemoProps<T>) {
       gctx.drawImage(image, 0, 0, w, h);
       gctx.restore();
       const start = performance.now();
-      const results = await run(imageBufferFromImageData(gctx.getImageData(0, 0, w, h)));
+      let results: T;
+      if ('track' in props) {
+        const { device } = await initEngine();
+        // From the grab canvas, so the model reads the mirrored frame drawn below.
+        const frame = new VideoFrame(grab, { timestamp: 0 });
+        try {
+          results = await props.track(device.importExternalTexture({ source: frame }));
+        } finally {
+          frame.close();
+        }
+      } else {
+        results = await props.run(imageBufferFromImageData(gctx.getImageData(0, 0, w, h)));
+      }
       setRunMs(performance.now() - start);
       canvas.width = w;
       canvas.height = h;
@@ -124,6 +150,7 @@ export function CameraDemo<T>(props: CameraDemoProps<T>) {
     async (which: Facing) => {
       stop();
       setError(undefined);
+      if ('track' in props) props.reset();
       const video = (videoRef.current ??= document.createElement('video'));
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -166,18 +193,25 @@ export function CameraDemo<T>(props: CameraDemoProps<T>) {
       };
       void loop();
     },
-    [step, stop],
+    [props, step, stop],
   );
 
   const showSample = useCallback(async () => {
     stop();
     setError(undefined);
     try {
-      const bitmap = await createImageBitmap(await (await fetch(SAMPLE_IMAGE)).blob());
+      const url = 'track' in props ? props.sample : SAMPLE_IMAGE;
+      const bitmap = await createImageBitmap(await (await fetch(url)).blob());
       // A VideoFrame, so the GPU path can import it like a camera frame.
       const frame = new VideoFrame(bitmap, { timestamp: 0 });
       bitmap.close();
       try {
+        if ('track' in props) {
+          props.reset();
+          // A tracker finds a hand on one frame and has its landmarks from
+          // the next, so the still is its own next frame.
+          await step(frame, frame.displayWidth, frame.displayHeight, false);
+        }
         await step(frame, frame.displayWidth, frame.displayHeight, false);
       } finally {
         frame.close();
@@ -186,7 +220,7 @@ export function CameraDemo<T>(props: CameraDemoProps<T>) {
     } catch (err) {
       setError((err as Error).message);
     }
-  }, [step, stop]);
+  }, [props, step, stop]);
 
   const flip = () => {
     const next: Facing = facing === 'user' ? 'environment' : 'user';

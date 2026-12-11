@@ -1,0 +1,293 @@
+---
+title: Hand tracking
+description: Follow hands and their 21 landmarks through a video.
+---
+
+import { Hands } from '../../../demos/Hands.tsx';
+
+Hand tracking finds the hands in a video and where their joints are. You
+pass in the frames one by one and get back a list for each: one entry per
+hand, with 21 landmarks, from the wrist to the fingertips.
+
+`createHandTracker` runs
+[MediaPipe Hands](https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker)
+by Google on the GPU.
+
+## Quick start
+
+```ts twoslash
+declare const video: HTMLVideoElement;
+// ---cut---
+import { createHandTracker, initRunntime } from 'runntime/zoo';
+import tgpu from 'typegpu';
+
+// 1. Set up the engine and load the model once.
+const root = await tgpu.init({ device: { optionalFeatures: ['subgroups', 'shader-f16'] } });
+initRunntime(root);
+const tracker = await createHandTracker({
+  modelPath:
+    'https://huggingface.co/software-mansion/runntime-hands/resolve/main/full/f16/model.safetensors',
+});
+
+// 2. Each frame of the playing video: get the hands in it.
+const hands = await tracker.trackHands(root.device.importExternalTexture({ source: video }));
+
+// 3. Use the results.
+for (const { presence, handedness, landmarks } of hands) {
+  console.log(presence, handedness, landmarks.indexTip);
+}
+// 0.99 0.11 { x: 246, y: 200, z: 6.7 }
+// 0.99 0.98 { x: 458, y: 374, z: -16 }
+
+// 4. Free the GPU memory when done.
+tracker.dispose();
+```
+
+The frame is read on the GPU: no pixels are copied to the CPU. The model
+runs in half precision, so the device needs `shader-f16`.
+
+## Try it yourself
+
+Your camera, frame by frame through `trackHands()` on your GPU. Bones are
+drawn from `tracker.skeleton`, with a dot on each of the 21 landmarks.
+
+<Hands client:only="react" />
+
+## Results
+
+`trackHands` returns a list with one entry per hand in the frame. No hand
+gives an empty list. Each entry is:
+
+```ts
+interface Hand {
+  presence: number; // how sure the model is that this is a hand, 0 to 1
+  handedness: number; // 0 to 1, towards 1 for a right hand in a mirrored frame
+  landmarks: Record<HandLandmark, HandPoint>; // 21 entries, 'wrist' to 'pinkyTip'
+  worldLandmarks: Record<HandLandmark, HandPoint>; // the same landmarks in metres
+}
+
+interface HandPoint {
+  x: number;
+  y: number;
+  z: number;
+}
+```
+
+- **landmarks** - `x` and `y` are in pixels of the frame you passed in. `z`
+  is the depth from the wrist, smaller towards the camera, as MediaPipe
+  scales it: its `z` times the frame's width. A landmark outside the frame
+  keeps its position, so `x` and `y` can be below 0 or past the frame's
+  edge.
+- **worldLandmarks** - the same 21 landmarks in metres, measured from the
+  middle of the hand, with `x` and `y` along the frame's. They do not
+  depend on where the hand is in the frame or how big it looks, so use them
+  for gestures: the distance between `thumbTip` and `indexTip` tells a
+  pinch.
+- **presence** - how sure the model is that this is a hand, 0 to 1.
+- **handedness** - towards 1 for a right hand and towards 0 for a left one,
+  when the frame is mirrored, as the preview of a front camera is. For a
+  frame that is not mirrored it is the other way round.
+
+## Following a video
+
+Call `trackHands` once per frame, in the order the frames play, and wait
+for each call before you send the next frame:
+
+```ts twoslash
+import type { Hand, HandTracker } from 'runntime/zoo';
+declare const tracker: HandTracker;
+declare const device: GPUDevice;
+declare const video: HTMLVideoElement;
+declare function draw(hands: Hand[]): void;
+// ---cut---
+async function onFrame() {
+  draw(await tracker.trackHands(device.importExternalTexture({ source: video })));
+  video.requestVideoFrameCallback(() => void onFrame());
+}
+video.requestVideoFrameCallback(() => void onFrame());
+```
+
+The tracker remembers where each hand was and looks for it there in the
+next frame. Two things follow from that:
+
+- A hand that enters the picture is found on one frame and has its
+  landmarks from the next. The first call on a video returns an empty list.
+- A call looks where the last finished call left the hands. With several
+  calls running at once, each looks in an old place: a new hand shows up
+  that many calls late and fast hands are lost. The loop above awaits each
+  call, so it has one running at a time.
+- The frames must come from one video. Before you switch to another video,
+  or jump to a different place in the same one, call `reset()`:
+
+```ts twoslash
+import type { HandTracker } from 'runntime/zoo';
+declare const tracker: HandTracker;
+declare const video: HTMLVideoElement;
+declare const nextClip: string;
+// ---cut---
+video.src = nextClip;
+tracker.reset();
+```
+
+## Drawing a skeleton
+
+`tracker.skeleton` lists which landmarks connect, as pairs of names:
+
+```ts twoslash
+import type { Hand, HandTracker } from 'runntime/zoo';
+declare const tracker: HandTracker;
+declare const hands: Hand[];
+declare const ctx: CanvasRenderingContext2D;
+// ---cut---
+for (const hand of hands) {
+  for (const [a, b] of tracker.skeleton) {
+    ctx.moveTo(hand.landmarks[a].x, hand.landmarks[a].y);
+    ctx.lineTo(hand.landmarks[b].x, hand.landmarks[b].y);
+  }
+}
+ctx.stroke();
+```
+
+## Methods
+
+```ts
+function createHandTracker(model: HandTrackerModel, options?: LoadOptions): Promise<HandTracker>;
+
+interface HandTracker {
+  readonly landmarkNames: readonly HandLandmark[];
+  readonly skeleton: readonly (readonly [HandLandmark, HandLandmark])[];
+  trackHands(frame: GpuImage, options?: TrackHandsOptions): Promise<Hand[]>;
+  reset(): void;
+  dispose(): void;
+}
+
+interface TrackHandsOptions {
+  readonly palmThreshold?: number; // default 0.5
+  readonly presenceThreshold?: number; // default 0.5
+}
+
+type HandLandmark =
+  | 'wrist'
+  | 'thumbCmc'
+  | 'thumbMcp'
+  | 'thumbIp'
+  | 'thumbTip'
+  | 'indexMcp'
+  | 'indexPip'
+  | 'indexDip'
+  | 'indexTip'
+  | 'middleMcp'
+  | 'middlePip'
+  | 'middleDip'
+  | 'middleTip'
+  | 'ringMcp'
+  | 'ringPip'
+  | 'ringDip'
+  | 'ringTip'
+  | 'pinkyMcp'
+  | 'pinkyPip'
+  | 'pinkyDip'
+  | 'pinkyTip';
+```
+
+- `trackHands(frame, options?)` returns the hands in `frame`, the next
+  frame of the video. `frame` is an image already on the GPU, see
+  [The frame](#the-frame).
+  `palmThreshold` is how sure the model must be, 0 to 1, to start following
+  a new hand. Raise it when things that are not hands get picked up.
+  `presenceThreshold` is how sure it must stay, 0 to 1, to keep following
+  one. A hand is kept while its `presence` is over it.
+- `landmarkNames` are the 21 names in model order, the same list as the
+  exported `HAND_LANDMARKS`.
+- `skeleton` are the landmark pairs that form bones, as name pairs.
+- `reset()` forgets the hands followed so far, for a new video.
+- `dispose()` frees the GPU memory.
+
+## The frame
+
+`frame` is a texture, one of:
+
+- a `GPUExternalTexture` from a video or a camera,
+- a `GPUTexture` with `TEXTURE_BINDING` usage,
+- a TypeGPU texture with `sampled` usage.
+
+Each value 0-1 counts as a byte 0-255. Formats: `rgba8unorm`,
+`bgra8unorm`, `rgb10a2unorm`, `rgba16float`, `rgba32float`. sRGB formats
+are rejected: the GPU would turn their values linear, which the model was
+not trained on.
+
+The texture must come from the device passed to `initRunntime()`. A wrong
+format or usage throws `INVALID_ARGUMENT`.
+
+## Options
+
+The first argument is the model config, a plain object with the fields
+below.
+
+```ts
+interface HandTrackerModel {
+  readonly modelPath: ModelPath;
+  readonly maxHands?: number; // default 2
+}
+
+type ModelPath = string | RangeSource; // a URL, or bytes you already have
+```
+
+Example:
+
+```ts twoslash
+import { createHandTracker } from 'runntime/zoo';
+declare const modelPath: string;
+// ---cut---
+// One hand only, for a pointer or a single-hand gesture.
+await createHandTracker({ modelPath, maxHands: 1 });
+```
+
+- **modelPath** - the weights, one safetensors file with both MediaPipe
+  Hands networks. Required. The quick start's URL is the file we host on
+  the Hugging Face Hub, 8 MB.
+- **maxHands** - how many hands are followed at once, a whole number from 1
+  to 16. Default 2. Every hand in the picture adds work to each frame, so set
+  it to the number you need.
+
+## Loading options
+
+The second argument controls the download and the warm-up run. Every field is optional.
+
+```ts
+interface LoadOptions {
+  cache?: WeightCache;
+  cacheId?: string;
+  onProgress?: (name: string, doneBytes: number, totalBytes: number) => void;
+  onBytes?: (chunkBytes: number) => void;
+  signal?: AbortSignal;
+  warmUp?: boolean;
+}
+```
+
+By default `create` runs the model once on a blank input before it returns,
+so the kernels compile during the load and a GPU error fails the load.
+With `warmUp: false` it skips that run and returns sooner. The first call
+then pays the compile time, and a GPU error is not reported.
+
+Example:
+
+```ts twoslash
+import { createHandTracker, createOpfsCache } from 'runntime/zoo';
+declare const modelPath: string;
+// ---cut---
+const tracker = await createHandTracker(
+  { modelPath },
+  {
+    cache: await createOpfsCache('my-app'),
+    onProgress: (name, done, total) => console.log(`${Math.round((100 * done) / total)}%`),
+  },
+);
+```
+
+- **cache** - keeps the downloaded weights in the browser, so the next
+  visit loads them without the network. `createOpfsCache(name)` is the
+  built-in one.
+- **onProgress** - called while the weights upload to the GPU, with bytes
+  done and bytes total. Use it for a progress bar.
+- **signal** - an `AbortSignal`. Abort it to cancel a load in progress.
