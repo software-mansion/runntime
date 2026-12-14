@@ -134,7 +134,7 @@ export function createRegionToChw(
       across: d.vec2f(),
       down: d.vec2f(),
     })
-    .$usage('uniform');
+    .$usage('uniform', 'storage');
   // An external texture has no size on the CPU, so work that maps results
   // back onto the image reads it from here.
   const size: U32Buffer = root.createBuffer(d.arrayOf(d.u32, 2)).$usage('storage');
@@ -144,6 +144,8 @@ export function createRegionToChw(
     /** `[width, height]` of the image the last encode() read, written by
      *  the pass that encode() records. */
     size,
+    /** A preceding compute pass can set the crop on the GPU. */
+    params,
     /** The square every recorded pass crops from the next submit on. Until
      *  the first call it is the smallest upright square around the whole
      *  image: the image scaled to fit, centred, with 0 or its edge around

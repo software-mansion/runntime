@@ -114,6 +114,18 @@ export {
 export { COCO_LANDMARKS, type CocoLandmark } from './yolo26/pipeline.ts';
 
 export {
+  createFaceTracker,
+  type FaceTracker,
+  type FaceTrackerModel,
+  type EncodeTrackFaceOptions,
+  type Face,
+  type FacePoint,
+  type FaceData,
+  type FaceBlendshape,
+} from './tasks/cv/faceTracking.ts';
+export { FACE_OVAL, FACE_BLENDSHAPES } from './face/pipeline.ts';
+
+export {
   createHandTracker,
   type Hand,
   type HandPoint,
