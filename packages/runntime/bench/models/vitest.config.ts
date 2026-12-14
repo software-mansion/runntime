@@ -80,8 +80,8 @@ export default defineConfig({
         writeBenchResult: writeBenchResultCommand({
           dir: DIR,
           machine: `${chip.model}, ${Math.round(totalmem() / 2 ** 30)} GB`,
-          commit:
-            git('rev-parse', '--short', 'HEAD') + (changed ? ' with uncommitted changes' : ''),
+          commit: git('rev-parse', '--short', 'HEAD'),
+          dirty: changed !== '',
           hide: pathSpellings({ [DIR]: '<bench>', [REPO]: '<repo>', [homedir()]: '~' }),
         }),
       },

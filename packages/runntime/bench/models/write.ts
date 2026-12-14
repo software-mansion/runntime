@@ -1,14 +1,24 @@
 /** The Node side of a model benchmark: which directory one may run from, and
  *  the command that writes its result file for the page. */
-import { existsSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { basename, resolve, sep } from 'node:path';
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import type { BrowserCommand } from 'vitest/node';
 import {
   benchResultProblems,
+  isBenchResult,
   isModelName,
   type BenchComparison,
   type BenchResult,
+  type BenchRow,
 } from './result.ts';
+import type { RunComparison, RunRow } from './run.ts';
 
 /** What a benchmark file is named by. */
 const SUFFIX = '.bench.ts';
@@ -68,8 +78,10 @@ export interface BenchRun {
   dir: string;
   /** The machine's chip and memory. */
   machine: string;
-  /** The commit of this checkout, marked when it has changes on top. */
+  /** The commit of this checkout. */
   commit: string;
+  /** Whether the checkout has changes on top of the commit. */
+  dirty: boolean;
   /** The paths of this machine a result file must not carry, each with the
    *  name that stands for it. */
   hide: Record<string, string>;
@@ -101,37 +113,127 @@ export function benchFile(
   return { model, result: testPath.replace(/\.ts$/, '.json') };
 }
 
+/** Whether `row` was measured in the run. */
+const ran = (row: RunRow): row is BenchRow => !('leftOut' in row);
+
+/** What two comparisons share when one can take rows of the other: the
+ *  title, the method, the metrics and the names of the rows, in order. */
+const shapeOf = ({ title, method, metrics, rows }: RunComparison | BenchComparison) => [
+  title,
+  method,
+  metrics,
+  rows.map(({ engine, size, precision }) => [engine, size, precision]),
+];
+
+/** `engines` by name, so the order they were listed in does not count. */
+const byName = (engines: Record<string, string>) =>
+  Object.entries(engines).sort(([a], [b]) => (a < b ? -1 : 1));
+
+/** The files a benchmark is made of, by their extension. */
+const SOURCE = /\.(ts|js|mjs|json)$/;
+
+/** A source file next to the result file at `path` that changed after it
+ *  was written, when there is one. */
+function changedSince(path: string): string | undefined {
+  const written = statSync(path).mtimeMs;
+  return readdirSync(dirname(path)).find(
+    (name) =>
+      SOURCE.test(name) &&
+      !name.endsWith('.bench.json') &&
+      statSync(join(dirname(path), name)).mtimeMs > written,
+  );
+}
+
+/** The result in `file` that the rows a run left out can come from, or why
+ *  none can. `result` is of the run, with the rows of `comparisons` that
+ *  ran, and `same` holds a value of the run against one of the file. */
+function keptFor(
+  result: BenchResult,
+  comparisons: RunComparison[],
+  file: string,
+  dirty: boolean,
+  same: (mine: unknown, theirs: unknown) => boolean,
+): BenchResult | string {
+  const name = basename(file);
+  if (!result.comparisons.some((c) => c.rows.length > 0)) return 'no row ran';
+  if (dirty) return 'the checkout has uncommitted changes';
+  if (!existsSync(file)) return 'there is no result file to put its rows in';
+  let kept: unknown;
+  try {
+    kept = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    kept = undefined;
+  }
+  if (!isBenchResult(kept)) return `${name} holds no benchmark result`;
+  if (kept.date !== result.date) return `${name} is of ${kept.date}, not of today`;
+  if (!same(result.machine, kept.machine)) return `${name} is of another machine`;
+  if (!same(result.browser, kept.browser)) return `${name} is of another browser`;
+  if (!same(byName(result.engines), byName(kept.engines))) {
+    return `${name} is of another ruNNtime commit or other engine versions`;
+  }
+  if (!same(comparisons.map(shapeOf), kept.comparisons.map(shapeOf))) {
+    return `${name} holds other comparisons, metrics or rows`;
+  }
+  const changed = changedSince(file);
+  if (changed !== undefined) return `${changed} changed since ${name} was written`;
+  return kept;
+}
+
 /** Writes the result of the benchmark file at `testPath` to the path
- *  `benchFile` gives. Throws as `benchFile` does, and for a result that does
- *  not fit the format. No string of the file carries a path of this
- *  machine. */
+ *  `benchFile` gives. No string of the file carries a path of this machine.
+ *
+ *  A run that left rows out puts the rows it ran, a failed one too, in the
+ *  result file that is there. A row is left out when its adapter did not
+ *  run: filtered with `-t`, or after a run that stopped early. For that the
+ *  checkout has to be as committed, and the file of today, of the same
+ *  machine, browser, engine versions, ruNNtime commit and comparisons, with
+ *  no source file next to it changed since. Otherwise nothing is written,
+ *  and why is returned.
+ *
+ *  Throws as `benchFile` does, and for a result that does not fit the
+ *  format. */
 export function writeBenchResult(
   run: BenchRun,
   testPath: string | undefined,
-  page: Pick<BenchResult, 'browser' | 'engines' | 'comparisons'>,
-): void {
-  const file = benchFile(run.dir, testPath);
+  page: { browser: string; engines: Record<string, string>; comparisons: RunComparison[] },
+): string | undefined {
+  const { model, result: file } = benchFile(run.dir, testPath);
+  const clean = (_: string, value: unknown) =>
+    typeof value === 'string' ? withoutPaths(value, run.hide) : value;
   const result: BenchResult = {
-    model: file.model,
+    model,
     date: dayOf(new Date()),
     machine: run.machine,
     browser: page.browser,
-    engines: { ...page.engines, ruNNtime: run.commit },
-    comparisons: page.comparisons,
+    engines: {
+      ...page.engines,
+      ruNNtime: run.commit + (run.dirty ? ' with uncommitted changes' : ''),
+    },
+    comparisons: page.comparisons.map((c) => ({ ...c, rows: c.rows.filter(ran) })),
   };
+
+  if (page.comparisons.some((c) => !c.rows.every(ran))) {
+    // The file holds its strings without the paths of this machine.
+    const same = (mine: unknown, theirs: unknown) =>
+      JSON.stringify(mine, clean) === JSON.stringify(theirs);
+    const kept = keptFor(result, page.comparisons, file, run.dirty, same);
+    if (typeof kept === 'string') {
+      return `${basename(file)} not written: the run left rows out, and ${kept}`;
+    }
+    result.comparisons = page.comparisons.map((comparison, i) => ({
+      ...kept.comparisons[i]!,
+      ...comparison,
+      rows: comparison.rows.map((row, j) => (ran(row) ? row : kept.comparisons[i]!.rows[j]!)),
+    }));
+  }
   const problems = benchResultProblems(result);
   if (problems.length > 0) throw new Error(`not a benchmark result:\n${problems.join('\n')}`);
-  const clean = (_: string, value: unknown) =>
-    typeof value === 'string' ? withoutPaths(value, run.hide) : value;
-  writeFileSync(file.result, `${JSON.stringify(result, clean, 2)}\n`);
+  writeFileSync(file, `${JSON.stringify(result, clean, 2)}\n`);
+  return undefined;
 }
 
-/** What the page sends with a finished benchmark. */
-type PageResult = [
-  browser: string,
-  engines: Record<string, string>,
-  comparisons: BenchComparison[],
-];
+/** What the page sends once its adapters have run. */
+type PageResult = [browser: string, engines: Record<string, string>, comparisons: RunComparison[]];
 
 /** The command the page calls before its adapters run. Throws as
  *  `benchFile` does. */
@@ -141,11 +243,14 @@ export const checkBenchFileCommand =
     benchFile(dir, testPath);
   };
 
-/** The command the page calls once its adapters have run. */
+/** The command the page calls once its adapters have run. Prints why a
+ *  result was not written. */
 export const writeBenchResultCommand =
   (run: BenchRun): BrowserCommand<PageResult> =>
-  async ({ testPath }, browser, engines, comparisons) =>
-    writeBenchResult(run, testPath, { browser, engines, comparisons });
+  async ({ testPath }, browser, engines, comparisons) => {
+    const notWritten = writeBenchResult(run, testPath, { browser, engines, comparisons });
+    if (notWritten !== undefined) console.error(`warning: ${notWritten}`);
+  };
 
 declare module 'vitest/browser' {
   interface BrowserCommands {

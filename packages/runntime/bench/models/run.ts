@@ -2,7 +2,12 @@
  *  pass over the inputs, then the timed ones. Pure, so the Node unit tests
  *  cover it. */
 import { messageOf } from '../../src/zoo/errors.ts';
-import { benchResultProblems, type BenchMetric, type BenchRow } from './result.ts';
+import {
+  benchResultProblems,
+  type BenchComparison,
+  type BenchMetric,
+  type BenchRow,
+} from './result.ts';
 
 /** One engine at one size and precision, as the benchmark of a model writes
  *  it. */
@@ -124,9 +129,17 @@ export async function measure<In, Out>(
 }
 
 /** The engine, size and precision a row is told apart by. */
-function rowName(
-  adapter: BenchAdapter<never, unknown>,
-): Pick<BenchRow, 'engine' | 'size' | 'precision'> {
+export type RowName = Pick<BenchRow, 'engine' | 'size' | 'precision'>;
+
+/** A row of one run: measured, or only named when its adapter was left
+ *  out, as in a run filtered with `-t`. */
+export type RunRow = BenchRow | (RowName & { leftOut: true });
+
+/** A comparison of one run. */
+export type RunComparison = Omit<BenchComparison, 'rows'> & { rows: RunRow[] };
+
+/** The name of the row of `adapter`. */
+export function rowName(adapter: BenchAdapter<never, unknown>): RowName {
   const { engine, size, precision } = adapter;
   return size === undefined ? { engine, precision } : { engine, size, precision };
 }
