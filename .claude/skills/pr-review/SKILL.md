@@ -93,19 +93,22 @@ nothing for it. That file lives on the Hub, not in this repo: the PR says
 it was uploaded, or asks someone with write access to the org to do it.
 Module and field names match the checkpoint's tensor names, so keys load
 as they are, with no renaming.
-A new model, size or precision comes with one zip, attached to the pull
-request's description: its benchmark result, the report and the
-benchmark's code, made as `testing` says under "Model benchmark". Before a
-pull request exists the report is `<model>.report.html` in the benchmark
-directory: ask for it when it is not given. Read the method of each
-comparison, then the report. The result is of a commit of the pull request
-with no uncommitted change, and no later commit touches
-`packages/runntime/src`. Every ruNNtime row has numbers and passed its
-check. Every parity family has a table of the day of the run, with a row
-for each variant that says `pass` or a known issue the manifest names. The
-kernel A/B is of the same commit, ran every kernel to the end, and has no
-case slower past the noise and no difference in output the change did not
-mean. Every weights repository has a license.
+A port comes in the pull requests and the order
+[`model-port`](../model-port/SKILL.md) gives. The pull request with the
+model carries the result file of its benchmark. The last one of a new
+model, size or precision carries one zip, attached to its description:
+the benchmark result, the report and the benchmark's code, made as
+`testing` says under "Model benchmark". Before a pull request exists the
+report is `<model>.report.html` in the benchmark directory: ask for it
+when it is not given. Read the method of each comparison, then the
+report. The result is of a commit of the pull request with no uncommitted
+change, and no later commit touches `packages/runntime/src`. Every
+ruNNtime row has numbers and passed its check. Every parity family has a
+table of the day of the run, with a row for each variant that says `pass`
+or a known issue the manifest names. The kernel A/B is of the same commit,
+ran every kernel to the end, and has no case slower past the noise and no
+difference in output the change did not mean. Every weights repository has
+a license.
 Failure: two overlapping calls corrupt each other. A key-renaming map or
 `transformStateDict` that only exists because a module is named
 differently from the checkpoint. Buffers survive
