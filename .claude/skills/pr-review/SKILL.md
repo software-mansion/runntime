@@ -36,9 +36,10 @@ change under review, including the testing and benchmark rules.
    at a glance.
 5. **Flag every broken house rule.** Each rule in `AGENTS.md`,
    `code-style` or `testing` that the change breaks is a `rule` finding:
-   a missing test, a missing A/B report, a GPU test not run, a name or
-   comment against the style guide. Quote the rule and its file. "It
-   matches the file around it" doesn't excuse breaking one.
+   a missing test, a missing A/B report, a new model with no benchmark
+   result and report, a GPU test not run, a name or comment against the
+   style guide. Quote the rule and its file. "It matches the file around
+   it" doesn't excuse breaking one.
 6. **Label nits.** They go after the real findings and are labelled
    `nit`. Skip anything Prettier, ESLint or tsc already catch.
 7. **Run what CI runs, plus the GPU tests:** `pnpm typecheck`, `pnpm lint`,
@@ -92,12 +93,30 @@ nothing for it. That file lives on the Hub, not in this repo: the PR says
 it was uploaded, or asks someone with write access to the org to do it.
 Module and field names match the checkpoint's tensor names, so keys load
 as they are, with no renaming.
+A new model, size or precision comes with one zip, attached to the pull
+request's description: its benchmark result, the report and the
+benchmark's code, made as `testing` says under "Model benchmark". Before a
+pull request exists the report is `<model>.report.html` in the benchmark
+directory: ask for it when it is not given. Read the method of each
+comparison, then the report. The result is of a commit of the pull request
+with no uncommitted change, and no later commit touches
+`packages/runntime/src`. Every ruNNtime row has numbers and passed its
+check. Every parity family has a table of the day of the run, with a row
+for each variant that says `pass` or a known issue the manifest names. The
+kernel A/B is of the same commit, ran every kernel to the end, and has no
+case slower past the noise and no difference in output the change did not
+mean. Every weights repository has a license.
 Failure: two overlapping calls corrupt each other. A key-renaming map or
 `transformStateDict` that only exists because a module is named
 differently from the checkpoint. Buffers survive
 `dispose()`. A plain `Error` reaches the app. `coverage.test.ts` fails.
 A model's downloads don't show on the Hub: its repo has no `config.json`,
-or `HOSTED` in `load.ts` doesn't match its URL.
+or `HOSTED` in `load.ts` doesn't match its URL. A benchmark number with no
+result file behind it. A result of a commit outside the pull request, or
+older than its last change to `src`. A ruNNtime row that failed its check.
+A parity row that says `fail`, or a family with "No results". A kernel A/B
+with kernels left out or a slower case. A weights repository with no
+license.
 
 **`test/`**: expected values come from the math or PyTorch, never from our
 own output. A bug fix adds a case that fails without it. Each route is
