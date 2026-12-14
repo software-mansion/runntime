@@ -22,10 +22,8 @@ const hostedFile = (extra: Record<string, number[]> = {}) =>
 describe('MinilmModel', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  // The hook rebuilds the position table from two tensors at the front of
-  // the file, and every layer stacks query, key and value. Each must bind
-  // where the file holds its sources, or the loader fetches an evicted chunk
-  // again.
+  // Every layer stacks query, key and value. Each must bind where the file
+  // holds its sources, or the loader fetches an evicted chunk again.
   it('fetches each chunk of its checkpoint once, in file order', async () => {
     // A projection is 4 KB: two to a chunk, and the file spans far more
     // chunks than the 4 the source keeps.
@@ -34,7 +32,7 @@ describe('MinilmModel', () => {
     expect(chunks).toEqual(onceInFileOrder(chunks));
   });
 
-  it('loads the hosted file without a warning: its hook drops the tensors it never reads', async () => {
+  it('loads the hosted file without a warning: it drops the tensors it never reads', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await chunksFetched(new MinilmModel(cfg), hostedFile(), 8192);
     expect(warn).not.toHaveBeenCalled();
