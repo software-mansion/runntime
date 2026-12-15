@@ -9,7 +9,7 @@ import {
   YOLO26_POSE_M_PARITY,
   YOLO26_POSE_N_PARITY,
   YOLO26_POSE_S_PARITY,
-} from '../yolo26/parity.manifest.ts';
+} from './parity.manifest.ts';
 import {
   cell,
   CONFIDENCE,
