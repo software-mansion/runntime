@@ -31,7 +31,7 @@ export interface FaceTrackerModel {
   readonly presenceThreshold?: number;
 }
 
-/** One MediaPipe expression name, including mouthPucker. */
+/** One of the 52 MediaPipe expression names. */
 export type FaceBlendshape = (typeof FACE_BLENDSHAPES)[number];
 
 /** One point in frame pixels. Relative depth z gets smaller towards the camera. */

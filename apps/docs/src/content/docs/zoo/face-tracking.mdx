@@ -5,7 +5,7 @@ description: Follow one face through video frames and use the mesh and expressio
 
 Pass a full frame to `createFaceTracker`'s runner. It finds one face, turns
 the crop to line up the eyes and maps the 478 landmarks back to the frame.
-It also returns 52 expression scores, including `mouthPucker`.
+It also returns 52 expression scores.
 
 ## Get the weights
 
@@ -38,8 +38,8 @@ const face = await tracker.trackFace(imageBufferFromImageData(frame));
 if (face) {
   const nose = face.landmarks[1]!;
   const oval = tracker.oval.map((i) => face.landmarks[i]!);
-  console.log(nose.x, nose.y, oval.length, face.blendshapes.mouthPucker);
-  // 212 180 36 0.02
+  console.log(nose.x, nose.y, oval.length);
+  // 212 180 36
 }
 
 tracker.dispose();
@@ -53,14 +53,14 @@ oval point back to the first to close the outline.
   Points can fall outside the frame.
 - `z` is relative depth in the same units as `x`, smaller towards the camera.
   Divide by the image width for MediaPipe's normalized depth.
-- `presence` and each expression score range from 0 to 1. Choose a gesture
-  threshold in your app.
+- `face.blendshapes` holds the expression scores by name. Each score and
+  `face.presence` range from 0 to 1.
 
 ## Keep the frame and results on the GPU
 
 Allocate one storage buffer. Record tracking before the pass that uses the
-face, on the same device. The example reads the nose and pucker score into
-a second GPU buffer that a renderer can use.
+face, on the same device. The example writes the nose position and face
+presence to a second GPU buffer for a renderer.
 
 ```ts twoslash
 import type { FaceTracker } from 'runntime/zoo';
@@ -74,12 +74,11 @@ import { d, tgpu } from 'typegpu';
 const target = root.createBuffer(tracker.schemas.output).$usage('storage');
 const face = target.as('readonly');
 const controls = root.createMutable(d.vec4f);
-const pucker = tracker.blendshapeNames.indexOf('mouthPucker');
 const update = root.createComputePipeline({
   compute: tgpu.computeFn({ workgroupSize: [1] })(() => {
     'use gpu';
     const nose = face.$.landmarks[1]!;
-    controls.$ = d.vec4f(nose.x, nose.y, face.$.blendshapes[pucker]!, face.$.presence);
+    controls.$ = d.vec4f(nose.x, nose.y, nose.z, face.$.presence);
   }),
 });
 
