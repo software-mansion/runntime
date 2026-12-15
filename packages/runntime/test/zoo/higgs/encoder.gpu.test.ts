@@ -16,6 +16,7 @@ const { root, ex } = await gpu();
 const raw = checkpoint();
 const enc = new HiggsEncoder(CFG);
 await enc.loadStateDict(raw, { root });
+await enc.computeScores(root, ex);
 afterAll(() => enc.dispose());
 
 /** torch's Linear on rows x [t, cIn] with weight [cOut, cIn], in f64. */
@@ -67,6 +68,40 @@ describe('HiggsEncoder on the GPU', () => {
     const y = enc.semantic_model.encoder.pos_conv_embed.forward(upload(root, x, [t, hidden]));
     expect(y.shape).toEqual(matrix(t, hidden));
     expectClose(await toArray(y, ex), want, { atol: 1e-5, rtol: 1e-4 });
+  });
+
+  it("scores each codebook's rows as the checkpoint stores them: the rows transposed and −|row|²/2", async () => {
+    const { codebookSize: size, codebookDim: dim } = CFG;
+    for (const [c, q] of enc.quantizer.quantizers.items.entries()) {
+      const embed = raw[`quantizer.quantizers.${c}.codebook.embed`]!.data;
+      const weight = Array.from({ length: dim * size }, (_, i) => {
+        const [j, row] = [Math.floor(i / size), i % size];
+        return embed[row * dim + j]!;
+      });
+      const bias = Array.from({ length: size }, (_, row) => {
+        let sq = 0;
+        for (let j = 0; j < dim; j++) sq += embed[row * dim + j]! ** 2;
+        return -sq / 2;
+      });
+      expect(q.scores!.weight.shape).toEqual(matrix(dim, size));
+      expect(await toArray(q.scores!.weight, ex)).toEqual(Float32Array.from(weight));
+      expectClose(await toArray(q.scores!.bias, ex), bias, { atol: 1e-6, rtol: 1e-6 });
+    }
+  });
+
+  it('computes the scores once per load', async () => {
+    const before = enc.quantizer.quantizers.items.map((q) => q.scores);
+    await enc.computeScores(root, ex);
+    expect(enc.quantizer.quantizers.items.map((q) => q.scores)).toEqual(before);
+  });
+
+  it('refuses to quantize before the scores exist', () => {
+    const e = new HiggsEncoder(CFG);
+    const x = upload(root, randomF32(CFG.acoustic.latent + CFG.hubert.hidden), [
+      1,
+      CFG.acoustic.latent + CFG.hubert.hidden,
+    ]);
+    expect(() => e.quantizer.forward(x)).toThrow(/call computeScores\(\) before forward\(\)/);
   });
 
   it('quantizes residually, each codebook taking its nearest row', async () => {

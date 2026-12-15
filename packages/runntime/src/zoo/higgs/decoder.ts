@@ -81,8 +81,8 @@ class AcousticDecoder extends nn.Module {
 }
 
 /** A codebook's rows [size, dim]. The rest of the codebook's state only
- *  training reads. */
-class Codebook extends nn.Module {
+ *  training reads. The encoder's codebooks use it too. */
+export class Codebook extends nn.Module {
   readonly embed: nn.Parameter;
   override readonly ignoredTensors = ['cluster_size', 'embed_avg', 'inited'];
   constructor(size: number, dim: number) {
