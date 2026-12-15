@@ -7,8 +7,8 @@
  *
  *  A layer is RMSNorm, attention, residual, RMSNorm, SwiGLU MLP, residual.
  *  Attention RMS-norms q and k per head and ropes them. Residuals ride the o
- *  and down matmuls. The modules are named like the checkpoint; the tiled
- *  q/k norms and centered audio heads are built at load (stateDictHooks). */
+ *  and down matmuls. The modules are named like the checkpoint; the centered
+ *  audio heads are built at load (stateDictHooks). */
 
 import {
   gatherRowsFrom,
@@ -49,23 +49,23 @@ export interface ReverbCall {
   written?: Value[];
 }
 
-/** The attention projections, q and k as one matmul. */
+/** The attention projections, q and k as one matmul, and the per-head norms. */
 class Attention extends nn.Module {
   readonly q_proj: nn.Linear;
   readonly k_proj: nn.Linear;
   /** q heads then k heads. */
   readonly qk: nn.FusedLinear;
-  /** q_norm tiled over the q heads, then k_norm over the kv heads. */
-  readonly qk_norm: nn.Parameter;
+  readonly q_norm: nn.RMSNorm;
+  readonly k_norm: nn.RMSNorm;
   readonly v_proj: nn.Linear;
   readonly o_proj: nn.Linear;
-  constructor({ hidden, heads, kvHeads, headDim: d }: ReverbConfig) {
+  constructor({ hidden, heads, kvHeads, headDim: d, eps }: ReverbConfig) {
     super();
-    const qkWidth = (heads + kvHeads) * d;
     this.q_proj = projection(hidden, heads * d);
     this.k_proj = projection(hidden, kvHeads * d);
     this.qk = new nn.FusedLinear([this.q_proj, this.k_proj]);
-    this.qk_norm = new nn.Parameter({ elems: qkWidth, dtype: 'f32', dims: [qkWidth] });
+    this.q_norm = new nn.RMSNorm(d, eps);
+    this.k_norm = new nn.RMSNorm(d, eps);
     this.v_proj = projection(hidden, kvHeads * d);
     this.o_proj = projection(heads * d, hidden);
   }
@@ -105,7 +105,11 @@ class Layer extends nn.Module<[Value, ReverbCall, number], Value> {
     const { heads, kvHeads, headDim: d, eps } = this.cfg;
     const { self_attn: attn, mlp } = this;
     const h = this.input_layernorm.forward(x);
-    const qk = rmsNorm(attn.qk.forward(h), attn.qk_norm.value, eps, { group: d });
+    // Every head of the q | k row normed: q by q_norm, k by k_norm.
+    const qk = rmsNorm(attn.qk.forward(h), attn.q_norm.weight.value, eps, {
+      group: d,
+      qkv: { kWeight: attn.k_norm.weight.value, qHeads: heads, kvHeads },
+    });
     const roped = (start: number, width: number) =>
       rope(qk, call.cos, call.sin, { headDim: d, layout: 'half', srcStart: start, width });
     const q = roped(0, heads * d);
