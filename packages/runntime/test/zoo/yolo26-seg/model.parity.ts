@@ -11,7 +11,7 @@ import {
   YOLO26_SEG_M_PARITY,
   YOLO26_SEG_N_PARITY,
   YOLO26_SEG_S_PARITY,
-} from '../yolo26/parity.manifest.ts';
+} from './parity.manifest.ts';
 import {
   CONFIDENCE,
   IOU,

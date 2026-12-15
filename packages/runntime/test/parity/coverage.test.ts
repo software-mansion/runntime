@@ -25,15 +25,19 @@ import {
   WHISPER_TINY_PARITY,
 } from '../zoo/whisper/parity.manifest.ts';
 import {
-  YOLO26_M_PARITY,
-  YOLO26_N_PARITY,
   YOLO26_POSE_M_PARITY,
   YOLO26_POSE_N_PARITY,
   YOLO26_POSE_S_PARITY,
-  YOLO26_S_PARITY,
+} from '../zoo/yolo26-pose/parity.manifest.ts';
+import {
   YOLO26_SEG_M_PARITY,
   YOLO26_SEG_N_PARITY,
   YOLO26_SEG_S_PARITY,
+} from '../zoo/yolo26-seg/parity.manifest.ts';
+import {
+  YOLO26_M_PARITY,
+  YOLO26_N_PARITY,
+  YOLO26_S_PARITY,
 } from '../zoo/yolo26/parity.manifest.ts';
 import { covers, modelEntries, type ParityManifest } from './manifest.ts';
 
