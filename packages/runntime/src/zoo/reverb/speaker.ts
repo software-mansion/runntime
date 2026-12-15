@@ -12,6 +12,7 @@ import {
   gpuExecutor,
   logitStats,
   materialized,
+  matrix,
   RunntimeError,
   tensor,
   toArray,
@@ -294,19 +295,14 @@ export function createReverbSpeaker(
     },
 
     async decode(tokens, frames) {
-      const { latent } = codec.cfg;
-      const x = tensor(root, codec.latents(tokens, frames), {
-        elems: frames * latent,
-        dtype: codecAct,
-        dims: [frames, latent],
-      });
+      const ids = codec.ids(tokens, frames).map((rows) => tensor(root, rows, matrix(frames, 1)));
       let y: Value | undefined;
       try {
-        y = codec.forward(x);
+        y = codec.forward(ids);
         return await toArray(y, codecEx);
       } finally {
         if (y) codecEx.releaseValues([y]);
-        x.buffer.destroy();
+        for (const id of ids) id.buffer.destroy();
         codecEx.trim();
       }
     },

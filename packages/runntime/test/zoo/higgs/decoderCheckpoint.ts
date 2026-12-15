@@ -11,15 +11,13 @@ import {
 export const CFG: HiggsDecoderConfig = {
   codebooks: 3,
   codebookSize: 5,
+  codebookDim: 4,
+  hidden: 6,
   latent: 8,
   channels: 8,
   strides: [2],
   kernel: 3,
 };
-/** The quantizer's codebook width and its project_out width, which only the
- *  load reads. */
-export const DIM = 4;
-const HIDDEN = 6;
 
 export type Sd = Record<string, { data: Float32Array; shape: number[] }>;
 
@@ -37,19 +35,20 @@ export function checkpoint(cfg: HiggsDecoderConfig = CFG, spread = 1) {
     sd[name] = { data, shape };
     return data;
   };
-  const { codebooks, codebookSize, latent, channels, strides, kernel: k } = cfg;
+  const { codebooks, codebookSize, codebookDim: dim, hidden, latent } = cfg;
+  const { channels, strides, kernel: k } = cfg;
   const books = Array.from({ length: codebooks }, (_, i) => {
     const q = `quantizer.quantizers.${i}`;
-    param(`${q}.codebook.embed_avg`, [codebookSize, DIM]);
-    param(`${q}.project_in.weight`, [DIM, HIDDEN]);
+    param(`${q}.codebook.embed_avg`, [codebookSize, dim]);
+    param(`${q}.project_in.weight`, [dim, hidden]);
     return {
-      embed: param(`${q}.codebook.embed`, [codebookSize, DIM]),
-      w: param(`${q}.project_out.weight`, [HIDDEN, DIM]),
-      b: param(`${q}.project_out.bias`, [HIDDEN]),
+      embed: param(`${q}.codebook.embed`, [codebookSize, dim]),
+      w: param(`${q}.project_out.weight`, [hidden, dim]),
+      b: param(`${q}.project_out.bias`, [hidden]),
     };
   });
-  const fc2 = { w: param('fc2.weight', [latent, HIDDEN]), b: param('fc2.bias', [latent]) };
-  param('fc1.weight', [3, HIDDEN]);
+  const fc2 = { w: param('fc2.weight', [latent, hidden]), b: param('fc2.bias', [latent]) };
+  param('fc1.weight', [3, hidden]);
   param('acoustic_encoder.conv1.weight', [4, 1, 7]);
   param('semantic_model.feature_projection.weight', [3, 3]);
 
@@ -82,18 +81,18 @@ export function checkpoint(cfg: HiggsDecoderConfig = CFG, spread = 1) {
   const latents = (codes: Int32Array, frames: number): Float64Array => {
     const rows = new Float64Array(frames * latent);
     for (let t = 0; t < frames; t++) {
-      const h = new Float64Array(HIDDEN);
+      const h = new Float64Array(hidden);
       books.forEach((book, c) => {
         const code = codes[c * frames + t]!;
-        for (let j = 0; j < HIDDEN; j++) {
+        for (let j = 0; j < hidden; j++) {
           let v = book.b[j]!;
-          for (let a = 0; a < DIM; a++) v += book.embed[code * DIM + a]! * book.w[j * DIM + a]!;
+          for (let a = 0; a < dim; a++) v += book.embed[code * dim + a]! * book.w[j * dim + a]!;
           h[j]! += v;
         }
       });
       for (let o = 0; o < latent; o++) {
         let v = fc2.b[o]!;
-        for (let j = 0; j < HIDDEN; j++) v += fc2.w[o * HIDDEN + j]! * h[j]!;
+        for (let j = 0; j < hidden; j++) v += fc2.w[o * hidden + j]! * h[j]!;
         rows[t * latent + o] = v;
       }
     }
@@ -102,14 +101,14 @@ export function checkpoint(cfg: HiggsDecoderConfig = CFG, spread = 1) {
   return { sd, latents };
 }
 
-/** CFG with every conv's shape fit for the quantized matmul, so each conv
- *  loads quantized. */
-export const QUANT_CFG: HiggsDecoderConfig = { ...CFG, channels: 16 };
+/** CFG with every conv's and Linear's shape fit for the quantized matmul,
+ *  so each loads quantized. */
+export const QUANT_CFG: HiggsDecoderConfig = { ...CFG, channels: 16, codebookDim: 8, hidden: 8 };
 
 /** Values per scale group of a conv's torch row. */
 const CONV_GROUP = 8;
-/** Values per scale group of project_out and fc2, which the load folds. */
-const FOLD_GROUP = 2;
+/** Values per scale group of project_out and fc2. */
+const LINEAR_GROUP = 4;
 
 /** A transposed conv's weight [in, out, kernel] as its equivalent conv
  *  [out, in·kernel] with the kernel reversed: for each file value, its index
@@ -144,7 +143,7 @@ export function quantize(
   const dequantized: Sd = { ...sd };
   for (const [name, { data, shape }] of Object.entries(sd)) {
     if (name === 'fc2.weight' || name.endsWith('.project_out.weight')) {
-      const entry = quantizeWeight(data, shape as [number, number], bits, FOLD_GROUP);
+      const entry = quantizeWeight(data, shape as [number, number], bits, LINEAR_GROUP);
       entries[name] = { ...entry, bits };
       dequantized[name] = { data: dequantizeWeight(entry), shape };
     } else if (equivalentConvT && /\.conv_t\d+\.weight$/.test(name)) {
