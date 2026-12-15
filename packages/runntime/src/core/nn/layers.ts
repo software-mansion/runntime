@@ -774,6 +774,22 @@ export class Conv1d extends Module {
   }
 }
 
+/** A transposed conv's weight quantized as its equivalent conv, [out,
+ *  in·kernel] with the kernel reversed, as its dequantized floats in torch's
+ *  [in, out, kernel]. */
+function fromEquivalentConv(t: QuantTensor, cIn: number, cOut: number, k: number): LazyTensor {
+  return derive([cIn, cOut, k], [dequantize(t)], ([src]) => {
+    const out = new Float32Array(src.length);
+    for (let o = 0; o < cOut; o++) {
+      for (let c = 0; c < cIn; c++) {
+        for (let j = 0; j < k; j++)
+          out[(c * cOut + o) * k + j] = src[(o * cIn + c) * k + k - 1 - j]!;
+      }
+    }
+    return out;
+  });
+}
+
 /** Transposed 1D convolution over time-major [T, inChannels], like torch's
  *  ConvTranspose1d, for kernelSize a multiple of stride.
  *
@@ -785,7 +801,13 @@ export class Conv1d extends Module {
  *  A quantized checkpoint weight is torch's [in, out·kernel], one scale per
  *  group of values along each row. It loads as quantW words with its f32
  *  scales as stored in `weightScale`. A transposed conv the quantized matmul
- *  cannot run loads a quantized weight as its dequantized floats. */
+ *  cannot run loads a quantized weight as its dequantized floats.
+ *
+ *  A quantized weight may also be stored as the equivalent conv's, [out,
+ *  in·kernel] with the kernel reversed: out[o, c·kernel + j] is torch's
+ *  [c, o, kernel − 1 − j]. It loads as its dequantized floats. The shape tells
+ *  the two layouts apart, so with in equal to out the weight is read as
+ *  torch's. */
 export class ConvTranspose1d extends Module {
   readonly weight: Parameter;
   readonly bias?: Parameter;
@@ -833,6 +855,9 @@ export class ConvTranspose1d extends Module {
     const at = (n: string) => (prefix ? `${prefix}.${n}` : n);
     const { inChannels: cIn, outChannels: cOut, kernelSize: k, taps, stride: s } = this;
     let w = sd.tensors.get(at('weight'));
+    if (w?.kind === 'quant' && cIn !== cOut && w.shape.join() === `${cOut},${cIn * k}`) {
+      w = fromEquivalentConv(w, cIn, cOut, k);
+    }
     if (w?.kind === 'quant') {
       checkQuantConvShape('ConvTranspose1d', at('weight'), w, {
         rows: cIn,

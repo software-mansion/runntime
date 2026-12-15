@@ -7,17 +7,7 @@
  *  a conv, five upsampling blocks (Snake, transposed conv, three dilated
  *  residual units), Snake and a conv to one channel. Time-major throughout. */
 
-import {
-  add,
-  dequantize,
-  derive,
-  gatherRowsFrom,
-  matrix,
-  nn,
-  RunntimeError,
-  type LazyStateDict,
-  type Value,
-} from '../../core/internal.ts';
+import { add, gatherRowsFrom, matrix, nn, RunntimeError, type Value } from '../../core/internal.ts';
 import { HIGGS_DECODER, type HiggsDecoderConfig } from './config.ts';
 
 /** DAC's residual unit: Snake, a dilated conv, Snake, a 1×1 conv, plus the
@@ -63,30 +53,6 @@ class Block extends nn.Module {
     this.res_unit1 = new ResidualUnit(out, kernel, 1);
     this.res_unit2 = new ResidualUnit(out, kernel, 3);
     this.res_unit3 = new ResidualUnit(out, kernel, 9);
-  }
-  /** A quantized conv_t1 stored as its equivalent conv, [out, in·kernel]
-   *  with the kernel reversed, loads as its dequantized floats in torch's
-   *  [in, out, kernel]. Every block halves the channels, so the shape tells
-   *  it from torch's [in, out·kernel]. */
-  override transformStateDict(sd: LazyStateDict, prefix: string): void {
-    const name = `${prefix}.conv_t1.weight`;
-    const t = sd.tensors.get(name);
-    const { inChannels: cIn, outChannels: out, kernelSize: k } = this.conv_t1;
-    if (t?.kind !== 'quant' || t.shape.join() !== `${out},${cIn * k}`) return;
-    sd.tensors.set(
-      name,
-      derive([cIn, out, k], [dequantize(t)], ([src]) => {
-        const dst = new Float32Array(src.length);
-        for (let o = 0; o < out; o++) {
-          for (let c = 0; c < cIn; c++) {
-            for (let kk = 0; kk < k; kk++) {
-              dst[(c * out + o) * k + kk] = src[(o * cIn + c) * k + k - 1 - kk]!;
-            }
-          }
-        }
-        return dst;
-      }),
-    );
   }
   override forward(x: Value): Value {
     const h = this.conv_t1.forward(this.snake1.forward(x));
