@@ -89,6 +89,11 @@ export interface FaceTracker {
 
 const BYTES = d.sizeOf(faceData);
 
+function checkFrame(frame: unknown): void {
+  if (typeof frame !== 'object' || frame === null)
+    throw new RunntimeError('INVALID_ARGUMENT', 'frame: expected an image buffer or texture');
+}
+
 function thresholds(options: TrackFaceOptions) {
   const { detectionThreshold = 0.5, presenceThreshold = 0.5 } = options;
   for (const [name, value] of Object.entries({ detectionThreshold, presenceThreshold })) {
@@ -195,6 +200,7 @@ export async function createFaceTracker(
       async trackFace(frame, options = {}) {
         live();
         try {
+          checkFrame(frame);
           const cutoffs = thresholds(options);
           const source = 'data' in frame ? upload(frame) : sourceImage(frame);
           const encoder = device.createCommandEncoder();
@@ -223,6 +229,7 @@ export async function createFaceTracker(
         live();
         try {
           const { source, target, encoder } = options;
+          checkFrame(source);
           const cutoffs = thresholds(options);
           const image = sourceImage(source);
           const out = unwrapStorageTarget(target, BYTES);

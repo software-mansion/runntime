@@ -45,7 +45,11 @@ function weights() {
       const x = id === 1 ? 160 : id === 33 ? 64 : id === 263 ? 192 : 128;
       return [x, 128, -8][i % 3]!;
     },
-    'blendshapes.scores.bias': (i) => (i === 38 ? 2 : 0),
+    // The f32 mixer's ReLU must pass 2^17 through unchanged. The next
+    // projection scales it down to a logit of 2 for expression 38.
+    'blendshapes.blocks.7.up.bias': (i) => (i === 0 ? 2 ** 17 : 0),
+    'blendshapes.blocks.7.down.weight': (i) => (i === 0 ? 2 ** -16 : 0),
+    'blendshapes.scores.weight': (i) => (i === 38 * 64 ? 1 : 0),
   };
   const shapes = new Map<string, number[]>();
   for (const [name, layer] of model.namedModules()) {
@@ -296,6 +300,20 @@ it.for(['rgb', 'bgr', 'bgra', 'rgba'] as const)(
     ).toEqual({ x: 116, y: 60, z: -3 });
   },
 );
+
+it('reports non-object frames as invalid arguments on both paths', async (ctx) => {
+  requireFeature(ctx, root, 'shader-f16');
+  const runner = await tracker();
+  const target = result(runner);
+  for (const source of [null, undefined, 42]) {
+    // @ts-expect-error JavaScript callers can pass a non-image.
+    await expect(runner.trackFace(source)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    // @ts-expect-error The same applies to the GPU source.
+    expect(() => runner.encodeTrackFace({ source, target })).toThrowError(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
+    );
+  }
+});
 
 it('rejects incorrect usages without advancing the crop', async (ctx) => {
   requireFeature(ctx, root, 'shader-f16');

@@ -1,6 +1,10 @@
 """Convert Google's Face Landmarker float16 v1 task into one local safetensors file.
 
-    uv run python -m runntime_parity.face_weights
+From tools/parity/src, to convert just the weights:
+    uv run --no-project --python 3.12 --with ai-edge-litert==2.4.1 --with safetensors --with numpy \
+        python -m runntime_parity.face_weights
+
+For reference outputs as well, use the isolated MediaPipe environment in face.py.
 
 Source and model card: https://huggingface.co/litert-community/MediaPipe-FaceLandmarker
 """
@@ -10,12 +14,11 @@ import urllib.request
 import zipfile
 
 import numpy as np
-from ai_edge_litert.interpreter import Interpreter, OpResolverType
 from numpy.typing import NDArray
 from safetensors.numpy import save_file
 
 from .common import checked, references_dir
-from .litert import network_weights
+from .litert import network_weights, read_network
 
 TASK_URL = (
     "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
@@ -56,25 +59,22 @@ def task_networks() -> dict[str, bytes]:
 
 def blendshape_weights(network: bytes) -> dict[str, NDArray[np.float16]]:
     """Pointwise convolutions as Linear weights, the learned token and LayerNorm gains."""
-    interpreter = Interpreter(
-        model_content=network, experimental_op_resolver_type=OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES
-    )
-    ops = interpreter._get_ops_details()
-    constants = {int(op["outputs"][0]): int(op["inputs"][0]) for op in ops if op["op_name"] == "DEQUANTIZE"}
-
-    def get(index: int) -> NDArray[np.float16]:
-        return interpreter.get_tensor(constants[index])
-
-    layers = ["points", "features", *(f"blocks.{i}.{layer}" for i in range(8) for layer in ("up", "down")), "scores"]
+    ops, constant = read_network("blendshapes", network)
+    blocks = range(8)
+    layers = ["points", "features", *(f"blocks.{i}.{layer}" for i in blocks for layer in ("up", "down")), "scores"]
     weights = {}
     for name, op in zip(layers, (op for op in ops if op["op_name"] == "CONV_2D"), strict=True):
         _, w, b = op["inputs"]
-        weights[f"blendshapes.{name}.weight"] = get(w)[:, 0, 0, :].copy()
-        weights[f"blendshapes.{name}.bias"] = get(b)
-    # The token and the eight scales in this revision of the TFLite graph.
-    weights["blendshapes.token"] = get(203).reshape(1, 64)
-    for i, index in enumerate([230, 210, 224, 201, 240, 221, 235, 215]):
-        weights[f"blendshapes.blocks.{i}.norm.weight"] = get(index)
+        weights[f"blendshapes.{name}.weight"] = constant(w)[:, 0, 0, :].copy()
+        weights[f"blendshapes.{name}.bias"] = constant(b)
+    # The graph prepends the learned token to the projected landmarks.
+    (concat,) = (op for op in ops if op["op_name"] == "CONCATENATION")
+    weights["blendshapes.token"] = constant(concat["inputs"][0]).reshape(1, 64)
+    # Each LayerNorm multiplies its inverse standard deviation by a learned gain.
+    inverse_std = {op["outputs"][0] for op in ops if op["op_name"] == "RSQRT"}
+    gains = (op["inputs"][1] for op in ops if op["op_name"] == "MUL" and op["inputs"][0] in inverse_std)
+    for i, index in zip(blocks, gains, strict=True):
+        weights[f"blendshapes.blocks.{i}.norm.weight"] = constant(index)
     return weights
 
 

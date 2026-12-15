@@ -92,10 +92,17 @@ const Thresholds = d.struct({ detectionThreshold: d.f32, presenceThreshold: d.f3
 export type FaceThresholds = d.Infer<typeof Thresholds>;
 const limits = tgpu.bindGroupLayout({ thresholds: { uniform: Thresholds } });
 
-const ANCHORS = 896;
-const FINE_ANCHORS = 512;
+/** BlazeFace's fine head predicts two boxes per cell on a 16×16 grid. */
+const FINE_ANCHORS = 16 * 16 * 2;
+/** The coarse head adds six boxes per cell on an 8×8 grid. */
+const ANCHORS = FINE_ANCHORS + 8 * 8 * 6;
+/** MediaPipe expands the longer side of the face box to leave room around the mesh. */
 const CROP_SCALE = 1.5;
+/** Merge boxes whose intersection over union with the best detection exceeds this. */
 const OVERLAP = 0.3;
+/** Outer eye corners in MediaPipe mesh order, from the subject's perspective. */
+const RIGHT_EYE_CORNER = 33;
+const LEFT_EYE_CORNER = 263;
 
 type Crop = ReturnType<typeof createRegionToChw>;
 
@@ -260,7 +267,7 @@ export function createFacePipeline(
       setCrop(
         (low + high) * 0.5,
         std.max(high.x - low.x, high.y - low.y),
-        xy(d.u32(263)) - xy(d.u32(33)),
+        xy(d.u32(LEFT_EYE_CORNER)) - xy(d.u32(RIGHT_EYE_CORNER)),
       );
 
       // The mixer expects a mean radius of 0.5. Both axes are in image pixels.

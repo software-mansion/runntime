@@ -115,9 +115,9 @@ function pipelinesFor(root: TgpuRoot): Pipelines {
 
 /** Records passes that resample a square of a texture into a model input
  *  `outSize` wide and high. Pixels of the square outside the image are 0,
- *  or with `outside: 'edge'` the image's nearest pixel. Each one holds its
- *  own region, so a submit that crops several squares takes one of these
- *  per square. */
+ *  or with `outside: 'edge'` the image's nearest pixel. Each instance holds
+ *  one region. Use a separate instance for each distinct region set from
+ *  the CPU in a single submission. */
 export function createRegionToChw(
   root: TgpuRoot,
   outSize: number,
@@ -166,7 +166,8 @@ export function createRegionToChw(
       });
     },
     /** Records the pass that resamples the square of `src` into `out`,
-     *  `[3, outSize, outSize]` f32. Record at most one per submit. */
+     *  `[3, outSize, outSize]` f32. Passes in one submission share the last
+     *  setRegion() value unless a GPU pass writes params between them. */
     encode(encoder: GPUCommandEncoder, src: GPUTexture | GPUExternalTexture, out: F32Buffer): void {
       const io = cachedBindGroup(root, ioLayout, { out, size, params });
       const workgroups = Math.ceil((outSize * outSize) / WORKGROUP_SIZE);

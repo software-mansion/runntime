@@ -64,7 +64,7 @@ class BlazeBlock extends Module {
   }
   forward(x: Value): Value {
     const skip = residual(x, this.stride, this.pointwise.outChannels - this.pointwise.inChannels);
-    return clamp(add(skip, this.pointwise.forward(this.depthwise.forward(x))), 0, 65504);
+    return clamp(add(skip, this.pointwise.forward(this.depthwise.forward(x))), 0, Infinity);
   }
 }
 
@@ -175,9 +175,12 @@ class FaceMesh extends Module<[Value], Value[]> {
   }
 }
 
+/** The blendshape graph stores the LayerNorm epsilon of 1e-6 in f16. */
+const MIXER_EPSILON = 1.0132789611816406e-6;
+
 /** Alternate mixing the 97 tokens and the 64 features of each token. */
 class MixerBlock extends Module {
-  readonly norm = new LayerNorm(64, 1.0132789611816406e-6);
+  readonly norm = new LayerNorm(64, MIXER_EPSILON);
   readonly up: nn.Linear;
   readonly down: nn.Linear;
   constructor(private readonly tokens: boolean) {
@@ -189,7 +192,9 @@ class MixerBlock extends Module {
   }
   forward(x: Value): Value {
     const y = this.norm.forward(x);
-    const z = this.down.forward(clamp(this.up.forward(this.tokens ? transpose(y) : y), 0, 65504));
+    const z = this.down.forward(
+      clamp(this.up.forward(this.tokens ? transpose(y) : y), 0, Infinity),
+    );
     return add(x, this.tokens ? transpose(z) : z);
   }
 }
