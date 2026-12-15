@@ -54,7 +54,8 @@
     "test:unit": "vitest run --project unit",
     "test:gpu": "vitest run --project gpu",
     "test:parity": "vitest run --config vitest.parity.config.ts",
-    "bench:ab": "node bench/cli.ts"
+    "bench:ab": "node bench/cli.ts",
+    "bench:model": "vitest run --config bench/models/vitest.config.ts"
   },
   "dependencies": {
     "@huggingface/tokenizers": "^0.1.3",
