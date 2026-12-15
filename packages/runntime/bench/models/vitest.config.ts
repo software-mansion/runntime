@@ -10,7 +10,12 @@ import { fileURLToPath } from 'node:url';
 import { playwright } from '@vitest/browser-playwright';
 import typegpu from 'unplugin-typegpu/vite';
 import { defineConfig } from 'vitest/config';
-import { benchDir, pathSpellings, writeBenchResultCommand } from './write.ts';
+import {
+  benchDir,
+  checkBenchFileCommand,
+  pathSpellings,
+  writeBenchResultCommand,
+} from './write.ts';
 
 // Through `resolve`, which drops the `/` a directory's URL ends with.
 const at = (path: string) => resolve(fileURLToPath(new URL(path, import.meta.url)));
@@ -71,6 +76,7 @@ export default defineConfig({
       }),
       instances: [{ browser: 'chromium' }],
       commands: {
+        checkBenchFile: checkBenchFileCommand(DIR),
         writeBenchResult: writeBenchResultCommand({
           dir: DIR,
           machine: `${chip.model}, ${Math.round(totalmem() / 2 ** 30)} GB`,

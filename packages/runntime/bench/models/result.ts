@@ -79,6 +79,9 @@ const MAX_DIGITS = 6;
 /** What a model's name is made of: it names files and a directory. */
 const MODEL_NAME = /^[\w-]+$/;
 
+/** Whether `name` can be a result's `model`: letters, digits, `-` and `_`. */
+export const isModelName = (name: string): boolean => MODEL_NAME.test(name);
+
 type Fields = Record<string, unknown>;
 
 const isFields = (x: unknown): x is Fields =>
@@ -211,7 +214,7 @@ export function benchResultProblems(json: unknown): string[] {
   );
   if (!result) return out;
   texts(result, 'result', ['model', 'machine', 'browser'], out);
-  if (isText(result.model) && !MODEL_NAME.test(result.model)) {
+  if (isText(result.model) && !isModelName(result.model)) {
     out.push('result.model is not a name of letters, digits, - and _');
   }
   if (!isDay(result.date)) out.push('result.date is not a day as YYYY-MM-DD');

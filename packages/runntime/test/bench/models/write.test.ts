@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import type { BenchComparison } from '../../../bench/models/result.ts';
 import {
   benchDir,
+  benchFile,
   pathSpellings,
   withoutPaths,
   writeBenchResult,
@@ -103,6 +104,24 @@ describe('pathSpellings', () => {
   });
 });
 
+describe('benchFile', () => {
+  it('is the model a file is named after and its result file next to it', () => {
+    expect(benchFile(bench, join(bench, 'yolo26-seg.bench.ts'))).toEqual({
+      model: 'yolo26-seg',
+      result: join(bench, 'yolo26-seg.bench.json'),
+    });
+  });
+
+  it.each(['whisper.v2.bench.ts', 'my model.bench.ts', '.bench.ts'])(
+    'throws for %s, not named after a model',
+    (name) => {
+      expect(() => benchFile(bench, join(bench, name))).toThrow(
+        `${name} is not named after a model: letters, digits, - and _ before .bench.ts`,
+      );
+    },
+  );
+});
+
 describe('writeBenchResult', () => {
   const run: BenchRun = {
     dir: bench,
@@ -178,6 +197,11 @@ describe('writeBenchResult', () => {
       name: 'a file not named as a benchmark',
       testPath: join(bench, 'whisper.test.ts'),
       error: 'is not a .bench.ts file',
+    },
+    {
+      name: 'a file not named after a model',
+      testPath: join(bench, 'whisper.v2.bench.ts'),
+      error: 'is not named after a model',
     },
     {
       name: 'a result that does not fit the format',

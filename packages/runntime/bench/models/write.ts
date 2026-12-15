@@ -3,7 +3,12 @@
 import { existsSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, resolve, sep } from 'node:path';
 import type { BrowserCommand } from 'vitest/node';
-import { benchResultProblems, type BenchComparison, type BenchResult } from './result.ts';
+import {
+  benchResultProblems,
+  isModelName,
+  type BenchComparison,
+  type BenchResult,
+} from './result.ts';
 
 /** What a benchmark file is named by. */
 const SUFFIX = '.bench.ts';
@@ -76,21 +81,38 @@ export function dayOf(time: Date): string {
   return `${time.getFullYear()}-${two(time.getMonth() + 1)}-${two(time.getDate())}`;
 }
 
-/** Writes the result of the benchmark file at `testPath` next to it, as
- *  `x.bench.json` for `x.bench.ts`, with `x` as the model. Throws for a file
- *  outside the run's directory or not named as a benchmark, and for a result
- *  that does not fit the format. No string of the file carries a path of
- *  this machine. */
+/** The model the benchmark file at `testPath` is named after, `x` for
+ *  `x.bench.ts`, and the path of its result file, `x.bench.json` next to it.
+ *  Throws for a file outside `dir` or not named as a benchmark, and for an
+ *  `x` that is not a model's name. */
+export function benchFile(
+  dir: string,
+  testPath: string | undefined,
+): { model: string; result: string } {
+  if (!testPath || !isIn(resolve(testPath), dir) || !testPath.endsWith(SUFFIX)) {
+    throw new Error(`${testPath} is not a ${SUFFIX} file of the benchmark directory`);
+  }
+  const model = basename(testPath, SUFFIX);
+  if (!isModelName(model)) {
+    throw new Error(
+      `${basename(testPath)} is not named after a model: letters, digits, - and _ before ${SUFFIX}`,
+    );
+  }
+  return { model, result: testPath.replace(/\.ts$/, '.json') };
+}
+
+/** Writes the result of the benchmark file at `testPath` to the path
+ *  `benchFile` gives. Throws as `benchFile` does, and for a result that does
+ *  not fit the format. No string of the file carries a path of this
+ *  machine. */
 export function writeBenchResult(
   run: BenchRun,
   testPath: string | undefined,
   page: Pick<BenchResult, 'browser' | 'engines' | 'comparisons'>,
 ): void {
-  if (!testPath || !isIn(resolve(testPath), run.dir) || !testPath.endsWith(SUFFIX)) {
-    throw new Error(`${testPath} is not a ${SUFFIX} file of the benchmark directory`);
-  }
+  const file = benchFile(run.dir, testPath);
   const result: BenchResult = {
-    model: basename(testPath, SUFFIX),
+    model: file.model,
     date: dayOf(new Date()),
     machine: run.machine,
     browser: page.browser,
@@ -101,7 +123,7 @@ export function writeBenchResult(
   if (problems.length > 0) throw new Error(`not a benchmark result:\n${problems.join('\n')}`);
   const clean = (_: string, value: unknown) =>
     typeof value === 'string' ? withoutPaths(value, run.hide) : value;
-  writeFileSync(testPath.replace(/\.ts$/, '.json'), `${JSON.stringify(result, clean, 2)}\n`);
+  writeFileSync(file.result, `${JSON.stringify(result, clean, 2)}\n`);
 }
 
 /** What the page sends with a finished benchmark. */
@@ -111,6 +133,14 @@ type PageResult = [
   comparisons: BenchComparison[],
 ];
 
+/** The command the page calls before its adapters run. Throws as
+ *  `benchFile` does. */
+export const checkBenchFileCommand =
+  (dir: string): BrowserCommand<[]> =>
+  async ({ testPath }) => {
+    benchFile(dir, testPath);
+  };
+
 /** The command the page calls once its adapters have run. */
 export const writeBenchResultCommand =
   (run: BenchRun): BrowserCommand<PageResult> =>
@@ -119,6 +149,9 @@ export const writeBenchResultCommand =
 
 declare module 'vitest/browser' {
   interface BrowserCommands {
+    /** Throws when the file of the benchmark that calls it is not one
+     *  `benchFile` takes. */
+    checkBenchFile: () => Promise<void>;
     /** Writes the result file of the benchmark that calls it. */
     writeBenchResult: (...result: PageResult) => Promise<void>;
   }
