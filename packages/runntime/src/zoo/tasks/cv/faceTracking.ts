@@ -21,10 +21,14 @@ import {
 import { checkImageBuffer, FORMAT_CHANNELS, type ImageBuffer } from './image.ts';
 import { RGB_INDEX } from './utils/imagePreprocessor.ts';
 
-/** A converted MediaPipe Face Landmarker v1 checkpoint and the confidence cutoffs. */
+/** A converted MediaPipe Face Landmarker v1 checkpoint. */
 export interface FaceTrackerModel {
   /** Safetensors file with detector, landmarks and blendshapes weights. */
   readonly modelPath: ModelPath;
+}
+
+/** Confidence cutoffs for one frame. */
+export interface TrackFaceOptions {
   /** Minimum score to start following a face, 0 to 1. Default 0.5. */
   readonly detectionThreshold?: number;
   /** Keep following while presence exceeds this, 0 to 1. Default 0.5. */
@@ -56,7 +60,8 @@ export interface Face {
 export type FaceData = typeof faceData;
 
 /** GPU frame and caller-owned STORAGE result, optionally on the caller's encoder. */
-export type EncodeTrackFaceOptions = EncodeOptions<GpuImage, GpuTensor<FaceData>>;
+export type EncodeTrackFaceOptions = EncodeOptions<GpuImage, GpuTensor<FaceData>> &
+  TrackFaceOptions;
 
 /** Follows one face in submission order. Both methods share the same video state. */
 export interface FaceTracker {
@@ -67,19 +72,34 @@ export interface FaceTracker {
   /** Pass output to root.createBuffer and give it storage usage. */
   readonly schemas: { readonly output: FaceData };
   /** Returns the face in this frame, or null when absent. Submits before
-   *  returning so a video texture can expire at the end of the task. */
-  trackFace(frame: ImageBuffer | GpuImage): Promise<Face | null>;
+   *  returning so a video texture can expire at the end of the task.
+   *  @throws RunntimeError `INVALID_ARGUMENT` for an invalid frame or threshold,
+   *  or `RESOURCE_DISPOSED` after disposal. */
+  trackFace(frame: ImageBuffer | GpuImage, options?: TrackFaceOptions): Promise<Face | null>;
   /** Records the full tracker without a CPU copy. Submit before reset or dispose.
-   *  @throws RunntimeError `INVALID_ARGUMENT` for an invalid source or target,
+   *  @throws RunntimeError `INVALID_ARGUMENT` for an invalid source, target or threshold,
    *  or `RESOURCE_DISPOSED` after disposal. */
   encodeTrackFace(options: EncodeTrackFaceOptions): void;
-  /** Forgets the crop before the next submission. */
+  /** Forgets the crop before the next submission.
+   *  @throws RunntimeError `RESOURCE_DISPOSED` after disposal. */
   reset(): void;
   /** Frees the model and its buffers. Caller resources remain valid. */
   dispose(): void;
 }
 
 const BYTES = d.sizeOf(faceData);
+
+function thresholds(options: TrackFaceOptions) {
+  const { detectionThreshold = 0.5, presenceThreshold = 0.5 } = options;
+  for (const [name, value] of Object.entries({ detectionThreshold, presenceThreshold })) {
+    if (typeof value !== 'number' || !(value >= 0 && value <= 1))
+      throw new RunntimeError(
+        'INVALID_ARGUMENT',
+        `${name}: expected a number from 0 to 1, got ${value}`,
+      );
+  }
+  return { detectionThreshold, presenceThreshold };
+}
 
 function readFace(bytes: ArrayBuffer): Face | null {
   const { presence, landmarks, blendshapes: scores } = readFromArrayBuffer(bytes, faceData);
@@ -98,14 +118,7 @@ export async function createFaceTracker(
 ): Promise<FaceTracker> {
   const scope = createResourceScope();
   try {
-    const { modelPath, detectionThreshold = 0.5, presenceThreshold = 0.5 } = config;
-    for (const [name, value] of Object.entries({ detectionThreshold, presenceThreshold })) {
-      if (typeof value !== 'number' || !(value >= 0 && value <= 1))
-        throw new RunntimeError(
-          'INVALID_ARGUMENT',
-          `${name}: expected a number from 0 to 1, got ${value}`,
-        );
-    }
+    const { modelPath } = config;
     const path = typeof modelPath === 'string' ? modelPath.replace(/^https?:\/\//, '') : undefined;
     const weights = await openWeights(modelPath, {
       ...opts,
@@ -114,9 +127,7 @@ export async function createFaceTracker(
     throwIfAborted(opts.signal);
     const root = defaultRoot();
     const { device } = root;
-    const models = scope.track(
-      await createFaceModels(weights, { ...opts, detectionThreshold, presenceThreshold }),
-    );
+    const models = scope.track(await createFaceModels(weights, opts));
     throwIfAborted(opts.signal);
     let texture: GPUTexture | undefined;
     let rgba = new Uint8Array();
@@ -181,12 +192,13 @@ export async function createFaceTracker(
       oval: FACE_OVAL,
       blendshapeNames: FACE_BLENDSHAPES,
       schemas: { output: faceData },
-      async trackFace(frame) {
+      async trackFace(frame, options = {}) {
         live();
         try {
+          const cutoffs = thresholds(options);
           const source = 'data' in frame ? upload(frame) : sourceImage(frame);
           const encoder = device.createCommandEncoder();
-          models.encode(encoder, source, root.unwrap(target));
+          models.encode(encoder, source, root.unwrap(target), cutoffs);
           const lease = leaseStaging(root, BYTES);
           try {
             encoder.copyBufferToBuffer(root.unwrap(target), 0, lease.staging, 0, BYTES);
@@ -207,12 +219,14 @@ export async function createFaceTracker(
           return rethrowRunError(err);
         }
       },
-      encodeTrackFace({ source, target, encoder }) {
+      encodeTrackFace(options) {
         live();
         try {
+          const { source, target, encoder } = options;
+          const cutoffs = thresholds(options);
           const image = sourceImage(source);
           const out = unwrapStorageTarget(target, BYTES);
-          encodeWith(encoder, (enc) => models.encode(enc, image, out));
+          encodeWith(encoder, (enc) => models.encode(enc, image, out, cutoffs));
         } catch (err) {
           rethrowRunError(err);
         }

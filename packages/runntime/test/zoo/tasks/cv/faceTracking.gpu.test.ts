@@ -105,6 +105,62 @@ it('projects from the weighted box, follows the mesh, loses it and reacquires', 
   expect(await runner.trackFace(green)).toBeNull();
 });
 
+it('applies each frame’s thresholds to CPU calls and frames in one encoder', async (ctx) => {
+  requireFeature(ctx, root, 'shader-f16');
+  const runner = await tracker();
+  const first = frame(true, true);
+  const green = frame(false, true);
+  // Both scores are sigmoid(4) ≈ 0.982. Once tracking, only presence matters.
+  const frames = [
+    [first, { detectionThreshold: 0.99 }, false],
+    [first, {}, true],
+    [green, { detectionThreshold: 1, presenceThreshold: 0.9 }, true],
+    [green, { presenceThreshold: 0.99 }, false],
+    [green, {}, false],
+    [first, {}, true],
+  ] as const;
+  const faces = await Promise.all(
+    frames.map(([pixels, options]) =>
+      runner.trackFace(imageBuffer(pixels, WIDTH, HEIGHT), options),
+    ),
+  );
+  const expected = frames.map(([, , found]) => found);
+  expect(faces.map(Boolean)).toEqual(expected);
+
+  runner.reset();
+  const encoder = device.createCommandEncoder();
+  const targets = frames.map(([pixels, options]) => {
+    const source = rgbaTexture(root, pixels, WIDTH, HEIGHT);
+    const target = result(runner);
+    runner.encodeTrackFace({ source, target, encoder, ...options });
+    return target;
+  });
+  device.queue.submit([encoder.finish()]);
+  const results = await Promise.all(targets.map((target) => target.read()));
+  expect(results.map((face) => face.presence > 0)).toEqual(expected);
+});
+
+it('rejects invalid thresholds on both paths before advancing the crop', async (ctx) => {
+  requireFeature(ctx, root, 'shader-f16');
+  const runner = await tracker();
+  const source = rgbaTexture(root, frame(true, true), WIDTH, HEIGHT);
+  const target = result(runner);
+  for (const options of [
+    { detectionThreshold: NaN },
+    { detectionThreshold: -0.1 },
+    { presenceThreshold: 1.1 },
+    { presenceThreshold: Infinity },
+  ]) {
+    await expect(runner.trackFace(source, options)).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+    });
+    expect(() => runner.encodeTrackFace({ source, target, ...options })).toThrowError(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
+    );
+  }
+  expect(await runner.trackFace(imageBuffer(frame(false, true), WIDTH, HEIGHT))).toBeNull();
+});
+
 it('records multiple frames without submitting, mapping, uploading or allocating intermediate buffers', async (ctx) => {
   requireFeature(ctx, root, 'shader-f16');
   const runner = await tracker();
@@ -190,6 +246,7 @@ it('checks buffers, rejects in-flight reads on dispose and releases runner resou
   const before = liveBuffers();
   const next = await tracker();
   await next.trackFace(source);
+  await next.trackFace(source, { presenceThreshold: 0.7 });
   next.dispose();
   expect(buffersSince(before)).toEqual([]);
 });

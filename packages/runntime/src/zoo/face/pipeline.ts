@@ -88,6 +88,10 @@ export const faceData = d.struct({
 });
 const output = tgpu.bindGroupLayout({ face: { storage: faceData, access: 'mutable' } });
 
+const Thresholds = d.struct({ detectionThreshold: d.f32, presenceThreshold: d.f32 });
+export type FaceThresholds = d.Infer<typeof Thresholds>;
+const limits = tgpu.bindGroupLayout({ thresholds: { uniform: Thresholds } });
+
 const ANCHORS = 896;
 const FINE_ANCHORS = 512;
 const CROP_SCALE = 1.5;
@@ -95,8 +99,7 @@ const OVERLAP = 0.3;
 
 type Crop = ReturnType<typeof createRegionToChw>;
 
-/** Creates the three passes between and after the networks. All buffers
- *  except the caller's result keep their bindings across frames. */
+/** Creates the three passes between and after the networks. */
 export function createFacePipeline(
   root: TgpuRoot,
   args: {
@@ -107,8 +110,6 @@ export function createFacePipeline(
     presence: F32Buffer;
     input: F32Buffer;
     scores: F32Buffer;
-    detectionThreshold: number;
-    presenceThreshold: number;
   },
 ) {
   const fine = args.detector[0]!.as('readonly');
@@ -118,7 +119,22 @@ export function createFacePipeline(
   const size = args.size.as('readonly');
   const region = args.crop.params.as('mutable');
   const previous = root.createMutable(d.vec2u);
-  const { detectionThreshold, presenceThreshold } = args;
+  // A queue write to a shared uniform would give every frame in one
+  // command encoder the last frame's thresholds.
+  const uniforms = new Map<string, ReturnType<typeof createLimits>>();
+  function createLimits(values: FaceThresholds) {
+    const buffer = root.createBuffer(Thresholds, values).$usage('uniform');
+    return { buffer, group: root.createBindGroup(limits, { thresholds: buffer }) };
+  }
+  function thresholds(values: FaceThresholds) {
+    const key = `${values.detectionThreshold},${values.presenceThreshold}`;
+    let entry = uniforms.get(key);
+    if (!entry) {
+      entry = createLimits(values);
+      uniforms.set(key, entry);
+    }
+    return entry.group;
+  }
 
   // Iterate the channel-first outputs directly. Each anchor type has one
   // score plane and sixteen box planes, on a 16×16 or 8×8 grid.
@@ -171,6 +187,7 @@ export function createFacePipeline(
           best = i;
         }
       }
+      const detectionThreshold = limits.$.thresholds.detectionThreshold;
       if (confidence < detectionThreshold) return;
       // Weighted suppression for the best face only.
       const mid = center(best);
@@ -220,7 +237,7 @@ export function createFacePipeline(
     compute: tgpu.computeFn({ workgroupSize: [1] })(() => {
       'use gpu';
       const step = std.length(region.$.across);
-      const found = step > 0 && presence.$[0]! > presenceThreshold;
+      const found = step > 0 && presence.$[0]! > limits.$.thresholds.presenceThreshold;
       output.$.face.presence = found ? presence.$[0]! : 0;
       let low = d.vec2f(1e10);
       let high = d.vec2f(-1e10);
@@ -274,8 +291,13 @@ export function createFacePipeline(
     locate,
     project,
     expressions,
+    thresholds,
     bind: (target: GPUBuffer) => cachedBindGroup(root, output, { face: target }),
     reset: () => previous.buffer.clear(),
-    dispose: () => previous.buffer.destroy(),
+    dispose() {
+      previous.buffer.destroy();
+      for (const { buffer } of uniforms.values()) buffer.destroy();
+      uniforms.clear();
+    },
   };
 }

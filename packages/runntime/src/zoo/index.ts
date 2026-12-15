@@ -117,6 +117,7 @@ export {
   createFaceTracker,
   type FaceTracker,
   type FaceTrackerModel,
+  type TrackFaceOptions,
   type EncodeTrackFaceOptions,
   type Face,
   type FacePoint,

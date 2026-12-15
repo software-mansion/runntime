@@ -34,7 +34,7 @@ const root = await tgpu.init({ device: { optionalFeatures: ['shader-f16', 'subgr
 initRunntime(root);
 const tracker = await createFaceTracker({ modelPath: '/face.safetensors' });
 
-const face = await tracker.trackFace(imageBufferFromImageData(frame));
+const face = await tracker.trackFace(imageBufferFromImageData(frame), { detectionThreshold: 0.6 });
 if (face) {
   const nose = face.landmarks[1]!;
   const oval = tracker.oval.map((i) => face.landmarks[i]!);
@@ -85,7 +85,7 @@ const update = root.createComputePipeline({
 function nextFrame() {
   const encoder = root.device.createCommandEncoder();
   const source = root.device.importExternalTexture({ source: video });
-  tracker.encodeTrackFace({ source, target, encoder });
+  tracker.encodeTrackFace({ source, target, encoder, presenceThreshold: 0.6 });
   const pass = encoder.beginComputePass();
   update.with(pass).dispatchWorkgroups(1);
   pass.end();
@@ -113,11 +113,17 @@ absent. The caller owns the source, target and encoder.
 ## Follow a video
 
 Reuse one tracker per stream. Both methods share the crop in submission
-order. Detection starts at `detectionThreshold` (default 0.5). The detector
-runs on every frame, but while presence exceeds `presenceThreshold`
-(default 0.5) the next crop comes from the mesh. When presence drops, the
-next frame searches the whole image again. A size change also starts a
-new search. The tracker returns unsmoothed landmarks.
+order. Pass `detectionThreshold` and `presenceThreshold` as the second
+argument to `trackFace` or alongside `source` and `target` in
+`encodeTrackFace`. Each threshold applies to that call only, ranges from 0
+to 1 and defaults to 0.5.
+
+The detector runs on every frame. When searching the whole image, the
+tracker accepts a detection at or above `detectionThreshold`. It returns
+a face only when presence exceeds `presenceThreshold`, then uses the mesh
+to crop the next frame. When presence drops, the next frame searches the
+whole image again. A size change also starts a new search. The tracker
+returns unsmoothed landmarks.
 
 Submit pending work before calling `reset()` for a new video or `dispose()`
 to release the weights and scratch buffers.

@@ -19,13 +19,10 @@ import {
 } from '../../core/internal.ts';
 import type { ModelLoadOptions } from '../load.ts';
 import { DETECTOR_SIZE, FaceModel, MESH_SIZE } from './model.ts';
-import { createFacePipeline } from './pipeline.ts';
+import { createFacePipeline, type FaceThresholds } from './pipeline.ts';
 
 /** Builds a replay for each network and owns its fixed-size inputs and outputs. */
-export async function createFaceModels(
-  weights: LazyStateDict,
-  opts: ModelLoadOptions & { detectionThreshold: number; presenceThreshold: number },
-) {
+export async function createFaceModels(weights: LazyStateDict, opts: ModelLoadOptions) {
   const root = defaultRoot();
   const scope = createResourceScope();
   try {
@@ -77,8 +74,6 @@ export async function createFaceModels(
         presence: mesh.outputs[1]!,
         input: mixer.input,
         scores: mixer.outputs[0]!,
-        detectionThreshold: opts.detectionThreshold,
-        presenceThreshold: opts.presenceThreshold,
       }),
     );
     if (warm) {
@@ -94,17 +89,19 @@ export async function createFaceModels(
         encoder: GPUCommandEncoder,
         source: GPUTexture | GPUExternalTexture,
         target: GPUBuffer,
+        thresholds: FaceThresholds,
       ) {
         const result = pipeline.bind(target);
+        const limits = pipeline.thresholds(thresholds);
         image.encode(encoder, source, detector.input);
         detector.encode(encoder);
         const locate = encoder.beginComputePass();
-        pipeline.locate.with(locate).dispatchWorkgroups(1);
+        pipeline.locate.with(locate).with(limits).dispatchWorkgroups(1);
         locate.end();
         crop.encode(encoder, source, mesh.input);
         mesh.encode(encoder);
         const project = encoder.beginComputePass();
-        pipeline.project.with(project).with(result).dispatchWorkgroups(1);
+        pipeline.project.with(project).with(limits).with(result).dispatchWorkgroups(1);
         project.end();
         mixer.encode(encoder);
         const expressions = encoder.beginComputePass();
