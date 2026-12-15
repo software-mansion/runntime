@@ -50,7 +50,10 @@ export interface ComparisonSpec<In, Out> {
   /** A value for every metric, by metric id: a median or a sum over the
    *  samples, at full precision. */
   values(samples: BenchSample<In, Out>[]): Record<string, number>;
-  /** Holds the outputs against the reference. */
+  /** Says whether the outputs of the timed runs are right, for any engine:
+   *  the time of a wrong output compares with nothing. The parity tests
+   *  hold ruNNtime alone against the released model, on inputs of their
+   *  own. */
   check(samples: BenchSample<In, Out>[]): { what: string; passed: boolean };
 }
 
@@ -187,9 +190,13 @@ export async function benchRow<In, Out>(
       (id) => !ids.includes(id) || !Number.isFinite(values[id]),
     );
     if (wrong !== undefined) throw new Error(`the value of ${wrong} is not a metric's number`);
-    const check = spec.check(samples);
-    if (check.what.trim() === '') throw new Error('the check does not say what it held');
-    return { row: { ...rowName(adapter), values, check } };
+    const { what, passed } = spec.check(samples);
+    if (typeof what !== 'string' || what.trim() === '') {
+      throw new Error('the check does not say what it held');
+    }
+    if (typeof passed !== 'boolean') throw new Error('the check does not say how it came out');
+    // The two fields alone: a result file takes no other.
+    return { row: { ...rowName(adapter), values, check: { what, passed } } };
   } catch (error) {
     const reason = `failed: ${messageOf(error).split('\n')[0]}`;
     return { row: { ...rowName(adapter), notMeasured: reason }, error };

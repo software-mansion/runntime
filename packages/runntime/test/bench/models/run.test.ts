@@ -206,6 +206,12 @@ describe('benchRow', () => {
     });
   });
 
+  it('leaves out what a check holds besides its two fields', async () => {
+    const check = () => ({ what: 'four runs', passed: true, wer: 0.07 });
+    const { row } = await benchRow(doubler([]), { ...spec, check }, LIMITS);
+    expect(row).toHaveProperty('check', { what: 'four runs', passed: true });
+  });
+
   it.each([
     {
       name: 'the adapter throws',
@@ -260,6 +266,22 @@ describe('benchRow', () => {
       check: () => ({ what: ' ', passed: true }),
       reason: 'failed: the check does not say what it held',
       error: 'the check does not say what it held',
+    },
+    {
+      name: 'what the check held is not text',
+      adapter: doubler([]),
+      values: spec.values,
+      check: () => ({ what: 4 as unknown as string, passed: true }),
+      reason: 'failed: the check does not say what it held',
+      error: 'the check does not say what it held',
+    },
+    {
+      name: 'the check does not say how it came out',
+      adapter: doubler([]),
+      values: spec.values,
+      check: () => ({ what: 'four runs', passed: 'yes' as unknown as boolean }),
+      reason: 'failed: the check does not say how it came out',
+      error: 'the check does not say how it came out',
     },
   ])('is a failed row, with its error, when $name', async (c) => {
     const { row, error } = await benchRow(
