@@ -8,9 +8,12 @@ const registered = vi.hoisted(() => ({
   tests: new Map<string, () => Promise<void>>(),
   suite: '',
   write: vi.fn(),
+  check: vi.fn(),
 }));
 
-vi.mock('vitest/browser', () => ({ commands: { writeBenchResult: registered.write } }));
+vi.mock('vitest/browser', () => ({
+  commands: { writeBenchResult: registered.write, checkBenchFile: registered.check },
+}));
 vi.mock('vitest', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vitest')>()),
   beforeAll: (fn: () => Promise<void>) => registered.before.push(fn),
@@ -70,6 +73,7 @@ beforeEach(() => {
   registered.after.length = 0;
   registered.tests.clear();
   registered.write.mockReset();
+  registered.check.mockReset();
   vi.stubGlobal('navigator', {
     userAgent: 'Mozilla/5.0 HeadlessChrome/131.0.0.0 Chrome/131.0.0.0 Safari/537.36',
     gpu: { requestAdapter: async () => ({ info: { vendor: 'apple', architecture: 'metal-3' } }) },
@@ -144,6 +148,12 @@ describe('modelBench', () => {
     await registered.tests.get('Doubling > ruNNtime tiny f16')!();
     await runHooks(registered.after);
     expect(registered.write).not.toHaveBeenCalled();
+  });
+
+  it('stops before the runs for a file whose result could not be written', async () => {
+    registered.check.mockRejectedValue(new Error('whisper.v2.bench.ts is not named after a model'));
+    modelBench(ENGINES).comparison(spec, [adapter('ruNNtime')]);
+    await expect(runHooks(registered.before)).rejects.toThrow('is not named after a model');
   });
 
   it('throws before a test is registered on an engine with no version', () => {

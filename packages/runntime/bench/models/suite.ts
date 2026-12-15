@@ -35,8 +35,10 @@ export function modelBench(engines: Record<string, string>) {
     [];
   let browser: string;
 
-  // Read before the runs: a GPU lost in one of them has no adapter to name.
   beforeAll(async () => {
+    // First: no adapter runs for a file whose result could not be written.
+    await commands.checkBenchFile();
+    // Read before the runs: a GPU lost in one of them has no adapter to name.
     browser = await browserName();
   });
 
