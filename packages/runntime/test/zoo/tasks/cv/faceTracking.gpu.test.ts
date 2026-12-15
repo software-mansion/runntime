@@ -114,12 +114,13 @@ it('applies each frame’s thresholds to CPU calls and frames in one encoder', a
   const runner = await tracker();
   const first = frame(true, true);
   const green = frame(false, true);
-  // Both scores are sigmoid(4) ≈ 0.982. Once tracking, only presence matters.
+  // Both scores are sigmoid(4) ≈ 0.982014. The two presence cutoffs
+  // straddle the score but would round to the same f16 value.
   const frames = [
     [first, { detectionThreshold: 0.99 }, false],
     [first, {}, true],
-    [green, { detectionThreshold: 1, presenceThreshold: 0.9 }, true],
-    [green, { presenceThreshold: 0.99 }, false],
+    [green, { detectionThreshold: 1, presenceThreshold: 0.98199 }, true],
+    [green, { presenceThreshold: 0.98203 }, false],
     [green, {}, false],
     [first, {}, true],
   ] as const;
@@ -142,6 +143,31 @@ it('applies each frame’s thresholds to CPU calls and frames in one encoder', a
   device.queue.submit([encoder.finish()]);
   const results = await Promise.all(targets.map((target) => target.read()));
   expect(results.map((face) => face.presence > 0)).toEqual(expected);
+});
+
+it('reuses threshold buffers without overwriting frames awaiting submission', async (ctx) => {
+  requireFeature(ctx, root, 'shader-f16');
+  const runner = await tracker();
+  const source = rgbaTexture(root, frame(true, true), WIDTH, HEIGHT);
+  const target = result(runner);
+  const deferred = result(runner);
+  // Warm up both paths and their caller-owned targets before counting.
+  await runner.trackFace(source);
+  runner.encodeTrackFace({ source, target, presenceThreshold: 0.6 });
+  root.unwrap(deferred);
+  const before = liveBuffers();
+  const encoder = device.createCommandEncoder();
+  runner.encodeTrackFace({ source, target: deferred, encoder, presenceThreshold: 0.99 });
+  const pending = encoder.finish();
+  for (let i = 0; i < 50; i++) {
+    const options = { detectionThreshold: i / 100, presenceThreshold: (i + 1) / 100 };
+    runner.encodeTrackFace({ source, target, ...options });
+    expect(await runner.trackFace(source, options)).not.toBeNull();
+  }
+  device.queue.submit([pending]);
+  expect(buffersSince(before)).toEqual([]);
+  expect((await deferred.read()).presence).toBe(0);
+  expect((await target.read()).presence).toBeGreaterThan(0.9);
 });
 
 it('rejects invalid thresholds on both paths before advancing the crop', async (ctx) => {

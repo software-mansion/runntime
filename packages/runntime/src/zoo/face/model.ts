@@ -15,6 +15,7 @@ import {
   transpose,
   type Value,
 } from '../../core/internal.ts';
+import { BLENDSHAPE_LANDMARKS, FACE_BLENDSHAPES, LANDMARKS } from './landmarks.ts';
 
 const { Conv2d, LayerNorm, Linear, Module, ModuleList, Parameter, PReLU } = nn;
 
@@ -22,8 +23,12 @@ const { Conv2d, LayerNorm, Linear, Module, ModuleList, Parameter, PReLU } = nn;
 export const DETECTOR_SIZE = 128;
 /** Side of the eye-aligned crop in pixels. */
 export const MESH_SIZE = 256;
-/** Points in the mesh, including ten iris landmarks. */
-export const LANDMARKS = 478;
+/** BlazeFace anchors per cell at stride 8. */
+export const FINE_PER_CELL = 2;
+/** BlazeFace anchors per cell at stride 16. */
+export const COARSE_PER_CELL = 6;
+/** Box centre and size, then six pairs of keypoint coordinates per anchor. */
+export const BOX_COORDS = 16;
 
 /** The residual branch pools at stride two and pads new channels with zeros. */
 function residual(x: Value, stride: number, extra: number): Value {
@@ -88,10 +93,10 @@ class FaceDetector extends Module<[Value], Value[]> {
     activation: 'relu',
   });
   readonly stages: nn.ModuleList<nn.ModuleList<BlazeBlock>>;
-  readonly fineScore = new Conv2d(88, 2, { kernelSize: 1 });
-  readonly coarseScore = new Conv2d(96, 6, { kernelSize: 1 });
-  readonly fineBox = new Conv2d(88, 32, { kernelSize: 1 });
-  readonly coarseBox = new Conv2d(96, 96, { kernelSize: 1 });
+  readonly fineScore = new Conv2d(88, FINE_PER_CELL, { kernelSize: 1 });
+  readonly coarseScore = new Conv2d(96, COARSE_PER_CELL, { kernelSize: 1 });
+  readonly fineBox = new Conv2d(88, FINE_PER_CELL * BOX_COORDS, { kernelSize: 1 });
+  readonly coarseBox = new Conv2d(96, COARSE_PER_CELL * BOX_COORDS, { kernelSize: 1 });
 
   constructor() {
     super();
@@ -178,15 +183,22 @@ class FaceMesh extends Module<[Value], Value[]> {
 /** The blendshape graph stores the LayerNorm epsilon of 1e-6 in f16. */
 const MIXER_EPSILON = 1.0132789611816406e-6;
 
-/** Alternate mixing the 97 tokens and the 64 features of each token. */
+/** The mixer prepends one learned token to the projected landmarks. */
+const PROJECTED_TOKENS = 96;
+/** Features per token in the blendshape checkpoint. */
+const FEATURES = 64;
+/** Both projections expand fourfold, excluding the learned token. */
+const EXPANSION = 4;
+
+/** Alternate mixing tokens and mixing features within each token. */
 class MixerBlock extends Module {
-  readonly norm = new LayerNorm(64, MIXER_EPSILON);
+  readonly norm = new LayerNorm(FEATURES, MIXER_EPSILON);
   readonly up: nn.Linear;
   readonly down: nn.Linear;
   constructor(private readonly tokens: boolean) {
     super();
-    const width = tokens ? 97 : 64;
-    const hidden = tokens ? 384 : 256;
+    const width = tokens ? PROJECTED_TOKENS + 1 : FEATURES;
+    const hidden = EXPANSION * (tokens ? PROJECTED_TOKENS : FEATURES);
     this.up = new Linear(width, hidden);
     this.down = new Linear(hidden, width);
   }
@@ -200,13 +212,13 @@ class MixerBlock extends Module {
 }
 
 class Blendshapes extends Module {
-  readonly token = new Parameter(matrix(1, 64));
-  readonly points = new Linear(146, 96);
-  readonly features = new Linear(2, 64);
+  readonly token = new Parameter(matrix(1, FEATURES));
+  readonly points = new Linear(BLENDSHAPE_LANDMARKS.length, PROJECTED_TOKENS);
+  readonly features = new Linear(2, FEATURES);
   readonly blocks = new ModuleList(
     Array.from({ length: 8 }, (_, i) => new MixerBlock(i % 2 === 0)),
   );
-  readonly scores = new Linear(64, 52);
+  readonly scores = new Linear(FEATURES, FACE_BLENDSHAPES.length);
   forward(x: Value): Value {
     const features = this.features.forward(transpose(this.points.forward(transpose(x))));
     const tokens = this.blocks.forward(cat([this.token.value, features], 0));

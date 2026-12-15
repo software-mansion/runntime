@@ -18,6 +18,7 @@ import {
   type ValueMeta,
 } from '../../core/internal.ts';
 import type { ModelLoadOptions } from '../load.ts';
+import { BLENDSHAPE_LANDMARKS } from './landmarks.ts';
 import { DETECTOR_SIZE, FaceModel, MESH_SIZE } from './model.ts';
 import { createFacePipeline, type FaceThresholds } from './pipeline.ts';
 
@@ -62,7 +63,9 @@ export async function createFaceModels(weights: LazyStateDict, opts: ModelLoadOp
     const mesh = await capture(tensor3d(3, MESH_SIZE, MESH_SIZE), (x) =>
       model.landmarks.forward(x),
     );
-    const mixer = await capture(matrix(146, 2), (x) => [model.blendshapes.forward(x)]);
+    const mixer = await capture(matrix(BLENDSHAPE_LANDMARKS.length, 2), (x) => [
+      model.blendshapes.forward(x),
+    ]);
     const image = scope.track(createRegionToChw(root, DETECTOR_SIZE));
     const crop = scope.track(createRegionToChw(root, MESH_SIZE, { outside: 'edge' }));
     const pipeline = scope.track(
@@ -92,16 +95,16 @@ export async function createFaceModels(weights: LazyStateDict, opts: ModelLoadOp
         thresholds: FaceThresholds,
       ) {
         const result = pipeline.bind(target);
-        const limits = pipeline.thresholds(thresholds);
+        pipeline.encodeThresholds(encoder, thresholds);
         image.encode(encoder, source, detector.input);
         detector.encode(encoder);
         const locate = encoder.beginComputePass();
-        pipeline.locate.with(locate).with(limits).dispatchWorkgroups(1);
+        pipeline.locate.with(locate).dispatchWorkgroups(1);
         locate.end();
         crop.encode(encoder, source, mesh.input);
         mesh.encode(encoder);
         const project = encoder.beginComputePass();
-        pipeline.project.with(project).with(limits).with(result).dispatchWorkgroups(1);
+        pipeline.project.with(project).with(result).dispatchWorkgroups(1);
         project.end();
         mixer.encode(encoder);
         const expressions = encoder.beginComputePass();

@@ -124,7 +124,7 @@ export {
   type FaceData,
   type FaceBlendshape,
 } from './tasks/cv/faceTracking.ts';
-export { FACE_OVAL, FACE_BLENDSHAPES } from './face/pipeline.ts';
+export { FACE_OVAL, FACE_BLENDSHAPES } from './face/landmarks.ts';
 
 export {
   createHandTracker,

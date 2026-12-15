@@ -7,7 +7,8 @@ import {
   RunntimeError,
 } from '../../../core/internal.ts';
 import { asLoadError, rethrowRunError } from '../../errors.ts';
-import { faceData, FACE_BLENDSHAPES, FACE_OVAL } from '../../face/pipeline.ts';
+import { FACE_BLENDSHAPES, FACE_OVAL } from '../../face/landmarks.ts';
+import { faceData } from '../../face/pipeline.ts';
 import { createFaceModels } from '../../face/tracker.ts';
 import { openWeights, throwIfAborted, type LoadOptions, type ModelPath } from '../../load.ts';
 import {

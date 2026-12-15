@@ -2,82 +2,11 @@
  *  image pixels and the next frame's crop. State stays on the GPU. */
 import tgpu, { d, std, type TgpuRoot } from 'typegpu';
 import { cachedBindGroup, type createRegionToChw, type F32Buffer } from '../../core/internal.ts';
-import { DETECTOR_SIZE, LANDMARKS, MESH_SIZE } from './model.ts';
+import { BLENDSHAPE_LANDMARKS, FACE_BLENDSHAPES, LANDMARKS } from './landmarks.ts';
+import { BOX_COORDS, COARSE_PER_CELL, DETECTOR_SIZE, FINE_PER_CELL, MESH_SIZE } from './model.ts';
 
-/** Indices around the face, starting at the forehead. Close the loop for drawing. */
-export const FACE_OVAL = [
-  10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148,
-  176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109,
-] as const;
-
-/** MediaPipe's 52 expression scores in model order. */
-export const FACE_BLENDSHAPES = [
-  '_neutral',
-  'browDownLeft',
-  'browDownRight',
-  'browInnerUp',
-  'browOuterUpLeft',
-  'browOuterUpRight',
-  'cheekPuff',
-  'cheekSquintLeft',
-  'cheekSquintRight',
-  'eyeBlinkLeft',
-  'eyeBlinkRight',
-  'eyeLookDownLeft',
-  'eyeLookDownRight',
-  'eyeLookInLeft',
-  'eyeLookInRight',
-  'eyeLookOutLeft',
-  'eyeLookOutRight',
-  'eyeLookUpLeft',
-  'eyeLookUpRight',
-  'eyeSquintLeft',
-  'eyeSquintRight',
-  'eyeWideLeft',
-  'eyeWideRight',
-  'jawForward',
-  'jawLeft',
-  'jawOpen',
-  'jawRight',
-  'mouthClose',
-  'mouthDimpleLeft',
-  'mouthDimpleRight',
-  'mouthFrownLeft',
-  'mouthFrownRight',
-  'mouthFunnel',
-  'mouthLeft',
-  'mouthLowerDownLeft',
-  'mouthLowerDownRight',
-  'mouthPressLeft',
-  'mouthPressRight',
-  'mouthPucker',
-  'mouthRight',
-  'mouthRollLower',
-  'mouthRollUpper',
-  'mouthShrugLower',
-  'mouthShrugUpper',
-  'mouthSmileLeft',
-  'mouthSmileRight',
-  'mouthStretchLeft',
-  'mouthStretchRight',
-  'mouthUpperUpLeft',
-  'mouthUpperUpRight',
-  'noseSneerLeft',
-  'noseSneerRight',
-] as const;
-
-/** The blendshape network's input order, from MediaPipe's face_blendshapes_graph.cc. */
-const SUBSET = [
-  0, 1, 4, 5, 6, 7, 8, 10, 13, 14, 17, 21, 33, 37, 39, 40, 46, 52, 53, 54, 55, 58, 61, 63, 65, 66,
-  67, 70, 78, 80, 81, 82, 84, 87, 88, 91, 93, 95, 103, 105, 107, 109, 127, 132, 133, 136, 144, 145,
-  146, 148, 149, 150, 152, 153, 154, 155, 157, 158, 159, 160, 161, 162, 163, 168, 172, 173, 176,
-  178, 181, 185, 191, 195, 197, 234, 246, 249, 251, 263, 267, 269, 270, 276, 282, 283, 284, 285,
-  288, 291, 293, 295, 296, 297, 300, 308, 310, 311, 312, 314, 317, 318, 321, 323, 324, 332, 334,
-  336, 338, 356, 361, 362, 365, 373, 374, 375, 377, 378, 379, 380, 381, 382, 384, 385, 386, 387,
-  388, 389, 390, 397, 398, 400, 402, 405, 409, 415, 454, 466, 468, 469, 470, 471, 472, 473, 474,
-  475, 476, 477,
-];
-const indices = tgpu.const(d.arrayOf(d.u32, SUBSET.length), SUBSET);
+const MIXER_POINTS = BLENDSHAPE_LANDMARKS.length;
+const indices = tgpu.const(d.arrayOf(d.u32, MIXER_POINTS), BLENDSHAPE_LANDMARKS);
 
 const Point = d.struct({ x: d.f32, y: d.f32, z: d.f32 });
 /** Packed f32 output. A presence of zero means no face. */
@@ -88,14 +17,27 @@ export const faceData = d.struct({
 });
 const output = tgpu.bindGroupLayout({ face: { storage: faceData, access: 'mutable' } });
 
-const Thresholds = d.struct({ detectionThreshold: d.f32, presenceThreshold: d.f32 });
-export type FaceThresholds = d.Infer<typeof Thresholds>;
-const limits = tgpu.bindGroupLayout({ thresholds: { uniform: Thresholds } });
+/** Validated confidence cutoffs for one frame. */
+export interface FaceThresholds {
+  readonly detectionThreshold: number;
+  readonly presenceThreshold: number;
+}
 
-/** BlazeFace's fine head predicts two boxes per cell on a 16×16 grid. */
-const FINE_ANCHORS = 16 * 16 * 2;
-/** The coarse head adds six boxes per cell on an 8×8 grid. */
-const ANCHORS = FINE_ANCHORS + 8 * 8 * 6;
+const Thresholds = d.struct({ detection: d.vec4u, presence: d.vec4u });
+
+function unpackThreshold(bytes: d.v4u): number {
+  'use gpu';
+  return std.bitcastU32toF32(bytes.x | (bytes.y << 8) | (bytes.z << 16) | (bytes.w << 24));
+}
+
+/** BlazeFace predicts at strides 8 and 16 of the detector input. */
+const FINE_GRID = DETECTOR_SIZE / 8;
+const COARSE_GRID = DETECTOR_SIZE / 16;
+const FINE_CELLS = FINE_GRID * FINE_GRID;
+const COARSE_CELLS = COARSE_GRID * COARSE_GRID;
+/** All fine anchors precede the coarse ones in the detector output. */
+const FINE_ANCHORS = FINE_CELLS * FINE_PER_CELL;
+const ANCHORS = FINE_ANCHORS + COARSE_CELLS * COARSE_PER_CELL;
 /** MediaPipe expands the longer side of the face box to leave room around the mesh. */
 const CROP_SCALE = 1.5;
 /** Merge boxes whose intersection over union with the best detection exceeds this. */
@@ -126,21 +68,24 @@ export function createFacePipeline(
   const size = args.size.as('readonly');
   const region = args.crop.params.as('mutable');
   const previous = root.createMutable(d.vec2u);
-  // A queue write to a shared uniform would give every frame in one
-  // command encoder the last frame's thresholds.
-  const uniforms = new Map<string, ReturnType<typeof createLimits>>();
-  function createLimits(values: FaceThresholds) {
-    const buffer = root.createBuffer(Thresholds, values).$usage('uniform');
-    return { buffer, group: root.createBindGroup(limits, { thresholds: buffer }) };
-  }
-  function thresholds(values: FaceThresholds) {
-    const key = `${values.detectionThreshold},${values.presenceThreshold}`;
-    let entry = uniforms.get(key);
-    if (!entry) {
-      entry = createLimits(values);
-      uniforms.set(key, entry);
-    }
-    return entry.group;
+
+  // Queue writes would give all frames in a submission the last thresholds.
+  // Record the bytes as copy offsets instead. WebGPU copies whole words, so
+  // each possible byte has its own u32 in this 1 KiB table. The shader
+  // reassembles the two f32 values without rounding the cutoffs.
+  const table = root.createBuffer(
+    d.arrayOf(d.u32, 256),
+    Uint32Array.from({ length: 256 }, (_, i) => i),
+  );
+  const limits = root.createUniform(Thresholds);
+  const bytes = new DataView(new ArrayBuffer(8));
+  function encodeThresholds(encoder: GPUCommandEncoder, values: FaceThresholds) {
+    bytes.setFloat32(0, values.detectionThreshold, true);
+    bytes.setFloat32(4, values.presenceThreshold, true);
+    const src = root.unwrap(table);
+    const dst = root.unwrap(limits.buffer);
+    for (let i = 0; i < bytes.byteLength; i++)
+      encoder.copyBufferToBuffer(src, bytes.getUint8(i) * 4, dst, i * 4, 4);
   }
 
   // Iterate the channel-first outputs directly. Each anchor type has one
@@ -152,17 +97,17 @@ export function createFacePipeline(
   };
   const pair = (i: number, offset: number): d.v2f => {
     'use gpu';
-    if (i < FINE_ANCHORS) {
-      const at = std.intdiv(i, 256) * 16 * 256 + (i % 256) + offset * 256;
-      return d.vec2f(fineBoxes.$[at]!, fineBoxes.$[at + 256]!);
-    }
-    const local = i - FINE_ANCHORS;
-    const at = std.intdiv(local, 64) * 16 * 64 + (local % 64) + offset * 64;
-    return d.vec2f(coarseBoxes.$[at]!, coarseBoxes.$[at + 64]!);
+    const isFine = i < FINE_ANCHORS;
+    const cells = isFine ? d.u32(FINE_CELLS) : d.u32(COARSE_CELLS);
+    const local = isFine ? i : i - FINE_ANCHORS;
+    const plane = std.intdiv(local, cells) * BOX_COORDS + offset;
+    const at = plane * cells + (local % cells);
+    if (isFine) return d.vec2f(fineBoxes.$[at]!, fineBoxes.$[at + cells]!);
+    return d.vec2f(coarseBoxes.$[at]!, coarseBoxes.$[at + cells]!);
   };
   const center = (i: number): d.v2f => {
     'use gpu';
-    const grid = i < FINE_ANCHORS ? d.u32(16) : d.u32(8);
+    const grid = i < FINE_ANCHORS ? d.u32(FINE_GRID) : d.u32(COARSE_GRID);
     const cell = i % (grid * grid);
     const xy = d.vec2u(cell % grid, std.intdiv(cell, grid));
     return (d.vec2f(xy) + 0.5) * (DETECTOR_SIZE / d.f32(grid)) + pair(i, d.u32(0));
@@ -194,7 +139,7 @@ export function createFacePipeline(
           best = i;
         }
       }
-      const detectionThreshold = limits.$.thresholds.detectionThreshold;
+      const detectionThreshold = unpackThreshold(limits.$.detection);
       if (confidence < detectionThreshold) return;
       // Weighted suppression for the best face only.
       const mid = center(best);
@@ -244,7 +189,7 @@ export function createFacePipeline(
     compute: tgpu.computeFn({ workgroupSize: [1] })(() => {
       'use gpu';
       const step = std.length(region.$.across);
-      const found = step > 0 && presence.$[0]! > limits.$.thresholds.presenceThreshold;
+      const found = step > 0 && presence.$[0]! > unpackThreshold(limits.$.presence);
       output.$.face.presence = found ? presence.$[0]! : 0;
       let low = d.vec2f(1e10);
       let high = d.vec2f(-1e10);
@@ -272,12 +217,12 @@ export function createFacePipeline(
 
       // The mixer expects a mean radius of 0.5. Both axes are in image pixels.
       let mean = d.vec2f();
-      for (let i = d.u32(0); i < SUBSET.length; i++) mean += xy(indices.$[i]!);
-      mean /= SUBSET.length;
+      for (let i = d.u32(0); i < MIXER_POINTS; i++) mean += xy(indices.$[i]!);
+      mean /= MIXER_POINTS;
       let radius = d.f32(0);
-      for (let i = d.u32(0); i < SUBSET.length; i++) radius += std.length(xy(indices.$[i]!) - mean);
-      const norm = (0.5 * SUBSET.length) / std.max(radius, 1e-6);
-      for (let i = d.u32(0); i < SUBSET.length; i++) {
+      for (let i = d.u32(0); i < MIXER_POINTS; i++) radius += std.length(xy(indices.$[i]!) - mean);
+      const norm = (0.5 * MIXER_POINTS) / std.max(radius, 1e-6);
+      for (let i = d.u32(0); i < MIXER_POINTS; i++) {
         const point = (xy(indices.$[i]!) - mean) * norm;
         input.$[2 * i] = point.x;
         input.$[2 * i + 1] = point.y;
@@ -298,13 +243,13 @@ export function createFacePipeline(
     locate,
     project,
     expressions,
-    thresholds,
+    encodeThresholds,
     bind: (target: GPUBuffer) => cachedBindGroup(root, output, { face: target }),
     reset: () => previous.buffer.clear(),
     dispose() {
       previous.buffer.destroy();
-      for (const { buffer } of uniforms.values()) buffer.destroy();
-      uniforms.clear();
+      table.destroy();
+      limits.buffer.destroy();
     },
   };
 }
