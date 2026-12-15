@@ -98,6 +98,7 @@ export async function createTranslation(
     const model = scope.track(new VersorMT(cfg));
     if (dtype === 'f16') model.half(root);
     await model.loadStateDict(sd, { root, onProgress: opts.onProgress });
+    await model.buildOutputTable(root);
     const translator = scope.track(createTranslator(model, root));
     // The model reads at most maxLength tokens, and its translation stops
     // there too. A translation often runs longer than its source, so a

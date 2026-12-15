@@ -17,7 +17,6 @@ import type { TgpuRoot } from 'typegpu';
 import {
   add,
   createStorageFor,
-  defaultRoot,
   evalValues,
   gatherRowsFrom,
   gpuExecutor,
@@ -27,6 +26,7 @@ import {
   nn,
   reshape,
   rope,
+  RunntimeError,
   sdpa,
   slice,
   swigluChunk,
@@ -34,9 +34,6 @@ import {
   transpose,
   writeRows,
   materialized,
-  type LazyStateDict,
-  type LoadStateDictOpts,
-  type MemoryStateDict,
   type Value,
 } from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
@@ -246,8 +243,9 @@ export class VersorMT extends nn.Module {
   override readonly ignoredTensors = ['head_empty'];
   /** The output table, [embeddingDim, vocab]: the embeddings with the rows
    *  emptyRows replaced by head_extra, laid out as matmul's [in, out] weight.
-   *  Built on the GPU at load. */
+   *  Built on the GPU by buildOutputTable(). */
   private outTable: Value | undefined;
+  private outTableBuild: Promise<void> | undefined;
 
   constructor(readonly cfg: VersorMTConfig) {
     super();
@@ -273,13 +271,14 @@ export class VersorMT extends nn.Module {
     });
   }
 
-  /** Loads the checkpoint, then builds the output table from it. */
-  override async loadStateDict(
-    sd: LazyStateDict | string | MemoryStateDict,
-    opts: LoadStateDictOpts = {},
-  ): Promise<void> {
-    await super.loadStateDict(sd, opts);
-    this.outTable = await this.buildOutTable(opts.root ?? defaultRoot());
+  /** Builds the output table from the bound parameters, once: later calls
+   *  return the first call's promise. Whatever binds the parameters calls
+   *  it before stepLogits(). */
+  buildOutputTable(root: TgpuRoot): Promise<void> {
+    this.outTableBuild ??= this.buildOutTable(root).then((table) => {
+      this.outTable = table;
+    });
+    return this.outTableBuild;
   }
 
   /** The embeddings uploaded, head_extra written over their rows emptyRows,
@@ -319,6 +318,7 @@ export class VersorMT extends nn.Module {
     this.outTable?.buffer.destroy();
     this.outTable?.markReleased('VersorMT was disposed');
     this.outTable = undefined;
+    this.outTableBuild = undefined;
     super.dispose();
   }
 
@@ -371,7 +371,12 @@ export class VersorMT extends nn.Module {
     this.decoder.items.forEach((layer, i) => {
       x = layer.step(x, cos, sin, caches[i]!, cross[i]!, t);
     });
-    if (!this.outTable) throw new Error('VersorMT: not loaded');
+    if (!this.outTable) {
+      throw new RunntimeError(
+        'INVALID_ARGUMENT',
+        'VersorMT: call buildOutputTable() before stepLogits()',
+      );
+    }
     return linear(this.head_proj.forward(x), this.outTable, this.head_bias.value);
   }
 
