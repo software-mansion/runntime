@@ -140,12 +140,22 @@ describe('modelBench', () => {
     expect(registered.write.mock.calls[0]![2][0].rows).toEqual([c.written]);
   });
 
-  it('writes nothing when an adapter did not run', async () => {
+  it('names the row of an adapter that did not run', async () => {
     const bench = modelBench(ENGINES);
     bench.comparison(spec, [adapter('ruNNtime')]);
     bench.comparison({ ...spec, title: 'Again' }, [adapter('ruNNtime')]);
     await runHooks(registered.before);
     await registered.tests.get('Doubling > ruNNtime tiny f16')!();
+    await runHooks(registered.after);
+    const [, , comparisons] = registered.write.mock.calls[0]!;
+    expect(comparisons.map((c: { rows: unknown[] }) => c.rows)).toEqual([
+      [row('ruNNtime')],
+      [{ engine: 'ruNNtime', size: 'tiny', precision: 'f16', leftOut: true }],
+    ]);
+  });
+
+  it('writes nothing when the browser was not read', async () => {
+    modelBench(ENGINES).comparison(spec, [adapter('ruNNtime')]);
     await runHooks(registered.after);
     expect(registered.write).not.toHaveBeenCalled();
   });
