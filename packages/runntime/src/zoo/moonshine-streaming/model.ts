@@ -3,7 +3,7 @@
  *  length, and one loadStateDict binds the whole checkpoint as stored.
  *
  *  The decoder's embedding weight serves as both token lookup and the tied LM
- *  head, so the load drops the checkpoint's tied `proj_out.weight`. */
+ *  head, so the load skips the checkpoint's tied `proj_out.weight`. */
 
 import {
   argmaxDot,
@@ -12,7 +12,6 @@ import {
   nn,
   slice,
   transpose,
-  type LazyStateDict,
   type Value,
 } from '../../core/internal.ts';
 import type { MoonshineStreamingConfig } from './config.ts';
@@ -32,14 +31,11 @@ export class StreamingEncoderDecoder extends nn.Module {
 
 export class MoonshineStreamingModel extends nn.Module {
   readonly model: StreamingEncoderDecoder;
+  // The LM head is the embedding weight, so the tied copy is never read.
+  override readonly ignoredTensors = ['proj_out.weight'];
   constructor(readonly cfg: MoonshineStreamingConfig) {
     super();
     this.model = new StreamingEncoderDecoder(cfg);
-  }
-
-  // The LM head is the embedding weight, so the tied copy is never read.
-  override transformStateDict(sd: LazyStateDict, prefix: string): void {
-    sd.tensors.delete(prefix ? `${prefix}.proj_out.weight` : 'proj_out.weight');
   }
 
   embed(ids: readonly number[]): Value {

@@ -491,21 +491,18 @@ class ResidualVectorQuantizer extends nn.Module {
   }
 }
 
-/** Prefixes of the tensors the encoder reads; the decoder's are dropped. */
-const ENCODER_KEYS = [
-  'acoustic_encoder.',
-  'semantic_model.',
-  'encoder_semantic.',
-  'fc.',
-  'quantizer.',
-];
-
 export class HiggsEncoder extends nn.Module<[Value, Value], Value> {
   readonly acoustic_encoder: AcousticEncoder;
   readonly semantic_model: Hubert;
   readonly encoder_semantic: SemanticEncoder;
   readonly fc: nn.Linear;
   readonly quantizer: ResidualVectorQuantizer;
+  /** The codec checkpoint's decoder half, and HuBERT's mask embedding, which
+   *  only training reads. */
+  override readonly ignoredTensors = [
+    /^(acoustic_decoder|decoder_semantic|fc1|fc2)\./,
+    'semantic_model.masked_spec_embed',
+  ];
 
   constructor(readonly cfg: HiggsEncoderConfig = HIGGS_ENCODER) {
     super();
@@ -520,22 +517,6 @@ export class HiggsEncoder extends nn.Module<[Value, Value], Value> {
   /** Samples per frame. */
   get hop(): number {
     return this.cfg.acoustic.strides.reduce((a, b) => a * b, 1);
-  }
-
-  /** Drops the tensors the encoder does not read: the decoders, fc1, fc2
-   *  and HuBERT's mask embedding. */
-  override transformStateDict(sd: LazyStateDict, prefix: string): void {
-    const scope = prefix ? `${prefix}.` : '';
-    for (const name of [...sd.tensors.keys()]) {
-      if (!name.startsWith(scope)) continue;
-      const own = name.slice(scope.length);
-      if (
-        !ENCODER_KEYS.some((k) => own.startsWith(k)) ||
-        own === 'semantic_model.masked_spec_embed'
-      ) {
-        sd.tensors.delete(name);
-      }
-    }
   }
 
   /** The two inputs for 24 kHz mono `samples`, zero-padded on the right to

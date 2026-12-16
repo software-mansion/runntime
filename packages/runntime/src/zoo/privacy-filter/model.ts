@@ -72,6 +72,7 @@ export class EagerModel extends nn.Module<[ModelInputs], Value> {
   /** The token classification head. The checkpoint's score.bias is all zero,
    *  so the head has none. */
   readonly score: nn.Linear;
+  override readonly ignoredTensors = ['score.bias'];
 
   constructor(readonly dims: ModelDims) {
     super();

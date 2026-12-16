@@ -75,7 +75,19 @@ If a weight is missing or has the wrong shape, loading stops with a
 
 A tensor in the file that the model doesn't read, like the pooler in a plain
 Hugging Face checkpoint, is skipped with a console warning. Pass
-`{ strict: true }` to `loadStateDict` to make it the same error.
+`{ strict: true }` to `loadStateDict` to make it the same error. To skip
+tensors you know the model never reads without the warning, list them in
+the module's `ignoredTensors`:
+
+```ts twoslash
+import { nn } from 'runntime/core';
+// ---cut---
+class Encoder extends nn.Module {
+  query = new nn.Linear(384, 384);
+  // A name, or a RegExp for every name it matches.
+  override readonly ignoredTensors = [/^pooler\./];
+}
+```
 
 ## Getting a weights file
 

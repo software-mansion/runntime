@@ -51,8 +51,9 @@ Short bad/good pairs are in [examples.md](examples.md).
   examples.
 - Weights load as the checkpoint stores them. A state-dict hook only
   builds a derived tensor (a table computed on the CPU, a norm offset
-  added back), under the checkpoint-named parent, or drops a tensor the
-  model never reads. It never reorders, splits, stacks or transposes a
+  added back), under the checkpoint-named parent. A tensor the model never
+  reads goes in the module's `ignoredTensors`, never in a hook that
+  deletes it. A hook never reorders, splits, stacks or transposes a
   checkpoint weight to fit a kernel: that breaks quantized weights and
   hides the model's layout in load code. Fit the forward to the weight
   instead, and when core cannot run it, add the option or module to core:
@@ -128,6 +129,7 @@ Read your own diff and check:
 4. Does any type assertion skip a check the compiler could make?
 5. Does it look like the code next to it?
 6. Does any state-dict hook move a checkpoint weight around instead of
-   building a derived tensor?
+   building a derived tensor, or delete a tensor `ignoredTensors` should
+   list?
 
 Fix what you find, then finish.
