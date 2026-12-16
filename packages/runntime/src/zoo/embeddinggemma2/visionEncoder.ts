@@ -75,6 +75,23 @@ function poolWeights(cols: number, rows: number, pool: number): Float32Array {
   return out;
 }
 
+/** Each patch's rows of the position table [2 · positions, hidden], patches
+ *  in row-major order: `xs` its column, `ys` positions plus its row, since
+ *  the y rows follow the x rows. */
+export function positionRows(
+  cols: number,
+  rows: number,
+  positions: number,
+): { xs: Float32Array; ys: Float32Array } {
+  const xs = new Float32Array(cols * rows);
+  const ys = new Float32Array(cols * rows);
+  for (let k = 0; k < cols * rows; k++) {
+    xs[k] = k % cols;
+    ys[k] = positions + Math.floor(k / cols);
+  }
+  return { xs, ys };
+}
+
 /** An image to its token rows [N · text hidden], N at most `maxTokens`.
  *  Runs on `ex` and trims its pool after. Throws INVALID_ARGUMENT for a
  *  malformed image. */
@@ -93,13 +110,7 @@ export async function encodeImage(
     model.embed_vision.embedding_pre_projection_norm.shape.dtype === 'f16' ? 'f16' : 'f32';
   const upload = (data: Float32Array, r: number, dtype: 'f32' | 'f16') =>
     tensor(data, { elems: data.length, dtype, dims: [r, data.length / r] });
-  const xs = new Float32Array(p);
-  const ys = new Float32Array(p);
-  for (let k = 0; k < p; k++) {
-    xs[k] = k % cols;
-    // The y rows follow the x rows in the position table.
-    ys[k] = positions + Math.floor(k / cols);
-  }
+  const { xs, ys } = positionRows(cols, rows, positions);
   const { cos, sin } = visionRopeTables(cols, rows, headDim, ropeTheta);
   const inputs: EmbeddingGemma2VisionInputs = {
     patches: upload(patchPixels(image, cols, rows, patch), p, act),
