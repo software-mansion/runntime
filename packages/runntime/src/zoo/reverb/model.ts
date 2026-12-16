@@ -8,7 +8,7 @@
  *  A layer is RMSNorm, attention, residual, RMSNorm, SwiGLU MLP, residual.
  *  Attention RMS-norms q and k per head and ropes them. Residuals ride the o
  *  and down matmuls. The modules are named like the checkpoint; the tiled
- *  q/k norms are built at load (stateDictHooks). */
+ *  q/k norms and centered audio heads are built at load (stateDictHooks). */
 
 import {
   gatherRowsFrom,

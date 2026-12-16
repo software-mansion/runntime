@@ -214,9 +214,8 @@ export function createReverbSpeaker(
             // The head scores every codebook. A coarse pass reads the first
             // two; a fine pass reads them all and skips those two below.
             // matmul takes no column window, so a coarse pass pays for all
-            // eight. Only the fp16 file's head is centered per codebook; on
-            // the others each codebook's mean rides in the logits and widens
-            // their rounding, most in f16.
+            // eight. The head is centered per codebook at load
+            // (stateDictHooks), which keeps the logits small for f16.
             const logits = model.audio_heads.forward(h);
             const guide = fine && guided ? lastFine : undefined;
             // A coarse pass also reads the log-probability of each slot's code.

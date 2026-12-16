@@ -47,8 +47,8 @@ describe('ReverbModel', () => {
   afterEach(() => vi.restoreAllMocks());
 
   // Every layer stacks q with k and up with gate, and the hook tiles the q
-  // and k norms. Each must bind where the file holds its sources, or the
-  // loader fetches an evicted chunk again.
+  // and k norms and centers the audio heads. Each must bind where the file
+  // holds its sources, or the loader fetches an evicted chunk again.
   it('fetches each chunk of its checkpoint once, in file order', async () => {
     // A [32, 32] projection is 4 KB: two to a chunk, and the file spans far
     // more chunks than the 4 the source keeps.
