@@ -7,7 +7,7 @@
  *  head, so scores carry no 1/√d scale.
  *
  *  Built for few dispatches: q/k/v are one matmul, their per-head norms one
- *  grouped RMSNorm, and every post-norm also adds the residual. GELU rides
+ *  RMSNorm, and every post-norm also adds the residual. GELU rides
  *  the gate matmul's epilogue. Long inputs run attention per head as two
  *  matmuls around a masked softmax, short ones as one sdpa.
  *
@@ -20,16 +20,15 @@ import {
   mul,
   nn,
   rmsNorm,
+  bf16ToF32,
   rope,
   sdpa,
   slice,
   softmax,
   transpose,
-  type LazyStateDict,
   type Value,
 } from '../../core/internal.ts';
 import { EMBEDDINGGEMMA2_TEXT, type EmbeddingGemma2Config, type LayerType } from './config.ts';
-import { transformEmbeddingGemma2StateDict } from './stateDictHooks.ts';
 
 /** One forward's inputs: T rows, one or more inputs packed back to back. */
 export interface EmbeddingGemma2Inputs {
@@ -51,24 +50,41 @@ const MATMUL_ATTENTION_MIN_SEGMENT = 256;
  *  outside its window. */
 const MATMUL_ATTENTION_MAX_SLIDING_ROWS = 1024;
 
-/** The attention projections and per-head norms, fused at load. */
+/** A one-number parameter read on the CPU. The loader keeps BF16 as raw
+ *  bits and converts everything else to f32. */
+export function scalarOf(p: nn.CpuParameter): number {
+  const { data } = p;
+  return data instanceof Uint16Array ? bf16ToF32(data)[0]! : data[0]!;
+}
+
+/** The attention projections, run as one matmul, and the per-head norms. */
 class Attention extends nn.Module {
   readonly q_proj: nn.Linear;
   readonly k_proj: nn.Linear;
   readonly v_proj: nn.Linear;
   readonly qkv: nn.FusedLinear;
-  /** q_norm tiled per q head, k_norm per kv head, ones for v. */
-  readonly qkv_norm: nn.Parameter;
+  readonly q_norm: nn.RMSNorm;
+  readonly k_norm: nn.RMSNorm;
   readonly o_proj: nn.Linear;
-  constructor(hidden: number, heads: number, kvHeads: number, headDim: number) {
+  constructor(hidden: number, heads: number, kvHeads: number, headDim: number, eps: number) {
     super();
-    const width = (heads + 2 * kvHeads) * headDim;
     this.q_proj = new nn.Linear(hidden, heads * headDim, { bias: false });
     this.k_proj = new nn.Linear(hidden, kvHeads * headDim, { bias: false });
     this.v_proj = new nn.Linear(hidden, kvHeads * headDim, { bias: false });
     this.qkv = new nn.FusedLinear([this.q_proj, this.k_proj, this.v_proj]);
-    this.qkv_norm = new nn.Parameter({ elems: width, dtype: 'f32', dims: [width] });
+    this.q_norm = new nn.RMSNorm(headDim, eps);
+    this.k_norm = new nn.RMSNorm(headDim, eps);
     this.o_proj = new nn.Linear(heads * headDim, hidden, { bias: false });
+  }
+
+  /** q | k | v of `x` with every head RMS-normed: q by q_norm, k by k_norm,
+   *  v with no weight. */
+  normedQkv(x: Value, heads: number, kvHeads: number): Value {
+    const { q_norm, k_norm } = this;
+    return rmsNorm(this.qkv.forward(x), q_norm.weight.value, q_norm.eps, {
+      group: q_norm.n,
+      qkv: { kWeight: k_norm.weight.value, qHeads: heads, kvHeads },
+    });
   }
 }
 
@@ -124,7 +140,7 @@ class Layer extends nn.Module<[Value, Value, EmbeddingGemma2Inputs], Value> {
     const { headDim, kvHeads } = cfg.attention[type];
     const norm = () => new nn.RMSNorm(hidden, eps);
     this.input_layernorm = norm();
-    this.self_attn = new Attention(hidden, heads, kvHeads, headDim);
+    this.self_attn = new Attention(hidden, heads, kvHeads, headDim, eps);
     this.post_attention_layernorm = norm();
     this.pre_feedforward_layernorm = norm();
     this.mlp = new Mlp(hidden, ffn);
@@ -134,18 +150,17 @@ class Layer extends nn.Module<[Value, Value, EmbeddingGemma2Inputs], Value> {
   }
 
   override forward(x: Value, perLayer: Value, inp: EmbeddingGemma2Inputs): Value {
-    const { heads, eps, slidingWindow } = this.cfg;
+    const { heads, slidingWindow } = this.cfg;
     const { headDim: d, kvHeads } = this.cfg.attention[this.type];
     const { cos, sin } = inp.rope[this.type];
     const window = this.type === 'sliding' ? slidingWindow : Infinity;
     const postNorm = (norm: nn.RMSNorm, y: Value, residual: Value, scale?: number) =>
       rmsNorm(y, norm.weight.value, norm.eps, { residual, scale });
 
-    // Attention: qkv, one grouped norm for all heads, rope q and k. Columns
-    // of n: q heads, then k heads, then v heads.
+    // Attention: qkv, one norm for all heads, rope q and k. Columns of n: q
+    // heads, then k heads, then v heads.
     const { self_attn, ple_block } = this;
-    const qkv = self_attn.qkv.forward(this.input_layernorm.forward(x));
-    const n = rmsNorm(qkv, self_attn.qkv_norm.value, eps, { group: d });
+    const n = self_attn.normedQkv(this.input_layernorm.forward(x), heads, kvHeads);
     const roped = (start: number, width: number) =>
       rope(n, cos, sin, { headDim: d, layout: 'half', srcStart: start, width });
     const vStart = (heads + kvHeads) * d;
@@ -192,7 +207,7 @@ class Layer extends nn.Module<[Value, Value, EmbeddingGemma2Inputs], Value> {
     // PLE: gate against this layer's slice, project back, then scale the layer.
     const g = mul(ple_block.per_layer_input_gate.forward(x), perLayer);
     const p = ple_block.per_layer_projection.forward(g);
-    return postNorm(ple_block.post_per_layer_input_norm, p, x, this.layer_scalar.data[0]!);
+    return postNorm(ple_block.post_per_layer_input_norm, p, x, scalarOf(this.layer_scalar));
   }
 }
 
@@ -205,11 +220,13 @@ class Ple extends nn.Module<[Value], Value> {
     this.per_layer_model_projection = new nn.Linear(hidden, layers * pleDim, { bias: false });
     this.per_layer_projection_norm = new nn.RMSNorm(pleDim, eps);
   }
-  /** [T, hidden] to [T, layers·pleDim], each layer's slice RMS-normed. The
-   *  hidden^-½ scale is folded into the projection at load. */
+  /** [T, hidden] to [T, layers·pleDim], each layer's slice RMS-normed. HF
+   *  scales the projection by hidden^-½ before the norm. The norm cancels the
+   *  scale, so eps times hidden stands in for it. */
   override forward(x: Value): Value {
     const norm = this.per_layer_projection_norm;
-    return rmsNorm(this.per_layer_model_projection.forward(x), norm.weight.value, norm.eps, {
+    const eps = norm.eps * this.cfg.hidden;
+    return rmsNorm(this.per_layer_model_projection.forward(x), norm.weight.value, eps, {
       group: this.cfg.pleDim,
     });
   }
@@ -262,9 +279,5 @@ export class EmbeddingGemma2Model extends nn.Module<[EmbeddingGemma2Inputs], Val
     // Pooling before the projection: both are linear, and this projects B
     // rows instead of T.
     return embedding_projection.forward(matmul(inp.selector, norm.forward(x)));
-  }
-
-  override transformStateDict(sd: LazyStateDict, prefix: string): void {
-    transformEmbeddingGemma2StateDict(sd, prefix, this.cfg);
   }
 }

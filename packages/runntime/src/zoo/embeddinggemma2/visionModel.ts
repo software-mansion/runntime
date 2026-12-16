@@ -12,7 +12,9 @@
 import {
   add,
   cat,
+  gatherRowsFrom,
   matmul,
+  matrix,
   mul,
   nn,
   rmsNorm,
@@ -21,7 +23,6 @@ import {
   slice,
   softmax,
   transpose,
-  type LazyStateDict,
   type Value,
 } from '../../core/internal.ts';
 import {
@@ -29,7 +30,6 @@ import {
   EMBEDDINGGEMMA2_VISION,
   type EmbeddingGemma2VisionConfig,
 } from './config.ts';
-import { transformEmbeddingGemma2VisionStateDict } from './stateDictHooks.ts';
 
 /** Patch count from which attention runs on matmuls. */
 const MATMUL_ATTENTION_MIN_PATCHES = 2560;
@@ -43,7 +43,8 @@ export interface EmbeddingGemma2VisionInputs {
   /** Patch pixels [P, 3·patch²], each in [-1, 1], (row, column, channel)
    *  order inside a patch. */
   patches: Value;
-  /** Each patch's column and row [P, 1], f32. */
+  /** Each patch's row of the position table [P, 1], f32: its column for
+   *  `xs`, positions plus its row for `ys`. */
   xs: Value;
   ys: Value;
   /** Rope rows [P, headDim], f32, from visionRopeTables. */
@@ -66,23 +67,23 @@ class WrappedLinear extends nn.Module {
   }
 }
 
-/** The attention projections and per-head norms, fused at load. */
+/** The attention projections, run as one matmul, and the per-head norms. */
 class Attention extends nn.Module {
   readonly q_proj: WrappedLinear;
   readonly k_proj: WrappedLinear;
   readonly v_proj: WrappedLinear;
   readonly qkv: nn.FusedLinear;
-  /** q_norm and k_norm tiled per head, ones for v. */
-  readonly qkv_norm: nn.Parameter;
+  readonly q_norm: nn.RMSNorm;
+  readonly k_norm: nn.RMSNorm;
   readonly o_proj: WrappedLinear;
-  constructor({ hidden, heads, headDim }: EmbeddingGemma2VisionConfig) {
+  constructor({ hidden, heads, headDim, eps }: EmbeddingGemma2VisionConfig) {
     super();
-    const width = 3 * heads * headDim;
     this.q_proj = new WrappedLinear(hidden, heads * headDim);
     this.k_proj = new WrappedLinear(hidden, heads * headDim);
     this.v_proj = new WrappedLinear(hidden, heads * headDim);
     this.qkv = new nn.FusedLinear([this.q_proj.linear, this.k_proj.linear, this.v_proj.linear]);
-    this.qkv_norm = new nn.Parameter({ elems: width, dtype: 'f32', dims: [width] });
+    this.q_norm = new nn.RMSNorm(headDim, eps);
+    this.k_norm = new nn.RMSNorm(headDim, eps);
     this.o_proj = new WrappedLinear(heads * headDim, hidden);
   }
 }
@@ -123,16 +124,21 @@ class VisionLayer extends nn.Module<[Value, EmbeddingGemma2VisionInputs], Value>
   }
 
   override forward(x: Value, inp: EmbeddingGemma2VisionInputs): Value {
-    const { hidden, heads, headDim: d, eps } = this.cfg;
+    const { hidden, heads, headDim: d } = this.cfg;
     const w = heads * d;
     const postNorm = (norm: nn.RMSNorm, y: Value, residual: Value) =>
       rmsNorm(y, norm.weight.value, norm.eps, { residual });
 
-    // One grouped norm for every head, then q and k roped in one dispatch.
-    // The x half and the y half of a head are each a rope of their own.
+    // One norm for every head: q by q_norm, k by k_norm, v with no weight.
+    // Then q and k roped in one dispatch. The x half and the y half of a head
+    // are each a rope of their own.
     const { self_attn } = this;
+    const { q_norm, k_norm } = self_attn;
     const qkv = self_attn.qkv.forward(this.input_layernorm.forward(x));
-    const n = rmsNorm(qkv, self_attn.qkv_norm.value, eps, { group: d });
+    const n = rmsNorm(qkv, q_norm.weight.value, q_norm.eps, {
+      group: d,
+      qkv: { kWeight: k_norm.weight.value, qHeads: heads, kvHeads: heads },
+    });
     const qk = rope(n, inp.cos, inp.sin, {
       headDim: d,
       layout: 'half',
@@ -177,17 +183,16 @@ class VisionLayer extends nn.Module<[Value, EmbeddingGemma2VisionInputs], Value>
 /** Patches to the tower's width, plus their x and y position embeddings. */
 class PatchEmbedder extends nn.Module<[Value, Value, Value], Value> {
   readonly input_proj: nn.Linear;
-  /** The checkpoint's `position_embedding_table`, split at load. */
-  readonly pos_x: nn.Embedding;
-  readonly pos_y: nn.Embedding;
+  /** [2 · positions, hidden]: the x rows, then the y rows. */
+  readonly position_embedding_table: nn.Parameter;
   constructor({ hidden, patch, positions }: EmbeddingGemma2VisionConfig) {
     super();
     this.input_proj = new nn.Linear(3 * patch * patch, hidden, { bias: false });
-    this.pos_x = new nn.Embedding(positions, hidden);
-    this.pos_y = new nn.Embedding(positions, hidden);
+    this.position_embedding_table = new nn.Parameter(matrix(2 * positions, hidden));
   }
   forward(patches: Value, xs: Value, ys: Value): Value {
-    const addend = add(this.pos_x.forward(xs), this.pos_y.forward(ys));
+    const table = this.position_embedding_table.value;
+    const addend = add(gatherRowsFrom(table, xs), gatherRowsFrom(table, ys));
     return this.input_proj.forward(patches, { addend });
   }
 }
@@ -252,9 +257,5 @@ export class EmbeddingGemma2VisionModel extends nn.Module<[EmbeddingGemma2Vision
     let x = patch_embedder.forward(inp.patches, inp.xs, inp.ys);
     for (const layer of encoder.layers.items) x = layer.forward(x, inp);
     return this.embed_vision.forward(matmul(inp.pool, x));
-  }
-
-  override transformStateDict(sd: LazyStateDict, prefix: string): void {
-    transformEmbeddingGemma2VisionStateDict(sd, prefix, this.cfg);
   }
 }

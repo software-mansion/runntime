@@ -81,15 +81,26 @@ export function layerNorm(x: Value, weight: Value, eps = 1e-5, bias?: Value): Va
  *  `group` normalizes each run of `group` columns on its own (per-head
  *  norms); the weight is then `group` long, shared by every run, or N long
  *  with a slice per run. `residual` and `scale` turn the output into
- *  (residual + norm(x)) · scale. */
+ *  (residual + norm(x) · normScale) · scale; `normScale` defaults to 1.
+ *
+ *  `qkv` norms the heads of a fused q | k | v row with their own weights,
+ *  `group` being the head size: `weight` scales the first `qHeads` runs of
+ *  each row, `kWeight` the next `kvHeads`, and the runs after them (v) are
+ *  normed with no weight. Both weights are then `group` long. */
 export function rmsNorm(
   x: Value,
   weight: Value,
   eps = 1e-6,
-  opts: { group?: number; residual?: Value; scale?: number } = {},
+  opts: {
+    group?: number;
+    residual?: Value;
+    scale?: number;
+    normScale?: number;
+    qkv?: { kWeight: Value; qHeads: number; kvHeads: number };
+  } = {},
 ): Value {
   const [m, n, dtype] = want2d('rmsNorm', x, FLOAT_DTYPES);
-  const { group = n, residual, scale = 1 } = opts;
+  const { group = n, residual, scale = 1, normScale = 1, qkv } = opts;
   if (!Number.isInteger(group) || group < 1 || n % group !== 0) {
     throw new Error(`rmsNorm: group ${group} must divide the row width ${n}`);
   }
@@ -104,8 +115,30 @@ export function rmsNorm(
   if (residual && (residual.shape.dtype !== dtype || residual.shape.elems !== m * n)) {
     throw new Error(`rmsNorm: residual must be ${dtype} [${m}, ${n}]`);
   }
-  const inputs = residual ? [x, weight, residual] : [x, weight];
-  return pending({ elems: m * n, dtype, dims: [m, n] }, 'rmsNorm', inputs, eps, [group, scale]);
+  const { kWeight, qHeads = 0, kvHeads = 0 } = qkv ?? {};
+  if (kWeight) {
+    const isCount = (v: number) => Number.isInteger(v) && v >= 1;
+    if (!isCount(qHeads) || !isCount(kvHeads) || qHeads + kvHeads > n / group) {
+      throw new Error(
+        `rmsNorm: qkv needs qHeads ${qHeads} and kvHeads ${kvHeads} positive, with at most ${n / group} heads in a row`,
+      );
+    }
+    for (const [name, w] of [['weight', weight] as const, ['kWeight', kWeight] as const]) {
+      if (w.shape.dtype !== dtype || w.shape.elems !== group) {
+        throw new Error(
+          `rmsNorm: qkv needs a ${dtype} ${name} of ${group} elems, got (${w.shape.elems},${w.shape.dtype})`,
+        );
+      }
+    }
+  }
+  const inputs = [x, weight, ...(residual ? [residual] : []), ...(kWeight ? [kWeight] : [])];
+  return pending({ elems: m * n, dtype, dims: [m, n] }, 'rmsNorm', inputs, eps, [
+    group,
+    scale,
+    normScale,
+    qHeads,
+    kvHeads,
+  ]);
 }
 
 /** Router top-k plus softmax over the selected logits, lowest index on ties.

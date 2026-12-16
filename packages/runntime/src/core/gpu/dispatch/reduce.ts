@@ -99,18 +99,29 @@ export const layerNormSpec = defineSpec({
 
 export const rmsNormSpec = defineSpec({
   attrs: (p) => {
-    const [group, outScale] = p.attrs as readonly number[];
-    return { eps: p.scalar!, group: group!, outScale: outScale! };
+    const [group, outScale, normScale, qHeads, kvHeads] = p.attrs as readonly number[];
+    return {
+      eps: p.scalar!,
+      group: group!,
+      outScale: outScale!,
+      normScale: normScale!,
+      qHeads: qHeads!,
+      kvHeads: kvHeads!,
+    };
   },
   cfg: (_node, attrs, ctx) => ({
     vec4: attrs.group % 4 === 0,
     subgroups: ctx.subgroupsOk,
+    qkv: attrs.kvHeads > 0,
   }),
   pipeline: (root, dtype, cfg) =>
-    createRmsNormPipeline(root, elemFor(dtype), cfg.vec4, cfg.subgroups),
+    createRmsNormPipeline(root, elemFor(dtype), cfg.vec4, cfg.subgroups, cfg.qkv),
   encode: ({ node, attrs, cfg, pipeline, inputs, out, ctx }) => {
     const dtype = node.shape.dtype;
-    const hasResidual = inputs.length > 2;
+    // Inputs: x, weight, then the residual and kWeight when given.
+    const { qkv } = cfg;
+    const hasResidual = inputs.length > (qkv ? 3 : 2);
+    const dummy = ctx.dummy(floatDtype(dtype));
     return [
       rmsNormHandle(
         ctx.root,
@@ -122,13 +133,19 @@ export const rmsNormSpec = defineSpec({
           weightLen: node.pending!.inputs[1]!.shape.elems,
           hasResidual: hasResidual ? 1 : 0,
           outScale: attrs.outScale,
+          normScale: attrs.normScale,
+          rowGroups: qkv ? node.shape.dims![1]! / attrs.group : 0,
+          qGroups: attrs.qHeads,
+          kGroups: attrs.kvHeads,
           vec4: cfg.vec4,
           subgroups: cfg.subgroups,
+          qkv,
         },
         {
           x: narrowFloat(inputs[0]!, dtype),
           weight: narrowFloat(inputs[1]!, dtype),
-          residual: hasResidual ? narrowFloat(inputs[2]!, dtype) : ctx.dummy(floatDtype(dtype)),
+          residual: hasResidual ? narrowFloat(inputs[2]!, dtype) : dummy,
+          kWeight: qkv ? narrowFloat(inputs[inputs.length - 1]!, dtype) : dummy,
           out: narrowFloat(out, dtype),
         },
         elemFor(dtype),

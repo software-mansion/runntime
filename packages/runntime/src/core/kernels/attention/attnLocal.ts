@@ -5,7 +5,9 @@
  *
  *  for distance j, then softmax over the keys and a weighted sum of their
  *  values. rel [window, heads·headDim] holds one bias row per distance, and
- *  qScale [headDim] scales each column of q.
+ *  qScale [headDim] scales each column of q. The softplus variant scales it
+ *  by qScaleSoftplus · softplus(qScale) instead, worked out once per
+ *  workgroup.
  *
  *  One workgroup per (row, head). Each lane takes vec4 words of the head and
  *  adds its share of every score to workgroup memory; one lane per key then
@@ -28,7 +30,7 @@ const LANES = 32;
 /** Most keys a query sees: one lane adds up each key's score. */
 export const ATTN_LOCAL_MAX_WINDOW = LANES;
 
-const Dims = d.struct({ rows: d.u32, kScale: d.f32, softcap: d.f32 });
+const Dims = d.struct({ rows: d.u32, kScale: d.f32, softcap: d.f32, qScaleSoftplus: d.f32 });
 
 const makeLayout = (elem: Elem) =>
   tgpu.bindGroupLayout({
@@ -53,10 +55,15 @@ export interface AttnLocalCfg {
   heads: number;
   headDim: number;
   window: number;
+  /** qScale holds raw scales, put through qScaleSoftplus · softplus. */
+  softplus: boolean;
 }
 
+/** Past this torch's softplus returns its input, and exp would overflow f32. */
+const SOFTPLUS_THRESHOLD = 20;
+
 function makeKernel(cfg: AttnLocalCfg, elem: Elem) {
-  const { heads, window } = cfg;
+  const { heads, window, softplus } = cfg;
   const L = layoutFor(elem);
   const store = elem.vec4;
   const words = cfg.headDim / 4;
@@ -64,6 +71,7 @@ function makeKernel(cfg: AttnLocalCfg, elem: Elem) {
   const rowWords = 3 * width;
   const shares = tgpu.workgroupVar(d.arrayOf(d.f32, window * LANES));
   const scores = tgpu.workgroupVar(d.arrayOf(d.f32, window));
+  const qScales = tgpu.workgroupVar(d.arrayOf(d.vec4f, softplus ? words : 1));
   return tgpu.computeFn({
     in: { wid: d.builtin.workgroupId, lid: d.builtin.localInvocationId },
     workgroupSize: [LANES],
@@ -78,13 +86,27 @@ function makeKernel(cfg: AttnLocalCfg, elem: Elem) {
     const tid = lid.x;
     const qBase = t * rowWords + h * words;
 
+    if (softplus) {
+      for (let w = tid; w < words; w += LANES) {
+        const s = L.$.qScale[w]!;
+        const soft = std.log(d.vec4f(1) + std.exp(s));
+        qScales.$[w] =
+          D.qScaleSoftplus * std.select(soft, s, std.gt(s, d.vec4f(SOFTPLUS_THRESHOLD)));
+      }
+      std.workgroupBarrier();
+    }
+
     for (let j = d.u32(0); j < window; j++) {
       let s = d.f32(0);
       if (j <= t) {
         const kBase = (t - j) * rowWords + width + h * words;
         const rBase = j * width + h * words;
         for (let w = tid; w < words; w += LANES) {
-          const q = d.vec4f(L.$.qkv[qBase + w]!) * L.$.qScale[w]!;
+          let scale = d.vec4f(L.$.qScale[w]!);
+          if (softplus) {
+            scale = d.vec4f(qScales.$[w]!);
+          }
+          const q = d.vec4f(L.$.qkv[qBase + w]!) * scale;
           const k = d.vec4f(L.$.qkv[kBase + w]!) * D.kScale + L.$.rel[rBase + w]!;
           s += std.dot(q, k);
         }
@@ -124,7 +146,7 @@ function makeKernel(cfg: AttnLocalCfg, elem: Elem) {
 
 const kernels = new Map<string, ReturnType<typeof makeKernel>>();
 function kernelFor(cfg: AttnLocalCfg, elem: Elem): ReturnType<typeof makeKernel> {
-  const key = `${elem.key}:${cfg.heads}:${cfg.headDim}:${cfg.window}`;
+  const key = `${elem.key}:${cfg.heads}:${cfg.headDim}:${cfg.window}:${cfg.softplus}`;
   let k = kernels.get(key);
   if (!k) {
     k = makeKernel(cfg, elem);
@@ -140,12 +162,12 @@ export function createAttnLocalPipeline(root: TgpuRoot, cfg: AttnLocalCfg, elem:
 export function attnLocalHandle(
   root: TgpuRoot,
   pipeline: ReturnType<typeof createAttnLocalPipeline>,
-  args: { rows: number; heads: number; kScale: number; softcap: number },
+  args: { rows: number; heads: number; kScale: number; softcap: number; qScaleSoftplus: number },
   buffers: { qkv: FloatBuffer; rel: F32Buffer; qScale: F32Buffer; out: FloatBuffer },
   elem: Elem = F32_ELEM,
 ): KernelHandle {
-  const { rows, kScale, softcap } = args;
-  const dims = cachedUniform(root, Dims, { rows, kScale, softcap });
+  const { rows, kScale, softcap, qScaleSoftplus } = args;
+  const dims = cachedUniform(root, Dims, { rows, kScale, softcap, qScaleSoftplus });
   const bindGroup = cachedBindGroup(root, layoutFor(elem), { ...buffers, dims });
   // One workgroup per (row, head).
   return makeHandle(pipeline, 'attnLocal', bindGroup, rows * args.heads);

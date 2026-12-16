@@ -1,9 +1,12 @@
 /** RMSNorm in one dispatch: x · rsqrt(mean(x²) + eps) · weight. One
  *  workgroup per row. With a residual and an output scale it computes
- *  (residual + norm(x)) · scale, a post-norm block in the same dispatch.
+ *  (residual + norm(x) · normScale) · scale, a post-norm block in the same
+ *  dispatch.
  *  The weight is read at (row·cols + j) mod weightLen, so a weight longer
  *  than a row tiles across rows: per-head norms over a [T, heads·d] slab run
- *  as rows of d, each head with its own slice.
+ *  as rows of d, each head with its own slice. The qkv variant runs rows
+ *  that are the heads of fused q | k | v rows, rowGroups to a row: the first
+ *  qGroups take `weight`, the next kGroups `kWeight`, the rest no weight.
  *
  *  Each thread sums x² over its share of the row, in vec4 when cols % 4 == 0.
  *  With subgroups the workgroup is one 32-lane subgroup and subgroupAdd adds
@@ -32,6 +35,10 @@ const Dims = d.struct({
   weightLen: d.u32,
   hasResidual: d.u32,
   outScale: d.f32,
+  normScale: d.f32,
+  rowGroups: d.u32,
+  qGroups: d.u32,
+  kGroups: d.u32,
 });
 
 const TREE_STRIDES = Array.from(
@@ -63,6 +70,7 @@ const makeLayout = <T extends Elem['scalar'] | Elem['vec4']>(t: T) =>
     x: { storage: d.arrayOf(t), access: 'readonly' },
     weight: { storage: d.arrayOf(t), access: 'readonly' },
     residual: { storage: d.arrayOf(t), access: 'readonly' }, // dead when hasResidual=0
+    kWeight: { storage: d.arrayOf(t), access: 'readonly' }, // dead outside the qkv variant
     out: { storage: d.arrayOf(t), access: 'mutable' },
     dims: { uniform: Dims },
   });
@@ -81,7 +89,7 @@ function layoutsFor(elem: Elem): Layouts {
   return l;
 }
 
-function makeVariant(elem: Elem, vec4: boolean, subgroups: boolean) {
+function makeVariant(elem: Elem, vec4: boolean, subgroups: boolean, qkv: boolean) {
   const { scalar: S, vec4: V } = layoutsFor(elem);
   const storeScalar = elem.scalar;
   const storeVec4 = elem.vec4;
@@ -119,11 +127,32 @@ function makeVariant(elem: Elem, vec4: boolean, subgroups: boolean) {
     const total = subgroups ? std.subgroupAdd(sumSq) : treeSum(sumSq, tid);
     const inv = std.inverseSqrt(total / d.f32(D.cols) + D.eps);
 
+    // The weight of this row: 0 `weight`, 1 `kWeight`, 2 none.
+    let which = d.u32(0);
+    if (qkv) {
+      const head = row % D.rowGroups;
+      if (head >= D.qGroups + D.kGroups) {
+        which = 2;
+      } else if (head >= D.qGroups) {
+        which = 1;
+      }
+    }
+
     if (vec4) {
       const base = row * words;
       const weightWords = D.weightLen >>> 2;
       for (let i = tid; i < words; i += wg) {
+        // One expression, weight read inline: holding the weight in a
+        // variable first changes the rounding by an ulp on Metal.
         let v = d.vec4f(V.$.x[base + i]!) * inv * d.vec4f(V.$.weight[(base + i) % weightWords]!);
+        if (qkv) {
+          if (which === 1) {
+            v = d.vec4f(V.$.x[base + i]!) * inv * d.vec4f(V.$.kWeight[(base + i) % weightWords]!);
+          } else if (which === 2) {
+            v = d.vec4f(V.$.x[base + i]!) * inv;
+          }
+        }
+        v *= D.normScale;
         if (D.hasResidual > 0) {
           v += d.vec4f(V.$.residual[base + i]!);
         }
@@ -133,6 +162,14 @@ function makeVariant(elem: Elem, vec4: boolean, subgroups: boolean) {
       const base = row * D.cols;
       for (let j = tid; j < D.cols; j += wg) {
         let v = d.f32(S.$.x[base + j]!) * inv * d.f32(S.$.weight[(base + j) % D.weightLen]!);
+        if (qkv) {
+          if (which === 1) {
+            v = d.f32(S.$.x[base + j]!) * inv * d.f32(S.$.kWeight[(base + j) % D.weightLen]!);
+          } else if (which === 2) {
+            v = d.f32(S.$.x[base + j]!) * inv;
+          }
+        }
+        v *= D.normScale;
         if (D.hasResidual > 0) {
           v += d.f32(S.$.residual[base + j]!);
         }
@@ -148,11 +185,12 @@ export function rmsNormVariant(
   elem: Elem,
   vec4: boolean,
   subgroups: boolean,
+  qkv: boolean,
 ): ReturnType<typeof makeVariant> {
-  const key = `${elem.key}:${vec4}:${subgroups}`;
+  const key = `${elem.key}:${vec4}:${subgroups}:${qkv}`;
   let v = variants.get(key);
   if (!v) {
-    v = makeVariant(elem, vec4, subgroups);
+    v = makeVariant(elem, vec4, subgroups, qkv);
     variants.set(key, v);
   }
   return v;
@@ -163,8 +201,11 @@ export function createRmsNormPipeline(
   elem: Elem = F32_ELEM,
   vec4 = false,
   subgroups = false,
+  qkv = false,
 ) {
-  return root.createComputePipeline({ compute: rmsNormVariant(elem, vec4, subgroups).kernel });
+  return root.createComputePipeline({
+    compute: rmsNormVariant(elem, vec4, subgroups, qkv).kernel,
+  });
 }
 
 export function rmsNormHandle(
@@ -177,15 +218,38 @@ export function rmsNormHandle(
     weightLen: number;
     hasResidual: number;
     outScale: number;
+    normScale: number;
+    rowGroups: number;
+    qGroups: number;
+    kGroups: number;
     vec4: boolean;
     subgroups: boolean;
+    qkv: boolean;
   },
-  buffers: { x: FloatBuffer; weight: FloatBuffer; residual: FloatBuffer; out: FloatBuffer },
+  buffers: {
+    x: FloatBuffer;
+    weight: FloatBuffer;
+    residual: FloatBuffer;
+    kWeight: FloatBuffer;
+    out: FloatBuffer;
+  },
   elem: Elem = F32_ELEM,
 ): KernelHandle {
-  const { rows, cols, eps, weightLen, hasResidual, outScale } = args;
-  const dims = cachedUniform(root, Dims, { rows, cols, eps, weightLen, hasResidual, outScale });
-  const { layout } = rmsNormVariant(elem, args.vec4, args.subgroups);
+  const { rows, cols, eps, weightLen, hasResidual, outScale, normScale } = args;
+  const { rowGroups, qGroups, kGroups } = args;
+  const dims = cachedUniform(root, Dims, {
+    rows,
+    cols,
+    eps,
+    weightLen,
+    hasResidual,
+    outScale,
+    normScale,
+    rowGroups,
+    qGroups,
+    kGroups,
+  });
+  const { layout } = rmsNormVariant(elem, args.vec4, args.subgroups, args.qkv);
   const bindGroup = cachedBindGroup(root, layout, { ...buffers, dims });
   // One workgroup per row.
   return makeHandle(pipeline, 'rmsNorm', bindGroup, args.rows);

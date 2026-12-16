@@ -108,7 +108,8 @@ function rope(
   };
 }
 
-/** Local attention as the EmbeddingGemma 2 audio tower runs it. */
+/** Local attention on EmbeddingGemma 2 audio shapes. With `softplus`, q's
+ *  scale goes through the softplus, as the tower runs it. */
 function local(
   name: string,
   t: number,
@@ -116,6 +117,7 @@ function local(
   headDim: number,
   window: number,
   dtype: Float,
+  softplus = false,
 ): AbCase {
   return {
     name,
@@ -127,14 +129,18 @@ function local(
       const qkv = randMat(version, t, 3 * heads * headDim, dtype);
       const rel = randMat(version, window, heads * headDim);
       const qScale = randMat(version, 1, headDim);
-      return () =>
+      const call = () =>
         localAttention(qkv, rel, qScale, {
           heads,
           headDim,
           window,
           kScale: Math.log1p(Math.E) / Math.LN2,
           softcap: 50,
+          qScaleSoftplus: softplus ? headDim ** -0.5 / Math.LN2 : undefined,
         });
+      // Built once here, so a base that drops the softplus skips the case.
+      if (softplus && call().pending!.attrs!.length < 6) throw new Error('no qScaleSoftplus');
+      return call;
     },
   };
 }
@@ -318,6 +324,7 @@ abSuite('attention', [
     'f32',
   ),
   local('localAttention f16, EmbeddingGemma 2 audio 30 s', 750, 8, 128, 12, 'f16'),
+  local('localAttention softplus f16, EmbeddingGemma 2 audio 30 s', 750, 8, 128, 12, 'f16', true),
 
   rope('rope, privacy-filter q [512,896] hd 64', 512, 896, 64, 'f32'),
   rope('rope f16, Moonshine-tiny [200,288] hd 36', 200, 288, 36, 'f16'),

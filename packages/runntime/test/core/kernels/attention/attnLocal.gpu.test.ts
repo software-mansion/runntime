@@ -19,7 +19,15 @@ interface Case {
   kScale?: number;
   softcap?: number;
   dtype?: 'f32' | 'f16';
+  /** qScale holds raw scales s, and q's column i is scaled by
+   *  qScaleSoftplus · softplus(s_i). */
+  qScaleSoftplus?: number;
+  /** Added to every raw scale, to reach softplus's linear range. */
+  qScaleShift?: number;
 }
+
+/** torch's softplus: x itself past 20. */
+const softplus = (x: number) => (x > 20 ? x : Math.log1p(Math.exp(x)));
 
 /** Local attention from its definition, in f64: row t of head h scores the
  *  key j rows back as cap · tanh(Σ_d q_d · qScale_d · (k_d · kScale + rel_j,d) / cap)
@@ -28,7 +36,7 @@ function localAttentionRef(
   qkv: Float32Array,
   rel: Float32Array,
   qScale: Float32Array,
-  c: Required<Omit<Case, 'name' | 'dtype'>>,
+  c: Required<Omit<Case, 'name' | 'dtype' | 'qScaleSoftplus' | 'qScaleShift'>>,
 ): Float64Array {
   const { rows, heads, headDim, window, kScale, softcap } = c;
   const width = heads * headDim;
@@ -66,23 +74,26 @@ function localAttentionRef(
 
 async function check(c: Case): Promise<void> {
   const { rows, heads, headDim, window, kScale = 1, softcap = 50, dtype = 'f32' } = c;
+  const { qScaleSoftplus, qScaleShift = 0 } = c;
   const width = heads * headDim;
   // The reference sees the f16-rounded qkv the kernel reads; rel and qScale
   // are f32 in both dtypes.
   const qkv =
     dtype === 'f16' ? roundF16(randomF32(rows * 3 * width, 1)) : randomF32(rows * 3 * width, 1);
   const rel = randomF32(window * width, 2);
-  const qScale = randomF32(headDim, 3);
+  const qScale = randomF32(headDim, 3).map((v) => v + qScaleShift);
+  const scales =
+    qScaleSoftplus === undefined ? qScale : qScale.map((v) => qScaleSoftplus * softplus(v));
   const got = await toArray(
     localAttention(
       upload(root, qkv, { ...matrix(rows, 3 * width), dtype }),
       upload(root, rel, matrix(window, width)),
       upload(root, qScale, matrix(1, headDim)),
-      { heads, headDim, window, kScale, softcap },
+      { heads, headDim, window, kScale, softcap, qScaleSoftplus },
     ),
     ex,
   );
-  const want = localAttentionRef(qkv, rel, qScale, {
+  const want = localAttentionRef(qkv, rel, scales, {
     rows,
     heads,
     headDim,
@@ -171,6 +182,43 @@ describe('attnLocal kernel', () => {
       headDim: 4,
       window: 5,
       dtype: 'f16',
+    },
+    // softplus: qScaleSoftplus set. EmbeddingGemma 2's multiplier is
+    // headDim^-½ / ln 2.
+    {
+      name: 'softplus q scale, EmbeddingGemma 2 audio layer',
+      rows: 50,
+      heads: 8,
+      headDim: 128,
+      window: 12,
+      kScale: GEMMA_K_SCALE,
+      qScaleSoftplus: 128 ** -0.5 / Math.LN2,
+    },
+    {
+      name: 'softplus q scale, a head wider than the lanes',
+      rows: 7,
+      heads: 1,
+      headDim: 136,
+      window: 4,
+      qScaleSoftplus: 0.5,
+    },
+    {
+      name: 'softplus q scale past 20, where softplus is the scale itself',
+      rows: 5,
+      heads: 2,
+      headDim: 8,
+      window: 3,
+      qScaleSoftplus: 0.01,
+      qScaleShift: 100,
+    },
+    {
+      name: 'f16, softplus q scale',
+      rows: 9,
+      heads: 3,
+      headDim: 4,
+      window: 5,
+      dtype: 'f16',
+      qScaleSoftplus: 0.5,
     },
   ])('$name', async (c, ctx) => {
     if (c.dtype === 'f16') requireFeature(ctx, root, 'shader-f16');

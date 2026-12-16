@@ -386,6 +386,14 @@ describe('localAttention', () => {
     expect(c.pending?.attrs).toEqual([2, HD, 3, 1, 50]);
   });
 
+  it('carries the softplus multiplier of qScale last', () => {
+    const c = localAttention(input([5, 48]), input([3, 16]), input([HD]), {
+      ...local,
+      qScaleSoftplus: 0.25,
+    });
+    expect(c.pending?.attrs).toEqual([2, HD, 3, 1, 50, 0.25]);
+  });
+
   it.each([
     {
       name: 'a qkv that is not 3·heads·headDim wide',
@@ -410,6 +418,11 @@ describe('localAttention', () => {
       error: /headDim 6 a multiple of 4/,
     },
     { name: 'a zero softcap', opts: { softcap: 0 }, error: /softcap must be positive/ },
+    {
+      name: 'a NaN softplus multiplier',
+      opts: { qScaleSoftplus: NaN },
+      error: /qScaleSoftplus must be finite, got NaN/,
+    },
   ])(
     'rejects $name',
     ({ qkv = input([5, 48]), rel = input([3, 16]), qScale = input([HD]), opts = {}, error }) => {

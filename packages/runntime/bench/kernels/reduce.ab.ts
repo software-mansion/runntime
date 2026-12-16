@@ -39,6 +39,31 @@ const rmsNorm = (name: string, m: number, n: number, dtype: Float) =>
     return () => version.lib.rmsNorm(x, w, 1e-5);
   });
 
+/** Per-head norms over fused q | k | v rows of `heads` heads of `headDim`,
+ *  EmbeddingGemma 2's way: q_norm on the q heads, k_norm on the kv heads, no
+ *  weight on v. */
+const qkvNorm = (
+  name: string,
+  m: number,
+  heads: number,
+  kvHeads: number,
+  headDim: number,
+  dtype: Float,
+) =>
+  rows(name, m, (heads + 2 * kvHeads) * headDim, dtype, (version, x) => {
+    const w = randMat(version, 1, headDim, dtype);
+    const kWeight = randMat(version, 1, headDim, dtype);
+    const call = () =>
+      version.lib.rmsNorm(x, w, 1e-6, {
+        group: headDim,
+        qkv: { kWeight, qHeads: heads, kvHeads },
+      });
+    // Built once here, so a base without qkv, which carries no heads in its
+    // attrs, skips the case.
+    if (call().pending!.attrs!.length < 5) throw new Error('rmsNorm takes no qkv');
+    return call;
+  });
+
 /** Reverb's sampler: `blocks` codebooks of 1025 logits per row, then 2 padding
  *  columns. The last logit of each codebook is the mask, which the argmax
  *  skips. With `held`, also the log-probability of each slot's held code, as
@@ -124,6 +149,23 @@ abSuite('reduce', [
   rmsNorm('rmsNorm scalar f16, odd width [512,642]', 512, 642, 'f16'),
   noSubgroups(rmsNorm('rmsNorm, privacy-filter [512,640]', 512, 640, 'f32')),
   noSubgroups(rmsNorm('rmsNorm scalar, odd width [512,642]', 512, 642, 'f32')),
+  // qkv: q, k and v heads with their own weights.
+  qkvNorm(
+    'rmsNorm qkv f16, EmbeddingGemma 2 sliding layer [512, 3+2+2 heads of 256]',
+    512,
+    3,
+    2,
+    256,
+    'f16',
+  ),
+  qkvNorm(
+    'rmsNorm qkv, EmbeddingGemma 2 vision [2304, 12+12+12 heads of 64]',
+    2304,
+    12,
+    12,
+    64,
+    'f32',
+  ),
 
   rows('groupNorm 1 group, Moonshine stem [500,288]', 500, 288, 'f32', (version, x) => {
     const w = randMat(version, 1, 288);

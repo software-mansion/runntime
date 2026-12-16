@@ -140,12 +140,12 @@ describe('rmsNorm', () => {
     const weight = input([8]);
     const c = rmsNorm(x, weight, 1e-5);
     expect(c.shape).toEqual(meta([4, 8]));
-    // attrs: group, scale
+    // attrs: group, scale, normScale, qHeads, kvHeads
     expect(c.pending).toMatchObject({
       op: 'rmsNorm',
       scalar: 1e-5,
       inputs: [x, weight],
-      attrs: [8, 1],
+      attrs: [8, 1, 1, 0, 0],
     });
   });
 
@@ -161,14 +161,31 @@ describe('rmsNorm', () => {
   ])('normalizes runs of group columns, with $name', ({ weight }) => {
     const c = rmsNorm(x, input(weight), 1e-6, { group: 4 });
     expect(c.shape).toEqual(meta([4, 8]));
-    expect(c.pending?.attrs).toEqual([4, 1]);
+    expect(c.pending?.attrs).toEqual([4, 1, 1, 0, 0]);
   });
 
   it('adds a residual and scales the sum', () => {
     const weight = input([8]);
     const residual = input([4, 8]);
-    const c = rmsNorm(x, weight, 1e-6, { residual, scale: 0.5 });
-    expect(c.pending).toMatchObject({ inputs: [x, weight, residual], attrs: [8, 0.5] });
+    const c = rmsNorm(x, weight, 1e-6, { residual, scale: 0.5, normScale: 2 });
+    expect(c.pending).toMatchObject({
+      inputs: [x, weight, residual],
+      attrs: [8, 0.5, 2, 0, 0],
+    });
+  });
+
+  // Rows of 2 q heads, 1 k head and 1 v head of 2.
+  it('norms q and k heads with their own weights, kWeight last', () => {
+    const [weight, kWeight, residual] = [input([2]), input([2]), input([4, 8])];
+    const c = rmsNorm(x, weight, 1e-6, {
+      group: 2,
+      residual,
+      qkv: { kWeight, qHeads: 2, kvHeads: 1 },
+    });
+    expect(c.pending).toMatchObject({
+      inputs: [x, weight, residual, kWeight],
+      attrs: [2, 1, 1, 2, 1],
+    });
   });
 
   it.each([
@@ -202,6 +219,30 @@ describe('rmsNorm', () => {
       name: 'an f16 residual on f32',
       opts: { residual: input([4, 8], 'f16') },
       error: /residual must be f32/,
+    },
+    {
+      name: 'qkv with more heads than a row holds',
+      weight: input([2]),
+      opts: { group: 2, qkv: { kWeight: input([2]), qHeads: 3, kvHeads: 2 } },
+      error: /at most 4 heads in a row/,
+    },
+    {
+      name: 'qkv with no k heads',
+      weight: input([2]),
+      opts: { group: 2, qkv: { kWeight: input([2]), qHeads: 2, kvHeads: 0 } },
+      error: /kvHeads 0 positive/,
+    },
+    {
+      name: 'qkv with a weight a slice per run',
+      weight: input([8]),
+      opts: { group: 2, qkv: { kWeight: input([2]), qHeads: 2, kvHeads: 1 } },
+      error: /qkv needs a f32 weight of 2 elems, got \(8,f32\)/,
+    },
+    {
+      name: 'qkv with an f16 kWeight on f32',
+      weight: input([2]),
+      opts: { group: 2, qkv: { kWeight: input([2], 'f16'), qHeads: 2, kvHeads: 1 } },
+      error: /qkv needs a f32 kWeight of 2 elems, got \(2,f16\)/,
     },
   ])('rejects $name', ({ x: xIn = x, weight = input([8]), eps = 1e-6, opts, error }) => {
     expect(() => rmsNorm(xIn, weight, eps, opts)).toThrow(error);
