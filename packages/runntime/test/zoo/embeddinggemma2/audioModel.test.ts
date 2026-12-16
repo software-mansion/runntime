@@ -6,6 +6,9 @@ import {
   memoryStateDict,
 } from '../../../src/core/weights/safetensors.ts';
 import { EmbeddingGemma2AudioModel } from '../../../src/zoo/embeddinggemma2/audioModel.ts';
+import { input } from '../../core/graph/values.ts';
+import { standInWeights } from '../attentionScales.ts';
+import { nodeReading } from '../graphNodes.ts';
 import { stackedParts } from '../stackedParts.ts';
 import { AUDIO, audioFile } from './towerCheckpoints.ts';
 
@@ -90,5 +93,38 @@ describe('EmbeddingGemma2AudioModel', () => {
     });
     const positions = model.audio_tower.relative_positions.table;
     expect(positions.shape.dtype).toBe('f32');
+  });
+});
+
+describe('EmbeddingGemma2AudioModel forward', () => {
+  /** The model on stand-in weights and its output for 16 mel frames. */
+  const forward = () => {
+    const model = standInWeights(new EmbeddingGemma2AudioModel(AUDIO));
+    return { model, out: model.forward(input([1, 16, AUDIO.mels])) };
+  };
+
+  // HF adds each feed-forward half to the residual times residual_weight,
+  // after its post norm.
+  it('scales both feed-forward outputs by the residual weight', () => {
+    expect(AUDIO.residualWeight).not.toBe(1);
+    const { model, out } = forward();
+    for (const layer of model.audio_tower.layers.items) {
+      for (const ff of [layer.feed_forward1, layer.feed_forward2]) {
+        // attrs: group, scale, normScale.
+        const node = nodeReading('rmsNorm', ff.post_layer_norm.weight.value, 1, out);
+        expect(node.attrs![2]).toBe(AUDIO.residualWeight);
+      }
+    }
+  });
+
+  // HF scales q by headDim^-½ / softplus(0) · softplus(per_dim_scale), and
+  // softplus(0) = ln 2.
+  it('scales q by headDim^-½ / ln 2 before the per-column softplus', () => {
+    const { model, out } = forward();
+    for (const layer of model.audio_tower.layers.items) {
+      const node = nodeReading('localAttention', layer.self_attn.per_dim_scale.value, 2, out);
+      // attrs: heads, headDim, window, kScale, softcap, qScaleSoftplus.
+      expect(node.attrs![5]! * Math.LN2).toBeCloseTo(AUDIO.headDim ** -0.5, 12);
+    }
   });
 });

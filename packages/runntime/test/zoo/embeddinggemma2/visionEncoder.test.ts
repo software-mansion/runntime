@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { patchGrid } from '../../../src/zoo/embeddinggemma2/visionEncoder.ts';
+import { patchGrid, positionRows } from '../../../src/zoo/embeddinggemma2/visionEncoder.ts';
 
 const PATCH = 16;
 const POOL = 3;
@@ -42,5 +42,16 @@ describe('patchGrid', () => {
     expect(() => patchGrid(0, 10, 280, PATCH, POOL)).toThrow(
       expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
     );
+  });
+});
+
+describe('positionRows', () => {
+  // HF's position_embedding_table is [2, positions, hidden]; read as one
+  // [2 · positions, hidden] table, the y rows start at positions.
+  it('gives each patch its column, and positions plus its row', () => {
+    expect(positionRows(3, 2, 8)).toEqual({
+      xs: Float32Array.of(0, 1, 2, 0, 1, 2),
+      ys: Float32Array.of(8, 8, 8, 9, 9, 9),
+    });
   });
 });
