@@ -113,7 +113,7 @@ export interface CaseResult {
 /** A time in µs: no decimals from 100 up, where the decimal is noise. */
 const formatTime = (x: number) => (x >= 100 ? x.toFixed(0) : x.toFixed(1));
 /** A fraction as a signed percent: 0.673 → '+67.3%'. */
-const formatPercent = (x: number) => `${x > 0 ? '+' : ''}${(x * 100).toFixed(1)}%`;
+export const formatPercent = (x: number) => `${x > 0 ? '+' : ''}${(x * 100).toFixed(1)}%`;
 
 type Measured = CaseResult & { comparison: Comparison };
 
@@ -148,7 +148,9 @@ const noteCells = (r: CaseResult) =>
 /** The cells of one case, a column each. */
 export const caseCells = (r: CaseResult) => (r.comparison ? cells(r as Measured) : noteCells(r));
 
-const markdownRow = (c: readonly string[]) => `|${c.map((s) => (s ? ` ${s} ` : ' ')).join('|')}|`;
+/** A row of a markdown table. */
+export const markdownRow = (c: readonly string[]) =>
+  `|${c.map((s) => (s ? ` ${s} ` : ' ')).join('|')}|`;
 
 /** The report as a markdown table for the pull request, one row per case. */
 export function formatTable(results: readonly CaseResult[]): string {

@@ -25,6 +25,13 @@ const REPO = at('../../../..');
  *  dependencies, and the result files once they ran. */
 const DIR = benchDir(process.env.RUNNTIME_BENCH_DIR, homedir(), REPO);
 
+/** Set by `bench:ab model`: the `src` a run measures in place of this
+ *  checkout's, and the directory its result goes to. */
+const { RUNNTIME_BENCH_SRC: SRC, RUNNTIME_BENCH_OUT: OUT } = process.env;
+if (Boolean(SRC) !== Boolean(OUT)) {
+  throw new Error('RUNNTIME_BENCH_SRC and RUNNTIME_BENCH_OUT are set together, by bench:ab model');
+}
+
 const [chip] = cpus();
 if (!chip) throw new Error('the machine reports no CPU');
 
@@ -48,7 +55,7 @@ export default defineConfig({
     alias: {
       // What a benchmark imports from this checkout: the base and the library.
       '@bench': at('..'),
-      '@runntime': at('../../src'),
+      '@runntime': SRC || at('../../src'),
     },
     // A benchmark's own copy would be a second TypeGPU next to the library's.
     dedupe: ['typegpu'],
@@ -83,6 +90,7 @@ export default defineConfig({
           commit: git('rev-parse', '--short', 'HEAD'),
           dirty: changed !== '',
           hide: pathSpellings({ [DIR]: '<bench>', [REPO]: '<repo>', [homedir()]: '~' }),
+          out: OUT || undefined,
         }),
       },
     },
