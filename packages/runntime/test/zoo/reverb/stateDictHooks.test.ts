@@ -119,7 +119,9 @@ describe('transformReverbStateDict', () => {
     const sd = await checkpoint(dtype, release());
     const before = new Map(sd.tensors);
     transformReverbStateDict(sd, '', CFG);
-    expect([...sd.tensors.keys()].sort()).toEqual([...KEPT, ...MAPPED].sort());
+    expect([...sd.tensors.keys()].sort()).toEqual(
+      ['codebook_layer_offsets', ...KEPT, ...MAPPED].sort(),
+    );
     for (const name of KEPT) expect(sd.tensors.get(name)).toBe(before.get(name));
     const get = (name: string) => contents(sd.tensors.get(name)!);
 

@@ -169,6 +169,9 @@ export class ReverbModel extends nn.Module<[Value, ReverbCall], Value> {
     this.audio_heads = projection(cfg.hidden, cfg.codebooks * cfg.codes);
   }
 
+  /** Each codebook's offset into audio_embeddings is fixed at codebook·codes. */
+  override readonly ignoredTensors = ['codebook_layer_offsets'];
+
   override transformStateDict(sd: LazyStateDict, prefix: string): void {
     transformReverbStateDict(sd, prefix, this.cfg);
   }

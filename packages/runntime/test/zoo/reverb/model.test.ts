@@ -44,7 +44,7 @@ describe('ReverbModel', () => {
     expect(chunks).toEqual(onceInFileOrder(chunks));
   });
 
-  it('loads the release file without a warning: its hook drops the tensor it never reads', async () => {
+  it('loads the release file without a warning: it lists the tensor it never reads in ignoredTensors', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await chunksFetched(new ReverbModel(cfg), hostedFile(), 8192);
     expect(warn).not.toHaveBeenCalled();

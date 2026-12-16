@@ -1,8 +1,7 @@
 /** Derives what a Reverb release checkpoint stores differently from
  *  ReverbModel's parameters, as lazy tensors; nothing is fetched here. Every
  *  other tensor binds under its own name, since the modules are named like
- *  the checkpoint. `codebook_layer_offsets`, which the model never reads, is
- *  dropped.
+ *  the checkpoint.
  *
  *  The audio heads are centered per codebook. */
 
@@ -53,9 +52,6 @@ export function transformReverbStateDict(
   };
   const put = (name: string, t: LazyTensor) => sd.tensors.set(q(name), t);
   const { codebooks, codes, hidden } = cfg;
-
-  // Each codebook's offset into audio_embeddings is fixed at codebook·codes.
-  sd.tensors.delete(q('codebook_layer_offsets'));
 
   const audioHeads = take('audio_heads.weight');
   if (audioHeads.shape.join() !== `${codebooks * codes},${hidden}`) {
