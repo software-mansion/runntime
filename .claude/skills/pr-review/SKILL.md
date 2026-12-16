@@ -94,7 +94,8 @@ Module and field names match the checkpoint's tensor names, so keys load
 as they are, with no renaming.
 Failure: two overlapping calls corrupt each other. A key-renaming map or
 `transformStateDict` that only exists because a module is named
-differently from the checkpoint. Buffers survive
+differently from the checkpoint, or that deletes a tensor the model never
+reads instead of listing it in `ignoredTensors`. Buffers survive
 `dispose()`. A plain `Error` reaches the app. `coverage.test.ts` fails.
 A model's downloads don't show on the Hub: its repo has no `config.json`,
 or `HOSTED` in `load.ts` doesn't match its URL.
