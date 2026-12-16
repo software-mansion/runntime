@@ -37,6 +37,7 @@ export {
   conv2d,
   convTranspose2d,
   elu,
+  exp,
   gatherRows,
   gatherRowsFrom,
   gelu,

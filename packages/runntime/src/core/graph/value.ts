@@ -66,6 +66,7 @@ export type OpName =
   | 'mulScalar'
   | 'clampScalar'
   | 'tanh'
+  | 'exp'
   | 'gelu'
   | 'silu'
   | 'asinh'

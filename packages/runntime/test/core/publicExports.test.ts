@@ -29,6 +29,7 @@ const PUBLIC_EXPORTS = [
   'eagerTensor',
   'elu',
   'evalValues',
+  'exp',
   'foldBnIntoConv',
   'fromSafetensors',
   'gatherRows',

@@ -68,6 +68,13 @@ function makeUnaryVariant(elem: Elem) {
     layout.$.out[i] = store(std.tanh(d.f32(layout.$.x[i]!)));
   });
 
+  const exp = shell(({ gid }) => {
+    'use gpu';
+    const i = flatIndex(gid);
+    if (i >= layout.$.meta.total) return;
+    layout.$.out[i] = store(std.exp(d.f32(layout.$.x[i]!)));
+  });
+
   const geluFn = shell(({ gid }) => {
     'use gpu';
     const i = flatIndex(gid);
@@ -107,6 +114,7 @@ function makeUnaryVariant(elem: Elem) {
     mulScalar,
     clampScalar,
     tanh,
+    exp,
     gelu: geluFn,
     asinh,
     silu,
@@ -141,6 +149,9 @@ export function createClampScalarPipeline(root: TgpuRoot, elem: Elem = F32_ELEM)
 }
 export function createTanhPipeline(root: TgpuRoot, elem: Elem = F32_ELEM) {
   return root.createComputePipeline({ compute: unaryVariant(elem).tanh });
+}
+export function createExpPipeline(root: TgpuRoot, elem: Elem = F32_ELEM) {
+  return root.createComputePipeline({ compute: unaryVariant(elem).exp });
 }
 export function createGeluPipeline(root: TgpuRoot, elem: Elem = F32_ELEM) {
   return root.createComputePipeline({ compute: unaryVariant(elem).gelu });

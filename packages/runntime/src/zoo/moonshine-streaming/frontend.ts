@@ -5,12 +5,12 @@
  *      → causal conv1 k=5 s=2 (d → 2d) → silu → causal conv2 k=5 s=2 (2d → d)
  *  CMVN (mean-center, divide by RMS, eps 1e-6) is exactly a bias-free
  *  LayerNorm with a weight of ones, a Buffer since the checkpoint has none.
- *  k is the checkpoint's learnable asinh compression scale — a [1] Parameter
- *  holding exp(log_k), broadcast-multiplied before the asinh. Both convs
+ *  k is the checkpoint's learnable asinh compression scale, stored as log_k.
+ *  Both convs
  *  left-pad kernel−1 zeros (causal), so each keeps ceil(T/2) frames; no
  *  activation after conv2. */
 
-import { asinh, layerNorm, mul, nn, silu, type Value } from '../../core/internal.ts';
+import { asinh, exp, layerNorm, mul, nn, silu, type Value } from '../../core/internal.ts';
 import type { MoonshineStreamingConfig } from './config.ts';
 
 const K = 5;
@@ -34,11 +34,11 @@ export function frontendFrames(
 /** CMVN's eps. */
 const CMVN_EPS = 1e-6;
 
-/** The asinh compression: `k` is exp of the checkpoint's `log_k`. */
+/** The asinh compression asinh(exp(log_k) · x). */
 class Compression extends nn.Module {
-  readonly k = new nn.Parameter({ elems: 1, dtype: 'f32', dims: [1] });
+  readonly log_k = new nn.Parameter({ elems: 1, dtype: 'f32', dims: [1] });
   forward(x: Value): Value {
-    return asinh(mul(x, this.k.value));
+    return asinh(mul(x, exp(this.log_k.value)));
   }
 }
 
