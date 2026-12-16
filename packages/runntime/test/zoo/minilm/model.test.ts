@@ -32,7 +32,7 @@ describe('MinilmModel', () => {
     expect(chunks).toEqual(onceInFileOrder(chunks));
   });
 
-  it('loads the hosted file without a warning: it drops the tensors it never reads', async () => {
+  it('loads the hosted file without a warning: it skips the tensors it never reads', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await chunksFetched(new MinilmModel(cfg), hostedFile(), 8192);
     expect(warn).not.toHaveBeenCalled();

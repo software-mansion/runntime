@@ -13,17 +13,12 @@ import {
   nn,
   slice,
   uploadF32,
-  type LazyStateDict,
   type Value,
 } from '../../core/internal.ts';
 import { MINILM_L6, type MinilmConfig } from './config.ts';
 
 /** Rows of BertModel's token-type table; MiniLM reads row 0 only. */
 const TOKEN_TYPES = 2;
-
-/** BertModel tensors the model never reads: the pooler and the position
- *  ids, which are 0 to maxPositions − 1. */
-const UNREAD = ['pooler.dense.weight', 'pooler.dense.bias', 'embeddings.position_ids'];
 
 class MinilmEmbeddings extends nn.Module<
   [readonly number[] | Value, (readonly number[] | Value)?],
@@ -161,6 +156,13 @@ export class MinilmModel extends nn.Module<
 > {
   readonly embeddings: MinilmEmbeddings;
   readonly encoder: MinilmEncoder;
+  /** BertModel tensors the model never reads: the pooler and the position
+   *  ids, which are 0 to maxPositions − 1. */
+  override readonly ignoredTensors = [
+    'pooler.dense.weight',
+    'pooler.dense.bias',
+    'embeddings.position_ids',
+  ];
   constructor(readonly cfg: MinilmConfig = MINILM_L6) {
     super();
     this.embeddings = new MinilmEmbeddings(cfg);
@@ -203,8 +205,5 @@ export class MinilmModel extends nn.Module<
     let h: Value = this.embeddings.forward(ids, lengths);
     for (const layer of this.encoder.layer.items) h = layer.forward(h, segments, maxSegment);
     return h;
-  }
-  override transformStateDict(sd: LazyStateDict, prefix: string): void {
-    for (const name of UNREAD) sd.tensors.delete(prefix ? `${prefix}.${name}` : name);
   }
 }
