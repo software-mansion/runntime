@@ -5,46 +5,37 @@
  *  dropped.
  *
  *  q_norm is tiled over the q heads, k_norm over the kv heads. The audio
- *  heads split into codebooks 0–1 and 2–7, each codebook's rows centered and
- *  each half padded with zero rows to a multiple of 4. */
+ *  heads are centered per codebook. */
 
 import { concatRows, derive, type LazyStateDict, type LazyTensor } from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
-import { COARSE_CODEBOOKS, type ReverbConfig } from './config.ts';
+import type { ReverbConfig } from './config.ts';
 
 const WHAT = 'reverb state dict';
 
-/** Rows of a head over `books` codebooks, padded to a multiple of 4 for the
- *  vec4 matmul. */
-export const headRows = (books: number, codes: number) => Math.ceil((books * codes) / 4) * 4;
-
-/** Codebooks [from, from + books) of the heads [codebooks·codes, hidden],
- *  each centered over its codes, then zero rows up to headRows. */
-function centeredHead(t: LazyTensor, from: number, books: number, cfg: ReverbConfig): LazyTensor {
-  const { codes, hidden, codebooks } = cfg;
-  const rows = headRows(books, codes);
-  return derive(
-    [rows, hidden],
-    [t],
-    ([src]) => {
-      const out = new Float32Array(rows * hidden);
-      const mean = new Float64Array(hidden);
-      for (let b = 0; b < books; b++) {
-        const base = (from + b) * codes * hidden;
-        mean.fill(0);
-        for (let c = 0; c < codes; c++) {
-          for (let i = 0; i < hidden; i++) mean[i]! += src[base + c * hidden + i]!;
-        }
-        for (let i = 0; i < hidden; i++) mean[i]! /= codes;
-        for (let c = 0; c < codes; c++) {
-          const row = (b * codes + c) * hidden;
-          for (let i = 0; i < hidden; i++) out[row + i] = src[base + c * hidden + i]! - mean[i]!;
-        }
+/** The heads [codebooks·codes, hidden] with each codebook's mean row
+ *  subtracted from its rows, in f32. Softmax over a codebook's codes ignores
+ *  that mean, but left in, it rides in every logit and eats f16 precision.
+ *  Only the hosted fp16 file stores its heads centered; the fp32, int8 and
+ *  int4 files we publish do not, so the centering stays here for them. */
+function centeredHeads(t: LazyTensor, { codebooks, codes, hidden }: ReverbConfig): LazyTensor {
+  return derive([codebooks * codes, hidden], [t], ([src]) => {
+    const out = new Float32Array(codebooks * codes * hidden);
+    const mean = new Float64Array(hidden);
+    for (let b = 0; b < codebooks; b++) {
+      const base = b * codes * hidden;
+      mean.fill(0);
+      for (let c = 0; c < codes; c++) {
+        for (let i = 0; i < hidden; i++) mean[i]! += src[base + c * hidden + i]!;
       }
-      return out;
-    },
-    (t.byteLength * books) / codebooks,
-  );
+      for (let i = 0; i < hidden; i++) mean[i]! /= codes;
+      for (let c = 0; c < codes; c++) {
+        const row = base + c * hidden;
+        for (let i = 0; i < hidden; i++) out[row + i] = src[row + i]! - mean[i]!;
+      }
+    }
+    return out;
+  });
 }
 
 const qualify = (prefix: string, name: string): string => (prefix ? `${prefix}.${name}` : name);
@@ -74,11 +65,7 @@ export function transformReverbStateDict(
       `audio_heads.weight has shape [${audioHeads.shape.join(', ')}], expected [${codebooks * codes}, ${hidden}]`,
     );
   }
-  put('audio_heads.coarse.weight', centeredHead(audioHeads, 0, COARSE_CODEBOOKS, cfg));
-  put(
-    'audio_heads.fine.weight',
-    centeredHead(audioHeads, COARSE_CODEBOOKS, codebooks - COARSE_CODEBOOKS, cfg),
-  );
+  put('audio_heads.weight', centeredHeads(audioHeads, cfg));
 
   for (let i = 0; i < cfg.layers; i++) {
     const attn = `llm.layers.${i}.self_attn`;

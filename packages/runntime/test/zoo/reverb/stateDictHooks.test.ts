@@ -109,19 +109,11 @@ const KEPT = [
   'llm.layers.0.mlp.down_proj.weight',
 ];
 
-const MAPPED = [
-  'audio_heads.coarse.weight',
-  'audio_heads.fine.weight',
-  'llm.layers.0.self_attn.qk_norm',
-];
+const MAPPED = ['audio_heads.weight', 'llm.layers.0.self_attn.qk_norm'];
 
 /** Each head row of grid(0, 9, 4) minus its codebook's mean row: −10, 0, 10. */
-const centered = (books: number, padRows: number) => [
-  ...Array.from({ length: books }, () =>
-    [-10, 0, 10].flatMap((v) => Array<number>(4).fill(v)),
-  ).flat(),
-  ...Array<number>(padRows * 4).fill(0),
-];
+const centered = (books: number) =>
+  Array.from({ length: books }, () => [-10, 0, 10].flatMap((v) => Array<number>(4).fill(v))).flat();
 
 describe('transformReverbStateDict', () => {
   it.each(DTYPES)('maps a $dtype release checkpoint', async ({ dtype, type }) => {
@@ -136,9 +128,7 @@ describe('transformReverbStateDict', () => {
       type,
       values: [1, 2, 3, 4, 1, 2, 3, 4, 5, 6, 7, 8],
     });
-    // Two coarse codebooks: 6 rows padded to 8. One fine: 3 padded to 4.
-    expect(await get('audio_heads.coarse.weight')).toEqual({ type: 'f32', values: centered(2, 2) });
-    expect(await get('audio_heads.fine.weight')).toEqual({ type: 'f32', values: centered(1, 1) });
+    expect(await get('audio_heads.weight')).toEqual({ type: 'f32', values: centered(3) });
   });
 
   it.each([8, 4] as const)('leaves the Linears of an int%i checkpoint as stored', async (bits) => {
