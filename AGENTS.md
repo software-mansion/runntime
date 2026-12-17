@@ -25,6 +25,9 @@ reviewing a test, adding a kernel route, fixing a bug or benchmarking, read
 Before writing or reviewing code, comments or docs, read
 [.claude/skills/code-style/SKILL.md](.claude/skills/code-style/SKILL.md).
 
+Before adding a model, a size or a precision to the zoo, read
+[.claude/skills/model-port/SKILL.md](.claude/skills/model-port/SKILL.md).
+
 ## Why it is built this way
 
 - Ops never touch the GPU. An op like `matmul(a, b)` validates shapes and
