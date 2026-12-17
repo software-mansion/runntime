@@ -86,9 +86,9 @@ export function maxAbsDiff(a: ArrayLike<number>, b: ArrayLike<number>): number {
 /** What one kernel A/B run compares. `bench/cli.ts` writes it to
  *  `.bench/run.json`. */
 export interface AbRun {
-  /** The base ref as given, like `main`. */
+  /** The base ref as given, like `origin/main`. */
   base: string;
-  /** The commit of the base. */
+  /** The commit the checkout left the base at. */
   baseCommit: string;
   /** The commit of the checkout. */
   head: string;

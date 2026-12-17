@@ -49,6 +49,8 @@ export interface SourceChange {
 export interface KernelChanges {
   /** The base, as it was named, and the commit the branch left it at. */
   base: string;
+  /** The commit the branch left the base at. */
+  fork: string;
   /** The commit of the branch. */
   head: string;
   /** How many commits the branch has since the base: 0 has no file to list. */
@@ -398,6 +400,13 @@ export function abElsewhere({ run }: KernelAb, branch: KernelChanges): string | 
   return `The kernel A/B is of ${abHead(run)}, the branch is at ${branch.head.slice(0, SHORT)}: it may not be of this branch.`;
 }
 
+/** The warning for a kernel A/B whose A is not the commit the branch left
+ *  the base at: A then has other changes than the branch's. */
+export function abOtherBase({ run }: KernelAb, branch: KernelChanges): string | undefined {
+  if (branch.fork.startsWith(run.baseCommit)) return undefined;
+  return `A of the kernel A/B is ${run.baseCommit}, the branch left ${branch.base}: a difference may come from changes that are not of this branch.`;
+}
+
 function kernelAb(ab: KernelAb | undefined, branch: KernelChanges): Html {
   if (ab === undefined) {
     return html`
@@ -408,9 +417,12 @@ function kernelAb(ab: KernelAb | undefined, branch: KernelChanges): Html {
     `;
   }
   const { run, cases, day } = ab;
-  const warnings = [abUnfinished(ab), abElsewhere(ab, branch)].filter((w) => w !== undefined);
+  const warnings = [abUnfinished(ab), abElsewhere(ab, branch), abOtherBase(ab, branch)].filter(
+    (w) => w !== undefined,
+  );
   const slower = cases.filter((c) => c.comparison?.verdict === 'slower');
   const differing = cases.filter((c) => c.comparison && c.maxAbsDiff !== 0);
+  const marked = new Set([...slower, ...differing]);
   const unmeasured = cases.filter((c) => !c.comparison);
   return html`
     <section>
@@ -431,7 +443,7 @@ function kernelAb(ab: KernelAb | undefined, branch: KernelChanges): Html {
         </tr>
         ${cases.map(
           (c) => html`
-            <tr${slower.includes(c) ? new Html(' class="fail"') : ''}>
+            <tr${marked.has(c) ? new Html(' class="fail"') : ''}>
               ${caseCells(c).map((cell) => html`<td>${cell}</td>`)}
             </tr>
           `,
@@ -884,6 +896,7 @@ export function branchKernelChanges(repo: string, pkg: string, base: string): Ke
   return {
     // A remote's branch by the name it is known by.
     base: `${base.replace(/^refs\/remotes\//, '')} at ${fork.slice(0, SHORT)}`,
+    fork,
     head,
     commits: Number(git('rev-list', '--count', `${fork}..${head}`)),
     ...sorted,

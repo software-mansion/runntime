@@ -1,7 +1,8 @@
-/** `pnpm bench:ab kernels [-b <ref>] [-k matmul,reduce]`: copies the base
- *  ref's `src` to `.bench/base`, runs the kernel A/B in headless Chromium and
- *  prints the report as a table, with a markdown copy for the pull request in
- *  `.bench/results/report.md` and what was compared in `.bench/run.json`. */
+/** `pnpm bench:ab kernels [-b <ref>] [-k matmul,reduce]`: copies `src` of the
+ *  commit the checkout left the base ref at to `.bench/base`, runs the kernel
+ *  A/B in headless Chromium and prints the report as a table, with a markdown
+ *  copy for the pull request in `.bench/results/report.md` and what was
+ *  compared in `.bench/run.json`. */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +16,7 @@ const results = `${pkg}.bench/results`;
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
-    base: { type: 'string', short: 'b', default: 'main' },
+    base: { type: 'string', short: 'b', default: 'origin/main' },
     kernels: { type: 'string', short: 'k' },
   },
 });
@@ -35,7 +36,8 @@ if (unknown.length > 0) {
 }
 
 const git = (...args: string[]) => execFileSync('git', args, { cwd: pkg, encoding: 'utf8' }).trim();
-const sha = git('rev-parse', '--short', values.base);
+// Where the checkout left the base: A without the base's later commits.
+const sha = git('rev-parse', '--short', git('merge-base', values.base, 'HEAD'));
 const head = git('rev-parse', '--short', 'HEAD');
 const dirty = git('status', '--porcelain', 'src') ? ' + uncommitted changes' : '';
 

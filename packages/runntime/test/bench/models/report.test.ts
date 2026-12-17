@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   abElsewhere,
+  abOtherBase,
   abUnfinished,
   branchKernelChanges,
   kernelChanges,
@@ -95,8 +96,11 @@ const family: ParityFamily = {
 
 /** The commit the result of `resultOf` is of. */
 const HEAD = '375640065f0c4d6f9a3e2b1c7d8e9f0a1b2c3d4e';
+/** The commit the branch of `NO_KERNELS` left its base at. */
+const FORK = '1b8a3e63a4d2c7f09e5b6a1d3c8f2e7b4a9d0c5e';
 const NO_KERNELS: KernelChanges = {
   base: 'main at 1b8a3e63',
+  fork: FORK,
   head: HEAD,
   commits: 3,
   core: [],
@@ -296,6 +300,7 @@ describe('reportHtml', () => {
     const missing = { manifest: { ...marked.manifest, family: mark() } };
     const kernels: KernelChanges = {
       base: mark(),
+      fork: FORK,
       head: HEAD,
       commits: 1,
       core: [{ path: mark(), change: 'moved', from: mark() }],
@@ -683,6 +688,7 @@ describe('the kernels of a report', () => {
     const expectPort = () => {
       const got = branchKernelChanges(repo, 'packages/lib', 'main');
       expect(got.base).toBe(`main at ${fork.slice(0, 8)}`);
+      expect(got.fork).toBe(fork);
       expect(got.head).toBe(head);
       expect(got.commits).toBe(2);
       expect(got.core.sort(byPath)).toEqual(CORE);
@@ -732,6 +738,7 @@ describe('the kernels of a report', () => {
     it.each(['HEAD', 'port'])('has no file and no commit against %s, the branch itself', (base) => {
       expect(branchKernelChanges(repo, 'packages/lib', base)).toEqual({
         base: `${base} at ${head.slice(0, 8)}`,
+        fork: head,
         head,
         commits: 0,
         core: [],
@@ -813,7 +820,7 @@ const AB_CASES: CaseResult[] = [
 const abOf = (run: Partial<AbRun> = {}, cases = AB_CASES): KernelAb => ({
   run: {
     base: 'main',
-    baseCommit: '65e316e5',
+    baseCommit: '1b8a3e63',
     head: '37564006',
     dirty: false,
     kernels: ['conv', 'matmul'],
@@ -835,7 +842,7 @@ describe('the kernel A/B of a report', () => {
     expect(section(abOf())).toBe(
       [
         '<h2>Kernel A/B against the base</h2>',
-        '<p>Results as of 2026-12-11, from .bench: A is main at 65e316e5, B is 37564006.',
+        '<p>Results as of 2026-12-11, from .bench: A is main at 1b8a3e63, B is 37564006.',
         ' Kernels run: conv, matmul.</p>',
         '<p>Cases: 4. Slower past the noise: 1. With another output than A: 1.',
         ' Not measured: 1.</p>',
@@ -854,7 +861,7 @@ describe('the kernel A/B of a report', () => {
         cells('td', ['matmul', 'gemv 384', '12.5', '12.4', '-0.8%', '±3.0%', 'same', '0']),
         '</tr><tr class="fail">',
         cells('td', ['matmul', 'tiled 1500x384', '200', '260', '+30.0%', '±5.0%', 'slower', '0']),
-        '</tr><tr>',
+        '</tr><tr class="fail">',
         cells('td', ['matmul', 'plain 3x5', '40.0', '30.0', '-25.0%', '±3.0%', 'faster', '1.5e-3']),
         '</tr><tr>',
         cells('td', ['conv', 'conv1d', '', '', '', '', 'failed: device lost', '']),
@@ -902,8 +909,25 @@ describe('the kernel A/B of a report', () => {
       ),
     );
     expect(page).not.toContain(markup);
-    // Nine times: each string once, and the commit again in the warning.
-    expect(page.split(escaped)).toHaveLength(10);
+    // Ten times: each string once, and each commit again in its warning.
+    expect(page.split(escaped)).toHaveLength(11);
+  });
+
+  describe('abOtherBase', () => {
+    it('is nothing for a run with A at the commit the branch left the base at', () => {
+      expect(abOtherBase(abOf(), NO_KERNELS)).toBeUndefined();
+      expect(section(abOf())).not.toContain('A of the kernel A/B');
+    });
+
+    it('says, on the page too, that A is another commit', () => {
+      const run = { baseCommit: '65e316e5' };
+      const text =
+        'A of the kernel A/B is 65e316e5, the branch left main at 1b8a3e63: a difference may come from changes that are not of this branch.';
+      expect(abOtherBase(abOf(run), NO_KERNELS)).toBe(text);
+      expect(section(abOf(run))).toContain(
+        `<h2>Kernel A/B against the base</h2><p class="fail">${text}</p><p>Results as of`,
+      );
+    });
   });
 
   describe('abElsewhere', () => {
