@@ -1,5 +1,6 @@
 /** GPU image input from a turned square of a texture: the square is
- *  resampled into the model input and written as RGB CHW f32, 0 to 1. A model
+ *  resampled into the model input and written as RGB CHW f32, 0 to 1 or in
+ *  the range the model reads. A model
  *  that reads a crop around something found earlier, such as a hand, takes
  *  its input from here. */
 
@@ -26,11 +27,14 @@ export type RegionOutside = 'zero' | 'edge';
 /** `across` and `down` are the image pixels one output pixel covers, along
  *  the output's rows and columns. With `wholeImage` set the three are
  *  ignored: the square is the smallest upright one around the whole image.
- *  `repeatEdge` is 1 for RegionOutside 'edge'. */
+ *  `repeatEdge` is 1 for RegionOutside 'edge'. A texel's [0, 1] value `v`
+ *  is written as `v * scale + shift`. */
 const Params = d.struct({
   outSize: d.u32,
   wholeImage: d.u32,
   repeatEdge: d.u32,
+  scale: d.f32,
+  shift: d.f32,
   center: d.vec2f,
   across: d.vec2f,
   down: d.vec2f,
@@ -88,6 +92,7 @@ const makeRegionToChwKernel = (source: typeof textureSource) =>
       const bot = std.mix(source.load(d.vec2i(i0.x, i1.y)).xyz, source.load(i1).xyz, w.x);
       v = std.mix(top, bot, w.y);
     }
+    v = v * P.scale + P.shift;
     ioLayout.$.out[idx] = v.x;
     ioLayout.$.out[pixels + idx] = v.y;
     ioLayout.$.out[2 * pixels + idx] = v.z;
@@ -115,21 +120,29 @@ function pipelinesFor(root: TgpuRoot): Pipelines {
 
 /** Records passes that resample a square of a texture into a model input
  *  `outSize` wide and high. Pixels of the square outside the image are 0,
- *  or with `outside: 'edge'` the image's nearest pixel. Each one holds its
- *  own region, so a submit that crops several squares takes one of these
- *  per square. */
+ *  or with `outside: 'edge'` the image's nearest pixel. `range` is what a
+ *  texel's 0 and 1 are written as, `[0, 1]` by default; a pixel outside the
+ *  image is a texel of 0. Each one holds its own region, so a submit that
+ *  crops several squares takes one of these per square. */
 export function createRegionToChw(
   root: TgpuRoot,
   outSize: number,
-  { outside = 'zero' }: { outside?: RegionOutside } = {},
+  {
+    outside = 'zero',
+    range = [0, 1],
+  }: { outside?: RegionOutside; range?: readonly [number, number] } = {},
 ) {
   const pipelines = pipelinesFor(root);
   const repeatEdge = outside === 'edge' ? 1 : 0;
+  const scale = range[1] - range[0];
+  const shift = range[0];
   const params = root
     .createBuffer(Params, {
       outSize,
       wholeImage: 1,
       repeatEdge,
+      scale,
+      shift,
       center: d.vec2f(),
       across: d.vec2f(),
       down: d.vec2f(),
@@ -158,6 +171,8 @@ export function createRegionToChw(
         outSize,
         wholeImage: 0,
         repeatEdge,
+        scale,
+        shift,
         center: d.vec2f(region.xCenter, region.yCenter),
         across: d.vec2f(cos * step, sin * step),
         down: d.vec2f(-sin * step, cos * step),

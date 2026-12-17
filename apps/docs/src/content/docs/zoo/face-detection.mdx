@@ -1,0 +1,204 @@
+---
+title: Face detection
+description: Find the faces in an image, each with a box and 6 landmarks.
+---
+
+Face detection finds the faces in an image. You pass in the image and get
+back a list: one entry per face, with a box around it and 6 landmarks, the
+eyes, the nose tip, the mouth and the ears.
+
+`createFaceDetector` runs
+[BlazeFace](https://ai.google.dev/edge/mediapipe/solutions/vision/face_detector),
+MediaPipe's short-range face detector by Google, on the GPU. It is made
+for faces close to the camera, as in a selfie or a video call, up to about
+2 metres away.
+
+:::note[Model license]
+The BlazeFace weights have their own license. Read it on their
+[Hugging Face page](https://huggingface.co/software-mansion/runntime-blazeface) before you ship
+them.
+:::
+
+## Quick start
+
+```ts twoslash
+declare const video: HTMLVideoElement;
+// ---cut---
+import { createFaceDetector, initRunntime } from 'runntime/zoo';
+import tgpu from 'typegpu';
+
+// 1. Set up the engine and load the model once. The weights download from the Hugging Face Hub.
+const root = await tgpu.init({ device: { optionalFeatures: ['subgroups', 'shader-f16'] } });
+initRunntime(root);
+const detector = await createFaceDetector();
+
+// 2. Get the faces in the current frame of the video.
+const faces = await detector.detectFaces(root.device.importExternalTexture({ source: video }));
+
+// 3. Use the results.
+for (const { box, confidence, landmarks } of faces) {
+  console.log(confidence, box.xmin, box.ymin, landmarks.noseTip);
+}
+// 0.91 277 109 { x: 413, y: 243 }
+
+// 4. Free the GPU memory when done.
+detector.dispose();
+```
+
+The image is read on the GPU: no pixels are copied to the CPU. The model
+runs in half precision, so the device needs `shader-f16`.
+
+## Results
+
+`detectFaces` returns a list with one entry per face, the most confident
+first. No face gives an empty list. Each entry is:
+
+```ts
+interface FaceDetection {
+  box: { format: 'xyxy'; xmin: number; ymin: number; xmax: number; ymax: number };
+  confidence: number; // how sure the model is that this is a face, 0 to 1
+  landmarks: Record<FaceLandmark, Point>; // 6 entries, 'rightEye' to 'leftEarTragion'
+}
+
+interface Point {
+  x: number;
+  y: number;
+}
+```
+
+- **box** - the face, from the forehead to the chin, in pixels of the image
+  you passed in. A face at the edge of the image has a box that reaches
+  past it, so a value can be below 0 or over the image's size.
+- **confidence** - how sure the model is that this is a face, 0 to 1.
+- **landmarks** - 6 points in pixels of the image. Right and left are the
+  person's own: in a picture that is not mirrored, `rightEye` is on the
+  left. The ear landmarks sit on the tragion, the notch in front of the ear
+  canal.
+
+## Following a video
+
+Every call looks at its image on its own, so a video needs nothing more
+than a call per frame:
+
+```ts twoslash
+import type { FaceDetection, FaceDetector } from 'runntime/zoo';
+declare const detector: FaceDetector;
+declare const device: GPUDevice;
+declare const video: HTMLVideoElement;
+declare function draw(faces: FaceDetection[]): void;
+// ---cut---
+async function onFrame() {
+  draw(await detector.detectFaces(device.importExternalTexture({ source: video })));
+  video.requestVideoFrameCallback(() => void onFrame());
+}
+video.requestVideoFrameCallback(() => void onFrame());
+```
+
+## Methods
+
+```ts
+function createFaceDetector(
+  model?: FaceDetectorModel,
+  options?: LoadOptions,
+): Promise<FaceDetector>;
+
+interface FaceDetector {
+  readonly landmarkNames: readonly FaceLandmark[];
+  detectFaces(image: GpuImage, options?: DetectFacesOptions): Promise<FaceDetection[]>;
+  dispose(): void;
+}
+
+interface DetectFacesOptions {
+  readonly confidenceThreshold?: number; // default 0.5
+}
+
+type FaceLandmark =
+  'rightEye' | 'leftEye' | 'noseTip' | 'mouthCenter' | 'rightEarTragion' | 'leftEarTragion';
+```
+
+- `detectFaces(image, options?)` returns the faces in `image`, an image
+  already on the GPU, see [The image](#the-image). `confidenceThreshold` is
+  how sure the model must be, 0 to 1, to report a face. Raise it when
+  things that are not faces get picked up.
+- `landmarkNames` are the 6 names in model order, the same list as the
+  exported `FACE_LANDMARKS`.
+- `dispose()` frees the GPU memory.
+
+## The image
+
+`image` is a texture, one of:
+
+- a `GPUExternalTexture` from a video or a camera,
+- a `GPUTexture` with `TEXTURE_BINDING` usage,
+- a TypeGPU texture with `sampled` usage.
+
+Each value 0-1 counts as a byte 0-255. Formats: `rgba8unorm`,
+`bgra8unorm`, `rgb10a2unorm`, `rgba16float`, `rgba32float`. sRGB formats
+are rejected: the GPU would turn their values linear, which the model was
+not trained on.
+
+The texture must come from the device passed to `initRunntime()`. A wrong
+format or usage throws `INVALID_ARGUMENT`.
+
+The model looks at the whole image at 128×128 pixels, so it misses faces
+that are small in the picture. For those, cut the part of the image they
+are in and pass that.
+
+## Options
+
+The first argument is the model config, a plain object with the field
+below. Leave it out to load the default.
+
+```ts
+interface FaceDetectorModel {
+  readonly modelPath?: ModelPath;
+}
+
+type ModelPath = string | RangeSource; // a URL, or bytes you already have
+```
+
+- **modelPath** - the weights, a `model.safetensors` file. Default:
+  `models.faceDetection.BLAZEFACE.DEFAULT.modelPath`.
+
+## Loading options
+
+The second argument controls the download and the warm-up run. Every field is optional.
+
+```ts
+interface LoadOptions {
+  cache?: WeightCache;
+  cacheId?: string;
+  onProgress?: (name: string, doneBytes: number, totalBytes: number) => void;
+  onBytes?: (chunkBytes: number) => void;
+  signal?: AbortSignal;
+  warmUp?: boolean;
+}
+```
+
+By default `create` runs the model once on a blank input before it returns,
+so the kernels compile during the load and a GPU error fails the load.
+With `warmUp: false` it skips that run and returns sooner. The first call
+then pays the compile time, and a GPU error is not reported.
+
+Example:
+
+```ts twoslash
+import { createFaceDetector, createOpfsCache, models } from 'runntime/zoo';
+// ---cut---
+const detector = await createFaceDetector(models.faceDetection.BLAZEFACE.DEFAULT, {
+  cache: await createOpfsCache('my-app'),
+});
+```
+
+- **cache** - keeps the downloaded weights in the browser, so the next
+  visit loads them without the network. `createOpfsCache(name)` is the
+  built-in one.
+- **onProgress** - called while the weights upload to the GPU, with bytes
+  done and bytes total. Use it for a progress bar.
+- **signal** - an `AbortSignal`. Abort it to cancel a load in progress.
+
+## Supported models
+
+| Model                                                                               | Config                                       | Weights     | Input   | Output                                |
+| ----------------------------------------------------------------------------------- | -------------------------------------------- | ----------- | ------- | ------------------------------------- |
+| [BlazeFace](https://huggingface.co/software-mansion/runntime-blazeface) short-range | `models.faceDetection.BLAZEFACE.SHORT_RANGE` | f16, 0.2 MB | 128×128 | faces with a box and 6 landmarks each |

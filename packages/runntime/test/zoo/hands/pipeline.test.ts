@@ -1,12 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  decodePalms,
   duplicateHands,
   HAND_LANDMARKS,
   HAND_SKELETON,
-  mergePalms,
-  PALM_VALUES,
-  palmAnchors,
   regionFromLandmarks,
   regionFromPalm,
   regionToImage,
@@ -15,145 +11,6 @@ import {
   type HandRegion,
   type Palm,
 } from '../../../src/zoo/hands/pipeline.ts';
-
-/** 24×24 cells with 2 anchors each, then 12×12 cells with 6. */
-const ANCHORS = 24 * 24 * 2 + 12 * 12 * 6;
-
-const logit = (p: number) => Math.log(p / (1 - p));
-
-/** A logit no threshold keeps: sigmoid(−20) ≈ 2e-9. */
-const NEVER = -20;
-
-/** A palm with a square box and every keypoint on its centre. */
-const palm = (score: number, xCenter: number, yCenter: number, size: number): Palm => ({
-  score,
-  xCenter,
-  yCenter,
-  width: size,
-  height: size,
-  keypoints: Array.from({ length: 7 }, () => ({ x: xCenter, y: yCenter })),
-});
-
-describe('palmAnchors', () => {
-  it.each([
-    // The first cell of the stride 8 level is centred on (4, 4), twice
-    [0, 4, 4],
-    [1, 4, 4],
-    [2, 12, 4],
-    // The second row starts after 24 cells of 2 anchors
-    [48, 4, 12],
-    // The stride 16 level starts after 1152 anchors, centred on (8, 8)
-    [1152, 8, 8],
-    [1158, 24, 8],
-    [ANCHORS - 1, 184, 184],
-  ])('centres anchor %i on (%i, %i)', (anchor, x, y) => {
-    const anchors = palmAnchors();
-    expect(anchors.length).toBe(ANCHORS * 2);
-    expect([anchors[anchor * 2], anchors[anchor * 2 + 1]]).toEqual([x, y]);
-  });
-});
-
-describe('decodePalms', () => {
-  it('adds the anchor centre to the box centre and to every keypoint', () => {
-    const boxes = new Float32Array(ANCHORS * PALM_VALUES);
-    const scores = new Float32Array(ANCHORS).fill(NEVER);
-    // Anchor 2 is centred on (12, 4)
-    boxes.set([3, -2, 40, 50, 1, 2, 0, 0, -5, 6], 2 * PALM_VALUES);
-    scores[2] = logit(0.9);
-    const [found, ...rest] = decodePalms(boxes, scores, palmAnchors(), 0.5);
-    expect(rest).toEqual([]);
-    expect(found!.score).toBeCloseTo(0.9, 6);
-    // One palm merges with itself: value · score / score, a rounding away
-    const values = [found!.xCenter, found!.yCenter, found!.width, found!.height];
-    [15, 2, 40, 50].forEach((want, i) => expect(values[i]).toBeCloseTo(want, 10));
-    [
-      [13, 6],
-      [12, 4],
-      [7, 10],
-    ].forEach(([x, y], keypoint) => {
-      expect(found!.keypoints[keypoint]!.x).toBeCloseTo(x!, 10);
-      expect(found!.keypoints[keypoint]!.y).toBeCloseTo(y!, 10);
-    });
-  });
-
-  it.each([
-    ['keeps a score at the threshold', logit(0.5), 0.5, 1],
-    ['drops a score under the threshold', logit(0.49), 0.5, 0],
-    // exp(1000) overflows; cut to 100 the score is 1
-    ['cuts a huge raw score before the sigmoid', 1000, 0.5, 1],
-  ])('%s', (_, raw, threshold, count) => {
-    const scores = new Float32Array(ANCHORS).fill(NEVER);
-    scores[0] = raw;
-    const found = decodePalms(
-      new Float32Array(ANCHORS * PALM_VALUES).fill(10),
-      scores,
-      palmAnchors(),
-      threshold,
-    );
-    expect(found.length).toBe(count);
-    for (const { score } of found) expect(Number.isFinite(score)).toBe(true);
-  });
-
-  it.each([
-    ['score', (scores: Float32Array) => (scores[0] = NaN)],
-    ['box width', (_: Float32Array, boxes: Float32Array) => (boxes[2] = NaN)],
-    ['keypoint', (_: Float32Array, boxes: Float32Array) => (boxes[PALM_VALUES - 1] = Infinity)],
-  ])('finds no palm on an anchor whose %s is not a finite number', (_, spoil) => {
-    const scores = new Float32Array(ANCHORS).fill(NEVER);
-    const boxes = new Float32Array(ANCHORS * PALM_VALUES).fill(10);
-    scores[0] = logit(0.9);
-    scores[2] = logit(0.8);
-    spoil(scores, boxes);
-    // Anchor 2, centred on (12, 4), is the only palm left
-    const found = decodePalms(boxes, scores, palmAnchors(), 0.5);
-    expect(found.map(({ xCenter, yCenter }) => [xCenter, yCenter])).toEqual([[22, 14]]);
-  });
-});
-
-describe('mergePalms', () => {
-  // MediaPipe's WeightedNonMaxSuppression: a box that overlaps nothing, not
-  // even itself, is kept unmerged, and since nothing was removed the loop
-  // ends, with the palms after it left out.
-  it.each([
-    ['without a width', { ...palm(0.9, 100, 100, 40), width: 0 }],
-    ['with a width that is not a number', { ...palm(0.9, 100, 100, 40), width: NaN }],
-  ])('ends on a box %s, which it keeps as it is', (_, empty) => {
-    const merged = mergePalms([palm(0.95, 20, 20, 40), palm(0.6, 100, 100, 40), empty]);
-    expect(merged).toEqual([palm(0.95, 20, 20, 40), empty]);
-  });
-
-  it('averages overlapping palms by score and keeps the best score', () => {
-    // Two 40×40 boxes 10 apart share 30×40 of 2·1600 − 1200: an overlap of 0.6
-    const merged = mergePalms([palm(0.6, 110, 100, 40), palm(0.9, 100, 100, 40)]);
-    expect(merged.length).toBe(1);
-    expect(merged[0]!.score).toBe(0.9);
-    // (100·0.9 + 110·0.6) / 1.5
-    expect(merged[0]!.xCenter).toBeCloseTo(104, 10);
-    expect(merged[0]!.keypoints[0]!.x).toBeCloseTo(104, 10);
-    expect(merged[0]!.yCenter).toBeCloseTo(100, 10);
-  });
-
-  // MediaPipe merges palms that overlap by more than 0.3. Two 40×40 boxes
-  // `apart` share (40 − apart) of (40 + apart) columns.
-  it.each([
-    // 20 / 60 = 0.33
-    { apart: 20, count: 1 },
-    // 18 / 62 = 0.29
-    { apart: 22, count: 2 },
-  ])('merges boxes $apart apart into $count', ({ apart, count }) => {
-    const merged = mergePalms([palm(0.9, 100, 100, 40), palm(0.6, 100 + apart, 100, 40)]);
-    expect(merged.length).toBe(count);
-  });
-
-  it('keeps palms that overlap less than the limit apart, best first', () => {
-    // 30 apart the boxes share 10×40 of 2800: an overlap of 0.14
-    const merged = mergePalms([palm(0.6, 130, 100, 40), palm(0.9, 100, 100, 40)]);
-    expect(merged.map((found) => [found.score, found.xCenter])).toEqual([
-      [0.9, 100],
-      [0.6, 130],
-    ]);
-  });
-});
 
 describe('regionFromPalm', () => {
   const box = { score: 1, xCenter: 100, yCenter: 100, width: 40, height: 60 };

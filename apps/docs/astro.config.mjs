@@ -157,6 +157,7 @@ export default defineConfig({
                     { label: 'Instance segmentation', slug: 'zoo/instance-segmentation' },
                     { label: 'Pose & keypoints', slug: 'zoo/pose-and-keypoints' },
                     { label: 'Hand tracking', slug: 'zoo/hand-tracking' },
+                    { label: 'Face detection', slug: 'zoo/face-detection' },
                     { label: 'Depth estimation', slug: 'zoo/depth-estimation' },
                     { label: 'Image classification', slug: 'zoo/image-classification' },
                   ],

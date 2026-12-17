@@ -94,8 +94,9 @@ async function run(
   outSize: number,
   region?: ImageRegion,
   outside?: RegionOutside,
+  range?: readonly [number, number],
 ) {
-  const crop = createRegionToChw(root, outSize, { outside });
+  const crop = createRegionToChw(root, outSize, { outside, range });
   const out = root.createBuffer(d.arrayOf(d.f32, 3 * outSize * outSize)).$usage('storage');
   onTestFinished(() => {
     crop.dispose();
@@ -214,6 +215,32 @@ describe('regionToChw kernel', () => {
     const bytes = randomRgba(w, h, w * 31 + h);
     const { values } = await run(sourceTexture(bytes, w, h), outSize, region, 'edge');
     expectClose(values, cropRef(bytes, w, h, outSize, region, 'edge'), { atol: 1e-4, rtol: 1e-4 });
+  });
+
+  // A byte b is written as low + (high − low) · b / 255, and a pixel outside
+  // the image as byte 0.
+  it.each<{ name: string; w: number; h: number; region?: ImageRegion; outside?: RegionOutside }>([
+    // Rows of −1 above and below the image.
+    { name: 'the whole of a wide image', w: 20, h: 10 },
+    {
+      name: 'a turned square over a corner',
+      w: 32,
+      h: 24,
+      region: { xCenter: 2, yCenter: 3, size: 18, rotation: 1.1 },
+    },
+    {
+      name: "a square larger than the image, with the image's edge around it",
+      w: 12,
+      h: 9,
+      region: { xCenter: 6, yCenter: 4.5, size: 40, rotation: 0 },
+      outside: 'edge',
+    },
+  ])('writes $name from −1 to 1', async ({ w, h, region, outside }) => {
+    const bytes = randomRgba(w, h, w * 31 + h);
+    const { values } = await run(sourceTexture(bytes, w, h), 16, region, outside, [-1, 1]);
+    const want = cropRef(bytes, w, h, 16, region, outside).map((value) => 2 * value - 1);
+    // Twice the error of the cases from 0 to 1.
+    expectClose(values, want, { atol: 2e-4, rtol: 1e-4 });
   });
 
   it('repeats the edge of an external texture', async () => {

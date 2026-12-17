@@ -5,9 +5,9 @@
  *  where the frame is red and handedness says how green the hand's crop is. */
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { nn } from '../../../../src/core/index.ts';
-import { IDLE_READBACKS } from '../../../../src/zoo/hands/detector.ts';
 import { HandsModel } from '../../../../src/zoo/hands/model.ts';
 import { HAND_LANDMARKS, PALM_VALUES } from '../../../../src/zoo/hands/pipeline.ts';
+import { IDLE_READBACKS } from '../../../../src/zoo/shared/readbacks.ts';
 import { createHandTracker, type Hand } from '../../../../src/zoo/tasks/cv/handTracking.ts';
 import { expectClose, gpu, requireFeature } from '../../../gpu.ts';
 import { tensorsFile } from '../../randomWeights.ts';

@@ -17,33 +17,13 @@ import {
   sigmoid,
   toChw,
   toHwc4,
-  type ConvAct,
   type Value,
 } from '../../core/internal.ts';
+import { SameConv2d } from '../shared/sameConv2d.ts';
+import { SsdHead } from '../shared/ssdHead.ts';
 import { HAND_LANDMARKS, PALM_LEVELS, PALM_VALUES } from './pipeline.ts';
 
 const { Conv2d, Linear, Module, ModuleList, PReLU } = nn;
-
-/** A Conv2d padded as TensorFlow's SAME does, for odd kernels and an even
- *  input: (kernelSize − 1) / 2 zeros after the image, and as many before it
- *  at stride 1, one fewer at stride 2. */
-class SameConv2d extends Conv2d {
-  constructor(
-    inChannels: number,
-    outChannels: number,
-    opts: { kernelSize: number; stride?: number; groups?: number; activation?: ConvAct },
-  ) {
-    const after = (opts.kernelSize - 1) / 2;
-    const before = opts.stride === 2 ? after - 1 : after;
-    super(inChannels, outChannels, {
-      ...opts,
-      padTop: before,
-      padBottom: after,
-      padLeft: before,
-      padRight: after,
-    });
-  }
-}
 
 /** The palm detector's block: a 5×5 depthwise conv and a 1×1 conv, added to
  *  the input, then PReLU. At stride 2 the input is max-pooled for the sum,
@@ -97,24 +77,6 @@ class PalmUpStep extends Module<[Value, Value], Value> {
   }
 }
 
-/** The two 1×1 convs that read one level's anchors: a raw score and
- *  PALM_VALUES box values for each anchor of a cell. */
-class PalmHead extends Module<[Value], { score: Value; box: Value }> {
-  readonly score: InstanceType<typeof Conv2d>;
-  readonly box: InstanceType<typeof Conv2d>;
-  constructor(channels: number, anchorsPerCell: number) {
-    super();
-    this.score = new Conv2d(channels, anchorsPerCell, { kernelSize: 1 });
-    this.box = new Conv2d(channels, anchorsPerCell * PALM_VALUES, { kernelSize: 1 });
-  }
-  forward(x: Value): { score: Value; box: Value } {
-    return {
-      score: toChw(this.score.forward(x), 'f32'),
-      box: toChw(this.box.forward(x), 'f32'),
-    };
-  }
-}
-
 /** Channels of the palm detector's five backbone stages, the first at half
  *  the input's size and each next one at half the size before. */
 const PALM_STAGES = [32, 64, 128, 256, 256] as const;
@@ -127,7 +89,7 @@ export class PalmDetectorModel extends Module<[Value], { score: Value; box: Valu
   readonly stem: PalmStem;
   readonly blocks: nn.ModuleList<PalmBlock>;
   readonly up: nn.ModuleList<PalmUpStep>;
-  readonly heads: nn.ModuleList<PalmHead>;
+  readonly heads: nn.ModuleList<SsdHead>;
   constructor(opts: { root?: TgpuRoot } = {}) {
     super();
     this.stem = new PalmStem(PALM_STAGES[0]);
@@ -139,8 +101,8 @@ export class PalmDetectorModel extends Module<[Value], { score: Value; box: Valu
     this.blocks = new ModuleList(blocks);
     this.up = new ModuleList([new PalmUpStep(256, 128), new PalmUpStep(256, 256)]);
     this.heads = new ModuleList([
-      new PalmHead(128, PALM_LEVELS[0].anchorsPerCell),
-      new PalmHead(256, PALM_LEVELS[1].anchorsPerCell),
+      new SsdHead(128, PALM_LEVELS[0].anchorsPerCell, PALM_VALUES),
+      new SsdHead(256, PALM_LEVELS[1].anchorsPerCell, PALM_VALUES),
     ]);
     this.half(opts.root);
   }
