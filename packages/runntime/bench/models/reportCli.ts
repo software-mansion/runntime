@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
   abElsewhere,
+  abOtherBase,
   abUnfinished,
   branchKernelChanges,
   measuredElsewhere,
@@ -60,7 +61,9 @@ try {
   if (kernels.commits === 0) console.error(`warning: no commit since ${kernels.base}`);
   const ab = readKernelAb(pkg);
   if (ab === undefined) console.error('warning: no run.json of bench:ab in .bench');
-  for (const warning of ab ? [abUnfinished(ab), abElsewhere(ab, kernels)] : []) {
+  for (const warning of ab
+    ? [abUnfinished(ab), abElsewhere(ab, kernels), abOtherBase(ab, kernels)]
+    : []) {
     if (warning !== undefined) console.error(printable(`warning: ${warning}`));
   }
   const weights = await readWeights(families, pkg);
