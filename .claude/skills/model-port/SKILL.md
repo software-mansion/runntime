@@ -17,7 +17,8 @@ the order. The rules of a step are in the skill or file it names.
 - Read the license of its code and of its weights. It has to allow hosting
   a converted copy of the weights. When it is unclear, stop and ask.
 - Read the reference's code and list what it runs: the ops and layers, and
-  what happens before and after the model. Mark what `core` does not have.
+  what happens before and after the model. Mark what `core` does not have,
+  and what a model of the zoo already has.
 - A port runs what the reference runs. No chunking, sampling or cleanup of
   its own that changes the output. Where the output differs on purpose, the
   test says why ([`testing`](../testing/SKILL.md), "Zoo").
@@ -72,6 +73,8 @@ In this order:
 - The weights, as safetensors: the checkpoint's tensors under their own
   names, float or quantized with `tools/python`. What the model needs done
   to them happens at load, in `transformStateDict`, never in the file.
+  Change a tensor there only when the model needs it to run, or when the
+  benchmark shows it is faster.
 - The Hub repository: its files laid out as the comment at the top of
   `src/zoo/models.ts` says, the `config.json`
   [`pr-review`](../pr-review/SKILL.md) asks for under `src/zoo`, and a
