@@ -151,7 +151,7 @@ describe('the convs of FaceLandmarksModel', () => {
   it('pad the first conv after the image only', () => {
     const stem = convs.find(({ name }) => name === 'stem.conv')!;
     expect(stem).toMatchObject({ kernelSize: 3, stride: 2 });
-    expect(pads(stem)).toEqual({ ...NONE, padBottom: 1, padRight: 1 });
+    expect(pads(stem)).toEqual({ ...NONE, padTop: 0, padBottom: 1, padLeft: 0, padRight: 1 });
   });
 
   // At stride 1 SAME takes one pixel of zeros on every side of a 3×3 kernel.

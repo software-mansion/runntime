@@ -4,6 +4,7 @@
 
 import type { TgpuRoot } from 'typegpu';
 import { add, maxPool2d, nn, padChannels, toChw, toHwc4, type Value } from '../../core/internal.ts';
+import { SameConv2d } from '../shared/sameConv2d.ts';
 import { FACE_LANDMARK_COUNT } from './pipeline.ts';
 
 const { Conv2d, Module, ModuleList, PReLU } = nn;
@@ -47,12 +48,11 @@ class FaceBlock extends Module {
 }
 
 class FaceStem extends Module {
-  readonly conv: InstanceType<typeof Conv2d>;
+  readonly conv: SameConv2d;
   readonly prelu: InstanceType<typeof PReLU>;
   constructor(channels: number) {
     super();
-    // TensorFlow's SAME at stride 2: the pixel of zeros goes after the image.
-    this.conv = new Conv2d(3, channels, { kernelSize: 3, stride: 2, padBottom: 1, padRight: 1 });
+    this.conv = new SameConv2d(3, channels, { kernelSize: 3, stride: 2 });
     this.prelu = new PReLU(channels);
   }
   forward(x: Value): Value {
