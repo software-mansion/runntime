@@ -1,6 +1,7 @@
 /** Every entry in `models` has a parity manifest, with inputs and
  *  thresholds. Runs without a GPU, so CI holds a new model to it. */
 import { describe, expect, it } from 'vitest';
+import { BLAZEFACE_PARITY } from '../zoo/blazeface/parity.manifest.ts';
 import { DEPTHART_B_PARITY, DEPTHART_S_PARITY } from '../zoo/depthart/parity.manifest.ts';
 import { EMBEDDINGGEMMA2_PARITY } from '../zoo/embeddinggemma2/parity.manifest.ts';
 import { HANDS_LANDMARKS_PARITY, HANDS_PALM_PARITY } from '../zoo/hands/parity.manifest.ts';
@@ -42,6 +43,7 @@ import {
 import { covers, modelEntries, type ParityManifest } from './manifest.ts';
 
 const MANIFESTS: readonly ParityManifest[] = [
+  BLAZEFACE_PARITY,
   DEPTHART_S_PARITY,
   DEPTHART_B_PARITY,
   EMBEDDINGGEMMA2_PARITY,
