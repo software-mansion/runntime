@@ -13,6 +13,15 @@ With no arguments, `createTextToSpeech` runs
 cloning model: it speaks the text in the voice of a short reference clip,
 in English, German, French, Spanish, Italian, Polish or Portuguese.
 
+:::caution[Non-commercial weights]
+Reverb, the model `createTextToSpeech` loads by default, has weights under
+CC-BY-NC-4.0: non-commercial use only. Its codec has a license of its own.
+Read both on the Hugging Face pages of
+[Reverb](https://huggingface.co/software-mansion/Reverb-TTS) and the
+[codec](https://huggingface.co/software-mansion/higgs-audio-v2-tokenizer-Reverb)
+before you ship them.
+:::
+
 ## Quick start
 
 Reverb expects text written the way it is spoken, so the example passes
