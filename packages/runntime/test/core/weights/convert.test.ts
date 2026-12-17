@@ -157,14 +157,15 @@ describe('array conversions', () => {
   });
 });
 
-describe('f16ToF32 against the f16 formula', () => {
+describe('f16ToF32 against Float16Array', () => {
   it('decodes all 65,536 bit patterns', () => {
     const bits = Uint16Array.from({ length: 0x10000 }, (_, i) => i);
     const got = f16ToF32(bits);
+    const want = new Float32Array(new Float16Array(bits.buffer));
     const mismatches: number[] = [];
     for (let i = 0; i < bits.length; i++) {
       // Object.is tells -0 from 0 and treats NaN as equal to NaN.
-      if (!Object.is(got[i], Math.fround(f16BitsToF32(i)))) mismatches.push(i);
+      if (!Object.is(got[i], want[i])) mismatches.push(i);
     }
     expect(mismatches).toEqual([]);
   });
@@ -176,16 +177,20 @@ describe('f16ToF32 against the f16 formula', () => {
   });
 });
 
-/** f32ArrayToF16Bits as one f32ToF16Bits call per value: the reference the
- *  Float16Array version has to match bit for bit. */
-function f32ArrayToF16BitsPerValue(src: Float32Array): { data: Uint16Array; clamped: number } {
-  const data = new Uint16Array(src.length);
+/** f32ArrayToF16Bits through the engine's Float16Array, which rounds to
+ *  nearest even. It keeps a NaN's payload and turns a finite overflow into
+ *  ±Inf, so those two get the bits f32ArrayToF16Bits documents. */
+function f32ArrayToF16BitsReference(src: Float32Array): { data: Uint16Array; clamped: number } {
+  const data = new Uint16Array(new Float16Array(src).buffer);
   let clamped = 0;
   for (let i = 0; i < src.length; i++) {
     const value = src[i]!;
-    const bits = f32ToF16Bits(value);
-    data[i] = bits;
-    if ((bits & 0x7fff) === 0x7bff && Math.abs(value) > 65504) clamped++;
+    const sign = data[i]! & 0x8000;
+    if (Number.isNaN(value)) data[i] = sign | F16_NAN;
+    if (Number.isFinite(value) && Math.abs(value) > 65504) {
+      data[i] = sign | F16_MAX;
+      clamped++;
+    }
   }
   return { data, clamped };
 }
@@ -225,15 +230,15 @@ const F32_EDGES = [
 
 const f32FromBits = (bits: readonly number[]) => new Float32Array(Uint32Array.from(bits).buffer);
 
-describe('f32ArrayToF16Bits against one f32ToF16Bits call per value', () => {
+describe('f32ArrayToF16Bits against Float16Array', () => {
   it.each(F32_EDGES)('$name', ({ bits }) => {
     const src = f32FromBits([bits]);
-    expect(f32ArrayToF16Bits(src)).toEqual(f32ArrayToF16BitsPerValue(src));
+    expect(f32ArrayToF16Bits(src)).toEqual(f32ArrayToF16BitsReference(src));
   });
 
   it('all edge cases in one array', () => {
     const src = f32FromBits(F32_EDGES.map((c) => c.bits));
-    expect(f32ArrayToF16Bits(src)).toEqual(f32ArrayToF16BitsPerValue(src));
+    expect(f32ArrayToF16Bits(src)).toEqual(f32ArrayToF16BitsReference(src));
   });
 
   it('1,000,000 random f32 bit patterns', () => {
@@ -244,7 +249,7 @@ describe('f32ArrayToF16Bits against one f32ToF16Bits call per value', () => {
     );
     const src = f32FromBits(bits);
     const got = f32ArrayToF16Bits(src);
-    const want = f32ArrayToF16BitsPerValue(src);
+    const want = f32ArrayToF16BitsReference(src);
     const mismatches: number[] = [];
     for (let i = 0; i < src.length; i++)
       if (got.data[i] !== want.data[i]) mismatches.push(bits[i]!);

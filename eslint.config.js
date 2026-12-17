@@ -30,5 +30,17 @@ export default tseslint.config(
       'prefer-const': ['error', { destructuring: 'all' }],
     },
   },
+  {
+    files: ['packages/runntime/src/**'],
+    rules: {
+      'no-restricted-globals': [
+        'error',
+        {
+          name: 'Float16Array',
+          message: 'React Native (Hermes) has no Float16Array. Use f16ToF32 or f32ArrayToF16Bits.',
+        },
+      ],
+    },
+  },
   prettier, // must be last — disables formatting rules
 );
