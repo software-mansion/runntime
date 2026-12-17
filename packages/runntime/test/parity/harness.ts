@@ -48,6 +48,11 @@ async function weightsBytes(url: string): Promise<Uint8Array<ArrayBuffer>> {
   if (heldWeights?.url === url) return heldWeights.bytes;
   // Dropped first, so two files are never held at once.
   heldWeights = undefined;
+  // A checkpoint converted alongside its references has no hosted URL.
+  if (url.startsWith('file:///')) {
+    heldWeights = { url, bytes: await referenceBytes(url.slice('file:///'.length)) };
+    return heldWeights.bytes;
+  }
   const dir = inject('parityWeightsDir');
   if (!dir) {
     heldWeights = { url, bytes: await fetchBytes(url) };

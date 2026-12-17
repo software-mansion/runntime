@@ -1,0 +1,129 @@
+---
+title: Face tracking
+description: Follow one face through video frames and use the mesh and expression scores in JavaScript or a GPU pass.
+---
+
+Pass a full frame to `createFaceTracker`'s runner. It finds one face, turns
+the crop to line up the eyes and maps the 478 landmarks back to the frame.
+It also returns 52 expression scores.
+
+## Get the weights
+
+The tracker runs Google's [MediaPipe Face Landmarker](https://huggingface.co/litert-community/MediaPipe-FaceLandmarker)
+float16 v1 bundle. From the ruNNtime checkout, use [uv](https://docs.astral.sh/uv/)
+to download the pinned bundle, verify its checksum and convert all three
+networks into one safetensors file.
+
+```sh
+cd tools/parity/src
+uv run --no-project --python 3.12 --with ai-edge-litert==2.4.1 --with safetensors --with numpy python -m runntime_parity.face_weights
+```
+
+Serve the printed file at `/face.safetensors` in your app, or pass its URL
+as `modelPath`. The app needs WebGPU with `shader-f16`.
+
+## Read a face in JavaScript
+
+```ts twoslash
+declare const frame: ImageData;
+// ---cut---
+import { createFaceTracker, imageBufferFromImageData, initRunntime } from 'runntime/zoo';
+import tgpu from 'typegpu';
+
+const root = await tgpu.init({ device: { optionalFeatures: ['shader-f16', 'subgroups'] } });
+initRunntime(root);
+const tracker = await createFaceTracker({ modelPath: '/face.safetensors' });
+
+const face = await tracker.trackFace(imageBufferFromImageData(frame), { detectionThreshold: 0.6 });
+if (face) {
+  const nose = face.landmarks[1]!;
+  const oval = tracker.oval.map((i) => face.landmarks[i]!);
+  console.log(nose.x, nose.y, oval.length);
+  // 212 180 36
+}
+
+tracker.dispose();
+```
+
+`trackFace` takes an `ImageBuffer` or a GPU image. It returns `null` on a
+frame without a face. The points follow MediaPipe order. Connect the last
+oval point back to the first to close the outline.
+
+- `x` and `y` are pixels from the top left, increasing right and down.
+  Points can fall outside the frame.
+- `z` is relative depth in the same units as `x`, smaller towards the camera.
+  Divide by the image width for MediaPipe's normalized depth.
+- `face.blendshapes` holds the expression scores by name. Each score and
+  `face.presence` range from 0 to 1.
+
+## Keep the frame and results on the GPU
+
+Allocate one storage buffer. Record tracking before the pass that uses the
+face, on the same device. The example writes the nose position and face
+presence to a second GPU buffer for a renderer.
+
+```ts twoslash
+import type { FaceTracker } from 'runntime/zoo';
+import type { TgpuRoot } from 'typegpu';
+declare const root: TgpuRoot;
+declare const tracker: FaceTracker;
+declare const video: HTMLVideoElement;
+// ---cut---
+import { d, tgpu } from 'typegpu';
+
+const target = root.createBuffer(tracker.schemas.output).$usage('storage');
+const face = target.as('readonly');
+const controls = root.createMutable(d.vec4f);
+const update = root.createComputePipeline({
+  compute: tgpu.computeFn({ workgroupSize: [1] })(() => {
+    'use gpu';
+    const nose = face.$.landmarks[1]!;
+    controls.$ = d.vec4f(nose.x, nose.y, nose.z, face.$.presence);
+  }),
+});
+
+function nextFrame() {
+  const encoder = root.device.createCommandEncoder();
+  const source = root.device.importExternalTexture({ source: video });
+  tracker.encodeTrackFace({ source, target, encoder, presenceThreshold: 0.6 });
+  const pass = encoder.beginComputePass();
+  update.with(pass).dispatchWorkgroups(1);
+  pass.end();
+  root.device.queue.submit([encoder.finish()]);
+}
+
+nextFrame();
+// After the last submission
+controls.buffer.destroy();
+target.destroy();
+tracker.dispose();
+```
+
+`encodeTrackFace` accepts a sampled TypeGPU texture, a `GPUTexture` or a
+`GPUExternalTexture`. With an encoder it only records commands. Submit in
+the same task for an external video texture. Omit the encoder to submit
+immediately. The runner never maps or re-uploads frame data on this path.
+
+The target is a TypeGPU storage buffer or a raw `GPUBuffer` with `STORAGE`
+usage and at least `d.sizeOf(tracker.schemas.output)` bytes. Its packed
+layout is one f32 presence, 478 xyz triples and 52 f32 scores in
+`tracker.blendshapeNames` order. All values are zero when the face is
+absent. The caller owns the source, target and encoder.
+
+## Follow a video
+
+Reuse one tracker per stream. Both methods share the crop in submission
+order. Pass `detectionThreshold` and `presenceThreshold` as the second
+argument to `trackFace` or alongside `source` and `target` in
+`encodeTrackFace`. Each threshold applies to that call only, ranges from 0
+to 1 and defaults to 0.5.
+
+The detector runs on every frame. When searching the whole image, the
+tracker accepts a detection at or above `detectionThreshold`. It returns
+a face only when presence exceeds `presenceThreshold`, then uses the mesh
+to crop the next frame. When presence drops, the next frame searches the
+whole image again. A size change also starts a new search. The tracker
+returns unsmoothed landmarks.
+
+Submit pending work before calling `reset()` for a new video or `dispose()`
+to release the weights and scratch buffers.
