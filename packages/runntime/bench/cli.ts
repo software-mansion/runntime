@@ -56,7 +56,7 @@ const run = spawnSync(
 const rows = readdirSync(results)
   .filter((f) => f.endsWith('.json'))
   .flatMap((f) => JSON.parse(readFileSync(`${results}/${f}`, 'utf8')) as CaseResult[]);
-const title = `A: \`${values.base}\` (${sha}), B: \`HEAD\` (${head})${dirty}`;
+const title = `A: \`${values.base}\` where \`HEAD\` left it (${sha}), B: \`HEAD\` (${head})${dirty}`;
 writeFileSync(`${results}/report.md`, `${title}\n\n${formatTable(rows)}\n`);
 const ranKernels = values.kernels?.split(',') ?? known;
 const ran: AbRun = {

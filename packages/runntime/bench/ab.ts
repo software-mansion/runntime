@@ -1,7 +1,7 @@
-/** The kernel A/B runner. A is the base ref's `src` (copied to `.bench/base`
- *  by `bench/cli.ts`), B is this checkout's `src`. Both run in one page on the
- *  same device and inputs, with their rounds interleaved so GPU clock
- *  changes hit both versions alike. */
+/** The kernel A/B runner. A is `src` of the commit the checkout left the base
+ *  ref at (copied to `.bench/base` by `bench/cli.ts`), B is this checkout's
+ *  `src`. Both run in one page on the same device and inputs, with their
+ *  rounds interleaved so GPU clock changes hit both versions alike. */
 import tgpu, { type TgpuRoot } from 'typegpu';
 import { afterAll, describe, inject, it } from 'vitest';
 import { commands } from 'vitest/browser';
@@ -26,7 +26,7 @@ type Value = libB.Value;
 type ValueMeta = libB.ValueMeta;
 
 /** What a case builds with, for one of the two library versions: A (the
- *  base ref) or B (this checkout). */
+ *  base) or B (this checkout). */
 export interface Version {
   label: 'A' | 'B';
   lib: Lib;
