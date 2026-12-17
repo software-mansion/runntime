@@ -3,7 +3,7 @@
  *  are the keys of the checkpoint and cannot be renamed. */
 
 import type { TgpuRoot } from 'typegpu';
-import { add, cat, maxPool2d, mul, nn, toChw, toHwc4, type Value } from '../../core/internal.ts';
+import { add, maxPool2d, nn, padChannels, toChw, toHwc4, type Value } from '../../core/internal.ts';
 import { FACE_LANDMARK_COUNT } from './pipeline.ts';
 
 const { Conv2d, Module, ModuleList, PReLU } = nn;
@@ -40,7 +40,7 @@ class FaceBlock extends Module {
   forward(x: Value): Value {
     let skip = x;
     if (this.stride === 2) skip = maxPool2d(x, { kernelSize: 2, stride: 2, padding: 0 });
-    if (this.outChannels === 2 * this.inChannels) skip = cat([skip, mul(skip, 0)], 0);
+    if (this.outChannels > this.inChannels) skip = padChannels(skip, this.outChannels);
     const narrowed = this.narrow_prelu.forward(this.narrow.forward(x));
     return this.prelu.forward(add(skip, this.pointwise.forward(this.depthwise.forward(narrowed))));
   }
