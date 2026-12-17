@@ -145,18 +145,14 @@ description: How to write and run tests and benchmarks in this repo. Use wheneve
   `RUNNTIME_BENCH_DIR=<dir> pnpm --filter runntime bench:ab model [<file>] [-b <ref>] [-t <rows>] [-r <rounds>]`.
   `<dir>` is the directory of the model's benchmark ("Model benchmark"
   below), from the zip of the pull request that ended its port.
-- It runs ruNNtime's rows of that benchmark on `src` of the commit the
-  checkout left the base ref at and on this checkout's, in turns, `-r`
-  rounds a side: three unless given, two at least. It prints a table per
-  benchmark file, with a markdown copy for the pull request in
-  `.bench/models/<model>.md`, and leaves the result file next to the
-  benchmark as it is.
-- A model A/B row says `faster` or `slower` only past both sides' spread
-  over their rounds, at least 3%. Run a difference close to its noise again
-  with a larger `-r`. The two sides run in pages of their own,
-  so a small difference stays inside the noise: a kernel's change goes in
-  the kernel A/B first. `-t` takes the rows as `bench:model` does: name
-  `ruNNtime` in it, or the other engines run too, for nothing.
+- The table for the pull request is in `.bench/models/<model>.md`. The
+  result file next to the benchmark is not touched.
+- A row says `faster` or `slower` only when the difference is larger than
+  its noise column, 3% at least. When the two are close, run again with a
+  larger `-r`.
+- For a change to a kernel, run the kernel A/B first: the model A/B does
+  not show a small difference.
+- When you pass `-t`, keep `ruNNtime` in it, or the other engines run too.
 - Close the GPU-heavy apps before a run, and run on power. A row that flips
   between runs is noise, not a result.
 
