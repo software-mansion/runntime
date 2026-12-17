@@ -37,6 +37,7 @@ class FaceBlock extends Module {
   }
 }
 
+/** The detector's first conv: 5×5 at stride 2, then ReLU. */
 class FaceStem extends Module {
   readonly conv: SameConv2d;
   constructor(channels: number) {
@@ -48,6 +49,7 @@ class FaceStem extends Module {
   }
 }
 
+/** Channels the first conv gives, at half the input's size. */
 const FACE_STEM_CHANNELS = 24;
 
 /** The detector's blocks, in order. */

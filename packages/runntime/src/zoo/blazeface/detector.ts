@@ -28,11 +28,14 @@ import {
 import { BlazeFaceModel } from './model.ts';
 import { FACE_INPUT_SIZE, FACE_LEVELS, FACE_VALUES } from './pipeline.ts';
 
+/** The loaded network, as createFaceModel() returns it. */
 export interface FaceModel {
   /** The faces scored `scoreThreshold` or more in the whole image, in image
    *  pixels, best first, each with its 6 landmarks as keypoints.
    *  One submit, made before the call returns, and one readback. */
   run(source: GPUTexture | GPUExternalTexture, scoreThreshold: number): Promise<SsdDetection[]>;
+  /** Frees the weights and every GPU buffer the network holds. A call in
+   *  flight rejects. */
   dispose(): void;
 }
 

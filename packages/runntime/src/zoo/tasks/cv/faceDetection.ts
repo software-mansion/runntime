@@ -20,6 +20,7 @@ export interface FaceDetectorModel {
   readonly modelPath?: ModelPath;
 }
 
+/** What detectFaces() takes besides the image. */
 export interface DetectFacesOptions {
   /** Drops faces scored below this, 0 to 1. Default 0.5. */
   readonly confidenceThreshold?: number;
@@ -37,6 +38,7 @@ export interface FaceDetection {
   readonly landmarks: Readonly<Record<FaceLandmark, Point>>;
 }
 
+/** The runner createFaceDetector() returns. */
 export interface FaceDetector {
   /** The landmark names, in the model's order. */
   readonly landmarkNames: readonly FaceLandmark[];

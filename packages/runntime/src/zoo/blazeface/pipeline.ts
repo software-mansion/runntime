@@ -27,6 +27,7 @@ export const FACE_LANDMARKS = [
   'rightEarTragion',
   'leftEarTragion',
 ] as const;
+/** The name of one of the 6 face landmarks. */
 export type FaceLandmark = (typeof FACE_LANDMARKS)[number];
 
 /** Values per anchor: a box as centre x, centre y, width, height, then the
