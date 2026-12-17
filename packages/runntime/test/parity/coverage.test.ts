@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { BLAZEFACE_PARITY } from '../zoo/blazeface/parity.manifest.ts';
 import { DEPTHART_B_PARITY, DEPTHART_S_PARITY } from '../zoo/depthart/parity.manifest.ts';
 import { EMBEDDINGGEMMA2_PARITY } from '../zoo/embeddinggemma2/parity.manifest.ts';
+import { FACE_LANDMARKER_PARITY } from '../zoo/face-landmarker/parity.manifest.ts';
 import { HANDS_LANDMARKS_PARITY, HANDS_PALM_PARITY } from '../zoo/hands/parity.manifest.ts';
 import { MINILM_PARITY } from '../zoo/minilm/parity.manifest.ts';
 import { MOBILENETV4_PARITY } from '../zoo/mobilenetv4/parity.manifest.ts';
@@ -47,6 +48,7 @@ const MANIFESTS: readonly ParityManifest[] = [
   DEPTHART_S_PARITY,
   DEPTHART_B_PARITY,
   EMBEDDINGGEMMA2_PARITY,
+  FACE_LANDMARKER_PARITY,
   HANDS_PALM_PARITY,
   HANDS_LANDMARKS_PARITY,
   MINILM_PARITY,
