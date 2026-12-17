@@ -715,7 +715,7 @@ describe('a quantized Linear', () => {
     const sd = await fromSafetensors(bufferSource(file), { chunkBytes: 0 });
     const weight = sd.tensors.get('fc.weight')!;
     if (weight.kind !== 'quant') throw new Error('expected a quantized tensor');
-    const ints = vi.spyOn(weight, 'ints');
+    const packed = vi.spyOn(weight, 'packed');
     const upload = recorder();
     const progress: [string, number, number][] = [];
     const net = new Net();
@@ -729,7 +729,7 @@ describe('a quantized Linear', () => {
       ['Float32Array', meta([4])],
     ]);
     expect(upload.mock.calls[1]![0]).toEqual(new Float32Array([0, 1, 2, 3, 0.5, 1.5, 2.5, 3.5]));
-    expect(ints).toHaveBeenCalledTimes(1);
+    expect(packed).toHaveBeenCalledTimes(1);
     // 32 int8 bytes + 16 scale bytes, then the 16-byte bias: the payload size
     expect(progress).toEqual([
       ['fc.weight', 48, 64],

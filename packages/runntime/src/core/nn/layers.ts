@@ -40,6 +40,7 @@ import {
   deriveFromTensors,
   type LazyStateDict,
   type LazyTensor,
+  packInts,
   type QuantTensor,
 } from '../weights/safetensors.ts';
 import { concatRows, dequantize, readFloats, transposeWeight } from '../weights/transforms.ts';
@@ -117,8 +118,8 @@ export class Embedding extends Module<[readonly number[] | Value], Value> {
   }
 }
 
-/** Turns `weight` into quantW words [k, n], packed from `ints` with one row
- *  of k per output, and puts its f32 scales right after it as
+/** Turns `weight` into quantW words [k, n], packed from `packed`, the ints
+ *  as QuantTensor.packed() gives them with one row of k per output, and puts its f32 scales right after it as
  *  `<prefix>.weightScale`, so both bind in file order. The words carry t's
  *  whole download size. Returns the scale parameter. */
 function loadQuantWeight(
@@ -127,7 +128,7 @@ function loadQuantWeight(
   weight: Parameter,
   t: QuantTensor,
   shape: { k: number; n: number },
-  ints: () => Promise<Int8Array>,
+  packed: () => Promise<Uint8Array>,
   scales: { dims: number[]; data: () => Promise<Float32Array> },
 ): Parameter {
   const { k, n } = shape;
@@ -135,7 +136,9 @@ function loadQuantWeight(
   weight.retype('quantW', (k * n * t.bits) / 32, [k, n]);
   const elems = scales.dims.reduce((a, b) => a * b, 1);
   const scale = new Parameter({ elems, dtype: 'f32', dims: scales.dims }, undefined, true);
-  const words = deriveFromTensors([k, n], [t], async () => packQuantW(await ints(), k, n, t.bits));
+  const words = deriveFromTensors([k, n], [t], async () =>
+    packQuantW(await packed(), k, n, t.bits),
+  );
   const entries = [...sd.tensors];
   sd.tensors.clear();
   for (const [key, tensor] of entries) {
@@ -270,7 +273,7 @@ export class Linear extends Module {
       this.weight,
       tensor,
       { k, n },
-      () => tensor.ints(),
+      () => tensor.packed(),
       { dims: [groups, n], data: () => scaleColumns(tensor, groups, n) },
     );
   }
@@ -729,7 +732,7 @@ export class Conv1d extends Module {
             }
           }
         }
-        return out;
+        return packInts(out, t.bits);
       },
       { dims: [groups, n], data: () => scaleColumns(t, groups, n) },
     );
@@ -917,7 +920,7 @@ export class ConvTranspose1d extends Module {
             }
           }
         }
-        return out;
+        return packInts(out, t.bits);
       },
       { dims: [cIn, groups], data: () => scalesF32(t) },
     );

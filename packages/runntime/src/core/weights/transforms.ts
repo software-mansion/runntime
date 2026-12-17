@@ -142,23 +142,33 @@ export function concatRows(parts: readonly LazyTensor[]): LazyTensor {
   const byteLength = parts.reduce((sum, p) => sum + p.byteLength, 0);
   const quant = quantParts('concatRows', parts);
   if (quant) {
+    const { bits } = quant[0]!;
+    /** The parts' `read` arrays end to end. */
+    const stack = async <T extends Int8Array | Uint8Array>(
+      out: T,
+      read: (p: QuantTensor) => Promise<T>,
+    ): Promise<T> => {
+      let base = 0;
+      for (const d of await readEachOnce(quant, read)) {
+        out.set(d, base);
+        base += d.length;
+      }
+      return out;
+    };
+    // Parts of whole bytes stack as stored. An int4 part of an odd number of
+    // values ends in half a byte, so those stack as ints.
+    const wholeBytes = quant.every((p) => (numel(p.shape) * bits) % 8 === 0);
     return quantTensor({
       name: `concatRows(${[...new Set(quant.map((p) => p.name))].join(', ')})`,
       sources: [...new Set(quant.flatMap((p) => p.sources))],
       shape,
-      bits: quant[0]!.bits,
+      bits,
       groupSize: quant[0]!.groupSize,
       byteLength,
-      async ints() {
-        const out = new Int8Array(numel(shape));
-        let base = 0;
-        for (const d of await readEachOnce(quant, (p) => p.ints())) {
-          out.set(d, base);
-          base += d.length;
-        }
-        return out;
-      },
       scales: async () => stackFloats(await readEachOnce(quant, (p) => p.scales())),
+      ...(wholeBytes
+        ? { packed: () => stack(new Uint8Array((numel(shape) * bits) / 8), (p) => p.packed()) }
+        : { ints: () => stack(new Int8Array(numel(shape)), (p) => p.ints()) }),
     });
   }
   return deriveFromTensors(shape, parts, async (parts) =>

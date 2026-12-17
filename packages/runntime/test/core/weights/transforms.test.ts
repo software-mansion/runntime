@@ -333,6 +333,34 @@ describe.each([8, 4] as const)('int%i quantized sources', (bits) => {
     });
   });
 
+  it('concatRows stacks the stored bytes', async () => {
+    const a = await quantSource(bits, 2, 'w.weight', w);
+    const b = await quantSource(bits, 2, 'v.weight', v);
+    const ints = vi.spyOn(a, 'ints');
+    // int8: a byte per value. int4: two values per byte, the first in the low nibble.
+    const want =
+      bits === 8
+        ? [1, 0xfe, 3, 0xfc, 5, 0xfa, 7, 0xf8, 0xff, 0, 6, 0xf9]
+        : [0xe1, 0xc3, 0xa5, 0x87, 0x0f, 0x96];
+    const out = concatRows([a, b]);
+    if (out.kind !== 'quant') throw new Error('expected a quantized tensor');
+    expect([...(await out.packed())]).toEqual(want);
+    expect(ints).not.toHaveBeenCalled();
+  });
+
+  it('concatRows stacks parts of an odd number of values', async () => {
+    // groups of 1, so a split can leave 3 columns: [2, 3] and [1, 3]
+    const each = (entry: QuantEntry) => ({ ...entry, scales: entry.ints.map(() => 1) });
+    const [a] = splitCols(await quantSource(bits, 1, 'w.weight', each(w)), [3, 1]);
+    const [b] = splitCols(await quantSource(bits, 1, 'v.weight', each(v)), [3, 1]);
+    const out = concatRows([a!, b!]);
+    if (out.kind !== 'quant') throw new Error('expected a quantized tensor');
+    expect([...(await out.ints())]).toEqual([1, -2, 3, 5, -6, 7, -1, 0, 6]);
+    // int4: 9 values in 5 bytes, the last one half empty
+    const want = bits === 8 ? [1, 0xfe, 3, 5, 0xfa, 7, 0xff, 0, 6] : [0xe1, 0x53, 0x7a, 0x0f, 0x06];
+    expect([...(await out.packed())]).toEqual(want);
+  });
+
   it('concatRows throws CHECKPOINT_MISMATCH for mixed parts', async () => {
     const a = await quantSource(bits, 2, 'w.weight', w);
     const float = await source('F32', [1, 2, 3, 4], [1, 4]);
