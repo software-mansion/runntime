@@ -17,8 +17,8 @@ import {
   type ImageRegion,
   type LazyStateDict,
 } from '../../core/internal.ts';
-import { IDLE_READBACKS } from '../shared/readbacks.ts';
 import type { ModelLoadOptions } from '../load.ts';
+import { createReadbacks } from '../shared/readbacks.ts';
 import { FaceLandmarksModel } from './model.ts';
 import { FACE_INPUT_SIZE, FACE_LANDMARK_COUNT } from './pipeline.ts';
 
@@ -66,29 +66,12 @@ export async function createFaceLandmarksReader(
   const crops = Array.from({ length: maxFaces }, () =>
     createRegionToChw(root, FACE_INPUT_SIZE, { outside: 'edge' }),
   );
-  // Every call in flight reads back through a buffer of its own, so a call
-  // can submit before the one before it has read. Up to IDLE_READBACKS are
-  // used again once their call is done.
-  const readbacks = new Set<GPUBuffer>();
-  const idleReadbacks: GPUBuffer[] = [];
-  const takeReadback = (): GPUBuffer => {
-    const idle = idleReadbacks.pop();
-    if (idle) return idle;
-    const made = root.device.createBuffer({
-      size: maxFaces * FACE_VALUES * BYTES,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    });
-    readbacks.add(made);
-    return made;
-  };
-  let disposed = false;
+  const readbacks = createReadbacks(root.device, maxFaces * FACE_VALUES * BYTES);
   const dispose = () => {
-    disposed = true;
     model.dispose();
     input.destroy();
     for (const crop of crops) crop.dispose();
-    // A call in flight rejects: destroy() ends its pending map.
-    for (const readback of readbacks) readback.destroy();
+    readbacks.dispose();
     executor.dispose();
   };
   try {
@@ -119,7 +102,7 @@ export async function createFaceLandmarksReader(
       source: GPUTexture | GPUExternalTexture,
       regions: readonly ImageRegion[],
     ): Promise<Float32Array> => {
-      const staging = takeReadback();
+      const staging = readbacks.take();
       try {
         // Recorded, given its regions and submitted before anything is
         // awaited: an external texture is alive only until this task ends,
@@ -140,16 +123,7 @@ export async function createFaceLandmarksReader(
         // slice() copies: the mapped range dies with unmap()
         return new Float32Array(staging.getMappedRange(), 0, regions.length * FACE_VALUES).slice();
       } finally {
-        // dispose() has destroyed the buffer of a call it found in flight.
-        if (!disposed) {
-          if (idleReadbacks.length < IDLE_READBACKS) {
-            if (staging.mapState === 'mapped') staging.unmap();
-            idleReadbacks.push(staging);
-          } else {
-            readbacks.delete(staging);
-            staging.destroy();
-          }
-        }
+        readbacks.release(staging);
       }
     };
 
