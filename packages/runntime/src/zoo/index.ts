@@ -124,6 +124,15 @@ export {
 export { HAND_LANDMARKS, type HandLandmark } from './hands/pipeline.ts';
 
 export {
+  createFaceDetector,
+  type DetectFacesOptions,
+  type FaceDetection,
+  type FaceDetector,
+  type FaceDetectorModel,
+} from './tasks/cv/faceDetection.ts';
+export { FACE_LANDMARKS, type FaceLandmark } from './blazeface/pipeline.ts';
+
+export {
   createDepthEstimator,
   type DepthEstimator,
   type DepthEstimatorModel,

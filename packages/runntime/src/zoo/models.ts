@@ -14,6 +14,7 @@ import type { SpeechToTextModel } from './tasks/audio/speechToText.ts';
 import type { TextToSpeechModel } from './tasks/audio/textToSpeech.ts';
 import type { ImageClassifierModel } from './tasks/cv/imageClassification.ts';
 import type { DepthEstimatorModel } from './tasks/cv/depthEstimation.ts';
+import type { FaceDetectorModel } from './tasks/cv/faceDetection.ts';
 import type { InstanceSegmenterModel } from './tasks/cv/instanceSegmentation.ts';
 import type { ObjectDetectorModel } from './tasks/cv/objectDetection.ts';
 import type { KeypointDetectorModel } from './tasks/cv/keypointDetection.ts';
@@ -123,6 +124,10 @@ const YOLO26_POSE_S = {
 const YOLO26_POSE_M = {
   modelPath: weights('yolo26-pose', 'm', 'f16'),
 } satisfies KeypointDetectorModel;
+
+const BLAZEFACE_SHORT_RANGE = {
+  modelPath: weights('blazeface', 'short-range', 'f16'),
+} satisfies FaceDetectorModel;
 
 const REVERB_REPO = `${HUB}/Reverb-TTS/resolve/main/model`;
 /** The Higgs Audio v2 tokenizer, Reverb's codec: its int8 encoder and int8
@@ -255,6 +260,16 @@ export const models = {
       S: YOLO26_POSE_S,
       /** The medium size, 42 MB. More accurate, slower. */
       M: YOLO26_POSE_M,
+    },
+  },
+  faceDetection: {
+    /** MediaPipe's BlazeFace: faces with 6 landmarks, f16 weights. The
+     *  model runs in f16 only. */
+    BLAZEFACE: {
+      DEFAULT: BLAZEFACE_SHORT_RANGE,
+      /** The short-range model, for faces within about 2 metres of the
+       *  camera, 0.2 MB. */
+      SHORT_RANGE: BLAZEFACE_SHORT_RANGE,
     },
   },
   depthEstimation: {
