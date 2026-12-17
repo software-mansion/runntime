@@ -48,4 +48,11 @@ export { SSM_DIRS, SSM_STATE, ssmScanMerge, ssmScanProject, ssmSelectiveScan } f
 export { type ConvAct, conv2d, conv2dPads } from './ops/conv/conv2d.ts';
 export { ACT_CODE, type ActName, type SlotAct } from './ops/shared.ts';
 export { convTranspose2d } from './ops/conv/convTranspose2d.ts';
-export { avgPool2d, maxPool2d, pad2d, resizeBilinear2d, upsample2d } from './ops/conv/pool.ts';
+export {
+  avgPool2d,
+  maxPool2d,
+  pad2d,
+  padChannels,
+  resizeBilinear2d,
+  upsample2d,
+} from './ops/conv/pool.ts';

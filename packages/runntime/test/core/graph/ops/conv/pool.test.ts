@@ -3,6 +3,7 @@ import {
   avgPool2d,
   maxPool2d,
   pad2d,
+  padChannels,
   resizeBilinear2d,
   upsample2d,
 } from '../../../../../src/core/graph/ops.ts';
@@ -106,6 +107,22 @@ describe('pad2d', () => {
     { padH: 0, padW: 0.5 },
   ])('rejects ($padH, $padW)', (opts) => {
     expect(() => pad2d(map(3, 4), opts)).toThrow(/pads must be non-negative integers/);
+  });
+});
+
+describe('padChannels', () => {
+  it.each([
+    { name: 'adds channels and keeps the size', channels: 8 },
+    { name: 'adds channels inside the last block of 4', channels: 6 },
+    { name: 'adds nothing', channels: 5 },
+  ])('$name', ({ channels }) => {
+    expect(padChannels(map(3, 4), channels).shape).toEqual(hwc4Input(channels, 3, 4).shape);
+  });
+
+  it.each([4, 6.5])('rejects %s channels for a map of 5', (channels) => {
+    expect(() => padChannels(map(3, 4), channels)).toThrow(
+      /channels must be an integer of 5 or more/,
+    );
   });
 });
 

@@ -102,6 +102,7 @@ export {
   avgPool2d,
   channelAffine,
   pad2d,
+  padChannels,
   prelu,
   resizeBilinear2d,
   rmsNorm,
