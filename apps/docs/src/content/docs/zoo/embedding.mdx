@@ -15,6 +15,12 @@ text in 100+ languages, images, video and audio, or
 [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2),
 a much smaller model for English text.
 
+:::note[Model license]
+Each model's weights have their own license. Read it on the Hugging Face
+page of [EmbeddingGemma 2](https://huggingface.co/software-mansion/runntime-embeddinggemma-2)
+or [all-MiniLM-L6-v2](https://huggingface.co/software-mansion/runntime-all-MiniLM-L6-v2) before you ship them.
+:::
+
 ## Quick start
 
 ```ts twoslash
@@ -257,10 +263,3 @@ const embedder = await createEmbedder(models.embedding.EMBEDDINGGEMMA_2.DEFAULT,
 | ------------------------------------------------------------------------------------- | ----------------------------------- | -------------------------------------------- | ----- | ------------------ | ---------------- | ---------------------- |
 | [EmbeddingGemma 2](https://huggingface.co/software-mansion/runntime-embeddinggemma-2) | `models.embedding.EMBEDDINGGEMMA_2` | text in 100+ languages, images, video, audio | yes   | 768, 512, 256, 128 | 2048             | f16 1.5 GB, f32 2.7 GB |
 | [all-MiniLM-L6-v2](https://huggingface.co/software-mansion/runntime-all-MiniLM-L6-v2) | `models.embedding.ALL_MINILM_L6_V2` | English text                                 | no    | 384                | 256, at most 512 | f16 45 MB, f32 91 MB   |
-
-## License
-
-The weights of both models,
-[EmbeddingGemma 2](https://huggingface.co/software-mansion/runntime-embeddinggemma-2)
-and [all-MiniLM-L6-v2](https://huggingface.co/software-mansion/runntime-all-MiniLM-L6-v2),
-are under Apache-2.0, which allows commercial use.

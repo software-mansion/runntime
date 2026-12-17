@@ -21,6 +21,12 @@ DepthART, so a `depth-estimation` pipeline with one of those ids runs
 DepthART, not Depth Anything. The map comes back at 448×448 with smaller
 for nearer, the opposite of Depth Anything.
 
+:::note[Model license]
+The DepthART weights have their own license. Read it on their
+[Hugging Face page](https://huggingface.co/software-mansion/runntime-depthart) before you ship
+them.
+:::
+
 ## Quick start
 
 ```ts twoslash
@@ -277,8 +283,3 @@ const estimator = await createDepthEstimator(models.depthEstimation.DEPTHART.DEF
 | ----------------------------------------------------------------------- | ----------------------------------- | ------------ | ------- | ---------------------- |
 | [DepthART](https://huggingface.co/software-mansion/runntime-depthart) s | `models.depthEstimation.DEPTHART.S` | f16, 12.6 MB | 448×448 | 448×448 relative depth |
 | [DepthART](https://huggingface.co/software-mansion/runntime-depthart) b | `models.depthEstimation.DEPTHART.B` | f16, 23.6 MB | 448×448 | 448×448 relative depth |
-
-## License
-
-The [DepthART weights](https://huggingface.co/software-mansion/runntime-depthart)
-are under Apache-2.0, which allows commercial use.

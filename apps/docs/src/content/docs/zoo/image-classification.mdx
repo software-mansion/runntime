@@ -17,6 +17,12 @@ whole.
 Conv-Small, trained on ImageNet-1k: 1000 classes of animals, vehicles,
 food, tools and household objects.
 
+:::note[Model license]
+The MobileNetV4 weights have their own license. Read it on their
+[Hugging Face page](https://huggingface.co/software-mansion/runntime-mobilenetv4) before you ship
+them.
+:::
+
 ## Quick start
 
 ```ts twoslash
@@ -276,8 +282,3 @@ const classifier = await createImageClassifier(models.imageClassification.MOBILE
 | Model                                                                              | Config                                   | Weights      | Classes     | Input   |
 | ---------------------------------------------------------------------------------- | ---------------------------------------- | ------------ | ----------- | ------- |
 | [MobileNetV4-Conv-S](https://huggingface.co/software-mansion/runntime-mobilenetv4) | `models.imageClassification.MOBILENETV4` | f16, 10.3 MB | ImageNet-1k | 224×224 |
-
-## License
-
-The [MobileNetV4 weights](https://huggingface.co/software-mansion/runntime-mobilenetv4)
-are under Apache-2.0, which allows commercial use.
