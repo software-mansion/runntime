@@ -39,6 +39,7 @@ import {
   createCopyChHwc4Pipeline,
   createMaxPool2dHwc4Pipeline,
   createPad2dHwc4Pipeline,
+  createPadChannelsHwc4Pipeline,
   createPreluHwc4Pipeline,
   createResizeBilinearHwc4Pipeline,
   createToChwPipeline,
@@ -512,6 +513,24 @@ export const pad2dHwc4Spec = defineSpec({
         pipeline,
         'pad2d_hwc4',
         { c, h, w, outElems: node.shape.elems, ...holderBlocks(pOut, extras) },
+        { x: narrow(inputs[0]!, 'f16'), out: narrow(out, 'f16') },
+      ),
+    ];
+  },
+});
+
+export const padChannelsHwc4Spec = defineSpec({
+  attrs: () => undefined,
+  cfg: () => undefined,
+  pipeline: (root) => createPadChannelsHwc4Pipeline(root),
+  encode: ({ node, pipeline, inputs, out, ctx }) => {
+    const [c, h, w] = node.pending!.inputs[0]!.shape.dims as [number, number, number];
+    return [
+      moveHwc4Handle(
+        ctx.root,
+        pipeline,
+        'padChannels_hwc4',
+        { c, h, w, outElems: node.shape.elems, outC4: Math.ceil(node.shape.dims![0]! / 4) },
         { x: narrow(inputs[0]!, 'f16'), out: narrow(out, 'f16') },
       ),
     ];

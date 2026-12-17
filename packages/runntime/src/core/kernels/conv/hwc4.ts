@@ -1141,6 +1141,26 @@ const makePad2dHwc4Kernel = (padH: number, padW: number) =>
     moveLayout.$.out[(oy * wOut + ox) * dims.c4 + cB] = d.vec4h(v);
   });
 
+/** `dims.outC4` is the output's lanes per pixel: the input's `dims.c4`
+ *  lanes, then lanes of zeros. */
+const padChannelsHwc4Kernel = tgpu.computeFn({
+  in: { gid: d.builtin.globalInvocationId },
+  workgroupSize: [WORKGROUP_SIZE],
+})(({ gid }) => {
+  'use gpu';
+  const dims = moveLayout.$.dims;
+  const idx = flatIndex(gid);
+  if (idx >= dims.outC4 * dims.h * dims.w) {
+    return;
+  }
+  const cB = idx % dims.outC4;
+  let v = d.vec4h();
+  if (cB < dims.c4) {
+    v = d.vec4h(moveLayout.$.x[std.intdiv(idx, dims.outC4) * dims.c4 + cB]!);
+  }
+  moveLayout.$.out[idx] = d.vec4h(v);
+});
+
 const ResizeDims = d.struct({
   c4: d.u32,
   h: d.u32,
@@ -1285,6 +1305,10 @@ export function createPad2dHwc4Pipeline(root: TgpuRoot, cfg: { padH: number; pad
   return root.createComputePipeline({ compute: makePad2dHwc4Kernel(cfg.padH, cfg.padW) });
 }
 
+export function createPadChannelsHwc4Pipeline(root: TgpuRoot) {
+  return root.createComputePipeline({ compute: padChannelsHwc4Kernel });
+}
+
 export function createResizeBilinearHwc4Pipeline(root: TgpuRoot, cfg: { alignCorners: number }) {
   return root.createComputePipeline({
     compute: makeResizeBilinearHwc4Kernel(cfg.alignCorners === 1),
@@ -1353,6 +1377,7 @@ export type MoveHwc4Pipeline =
   | ReturnType<typeof createMaxPool2dHwc4Pipeline>
   | ReturnType<typeof createAvgPool2dHwc4Pipeline>
   | ReturnType<typeof createPad2dHwc4Pipeline>
+  | ReturnType<typeof createPadChannelsHwc4Pipeline>
   | ReturnType<typeof createUpsample2dHwc4Pipeline>;
 
 export function moveHwc4Handle(
