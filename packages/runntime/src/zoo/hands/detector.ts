@@ -17,15 +17,21 @@ import {
   type Value,
 } from '../../core/internal.ts';
 import type { ModelLoadOptions } from '../load.ts';
+import { createReadbacks } from '../shared/readbacks.ts';
+import {
+  decodeDetections,
+  detectionToImage,
+  ssdAnchors,
+  ssdOutputsByAnchor,
+  ssdOutputSizes,
+} from '../shared/ssd.ts';
 import { HandsModel } from './model.ts';
 import {
-  decodePalms,
   HAND_INPUT_SIZE,
   HAND_LANDMARKS,
   PALM_INPUT_SIZE,
   PALM_LEVELS,
   PALM_VALUES,
-  palmAnchors,
   type HandRegion,
   type Palm,
 } from './pipeline.ts';
@@ -76,16 +82,8 @@ const LANDMARK_VALUES = 3 * HAND_LANDMARKS.length;
 const HAND_VALUES = LANDMARK_VALUES + 1 + 1 + LANDMARK_VALUES;
 
 /** f32 values the palm detector takes: per level its scores, then its boxes. */
-const PALM_SIZES = PALM_LEVELS.flatMap(({ stride, anchorsPerCell }) => {
-  const cells = (PALM_INPUT_SIZE / stride) ** 2;
-  return [anchorsPerCell * cells, anchorsPerCell * PALM_VALUES * cells];
-});
+const PALM_SIZES = ssdOutputSizes(PALM_INPUT_SIZE, PALM_LEVELS, PALM_VALUES);
 const PALM_TOTAL = PALM_SIZES.reduce((sum, size) => sum + size, 0);
-
-/** Readback buffers kept for the calls to come. A call in flight beyond
- *  them makes a buffer of its own and destroys it when it is done, so a
- *  burst of calls leaves no more than this many behind. */
-export const IDLE_READBACKS = 4;
 
 /** Loads both networks from one checkpoint. Needs `shader-f16`. */
 export async function createHandModels(
@@ -113,31 +111,14 @@ export async function createHandModels(
   const sizeBytes = 2 * Uint32Array.BYTES_PER_ELEMENT;
   const handsAt = sizeBytes;
   const palmsAt = handsAt + maxHands * HAND_VALUES * BYTES;
-  // Every call in flight reads back through a buffer of its own, so a call
-  // can submit before the one before it has read. Up to IDLE_READBACKS are
-  // used again once their call is done.
-  const readbacks = new Set<GPUBuffer>();
-  const idleReadbacks: GPUBuffer[] = [];
-  const takeReadback = (): GPUBuffer => {
-    const idle = idleReadbacks.pop();
-    if (idle) return idle;
-    const made = root.device.createBuffer({
-      size: palmsAt + PALM_TOTAL * BYTES,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    });
-    readbacks.add(made);
-    return made;
-  };
-  let disposed = false;
+  const readbacks = createReadbacks(root.device, palmsAt + PALM_TOTAL * BYTES);
   const dispose = () => {
-    disposed = true;
     model.dispose();
     palmInput.destroy();
     handInput.destroy();
     palmCrop.dispose();
     for (const crop of handCrops) crop.dispose();
-    // A call in flight rejects: destroy() ends its pending map.
-    for (const readback of readbacks) readback.destroy();
+    readbacks.dispose();
     palmExecutor.dispose();
     handExecutor.dispose();
   };
@@ -169,7 +150,7 @@ export async function createHandModels(
     // Every crop shares the two crop pipelines.
     if (warm) await palmCrop.compile();
 
-    const anchors = palmAnchors();
+    const anchors = ssdAnchors(PALM_INPUT_SIZE, PALM_LEVELS);
     // forward() ends every output in toChw or astype to f32.
     const buffers = (targets: readonly Value[]) =>
       targets.map((target) => root.unwrap(target.buffer as F32Buffer));
@@ -177,47 +158,21 @@ export async function createHandModels(
     const handBuffers = buffers(handFrame.targets);
     const handSizes = [LANDMARK_VALUES, 1, 1, LANDMARK_VALUES];
 
-    /** The palm detector's planes as decodePalms reads them: a cell's
-     *  anchors together, PALM_VALUES per anchor. */
-    const palmsFrom = (values: Float32Array, imageSize: readonly [number, number]) => {
-      const boxes = new Float32Array((anchors.length / 2) * PALM_VALUES);
-      const scores = new Float32Array(anchors.length / 2);
-      let at = 0;
-      let anchor = 0;
-      for (const { stride, anchorsPerCell } of PALM_LEVELS) {
-        const cells = (PALM_INPUT_SIZE / stride) ** 2;
-        const scoresAt = at;
-        const boxesAt = at + anchorsPerCell * cells;
-        at = boxesAt + anchorsPerCell * PALM_VALUES * cells;
-        for (let cell = 0; cell < cells; cell++) {
-          for (let inCell = 0; inCell < anchorsPerCell; inCell++, anchor++) {
-            scores[anchor] = values[scoresAt + inCell * cells + cell]!;
-            for (let value = 0; value < PALM_VALUES; value++) {
-              boxes[anchor * PALM_VALUES + value] =
-                values[boxesAt + (inCell * PALM_VALUES + value) * cells + cell]!;
-            }
-          }
-        }
-      }
-      // The detector read the smallest upright square around the image
-      const [width, height] = imageSize;
-      const scale = Math.max(width, height) / PALM_INPUT_SIZE;
-      const toImage = (x: number, y: number) => ({
-        x: (x - PALM_INPUT_SIZE / 2) * scale + width / 2,
-        y: (y - PALM_INPUT_SIZE / 2) * scale + height / 2,
-      });
-      return (palmThreshold: number): Palm[] =>
-        decodePalms(boxes, scores, anchors, palmThreshold).map((palm) => {
-          const center = toImage(palm.xCenter, palm.yCenter);
-          return {
-            score: palm.score,
-            xCenter: center.x,
-            yCenter: center.y,
-            width: palm.width * scale,
-            height: palm.height * scale,
-            keypoints: palm.keypoints.map(({ x, y }) => toImage(x, y)),
-          };
-        });
+    /** The palms the detector's outputs hold, in image pixels. */
+    const palmsFrom = (
+      outputs: Float32Array,
+      imageSize: readonly [number, number],
+      palmThreshold: number,
+    ): Palm[] => {
+      const { scores, boxes } = ssdOutputsByAnchor(
+        outputs,
+        PALM_INPUT_SIZE,
+        PALM_LEVELS,
+        PALM_VALUES,
+      );
+      return decodeDetections(boxes, scores, anchors, palmThreshold).map((palm) =>
+        detectionToImage(palm, PALM_INPUT_SIZE, imageSize),
+      );
     };
 
     /** One submit: the values the landmark model gives for each of
@@ -229,7 +184,7 @@ export async function createHandModels(
       findPalms: boolean,
     ) => {
       const count = Math.min(regions.length, maxHands);
-      const staging = takeReadback();
+      const staging = readbacks.take();
       try {
         // Recorded, given its regions and submitted before anything is
         // awaited: an external texture is alive only until this task ends,
@@ -266,16 +221,7 @@ export async function createHandModels(
           palms: new Float32Array(bytes, palmsAt, findPalms ? PALM_TOTAL : 0).slice(),
         };
       } finally {
-        // dispose() has destroyed the buffer of a call it found in flight.
-        if (!disposed) {
-          if (idleReadbacks.length < IDLE_READBACKS) {
-            if (staging.mapState === 'mapped') staging.unmap();
-            idleReadbacks.push(staging);
-          } else {
-            readbacks.delete(staging);
-            staging.destroy();
-          }
-        }
+        readbacks.release(staging);
       }
     };
 
@@ -315,7 +261,7 @@ export async function createHandModels(
           worldLandmarks: values.subarray(LANDMARK_VALUES + 2),
         };
       });
-      const palms = findPalms ? palmsFrom(out.palms, out.imageSize)(palmThreshold) : [];
+      const palms = findPalms ? palmsFrom(out.palms, out.imageSize, palmThreshold) : [];
       return { hands, palms };
     };
     return { run, dispose };

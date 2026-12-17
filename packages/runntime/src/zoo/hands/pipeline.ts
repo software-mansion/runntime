@@ -1,9 +1,9 @@
-/** The CPU side of MediaPipe Hands: the palm detector's anchors and box
- *  decoding, the weighted merge of overlapping palms, the rotated square a
- *  hand is cropped from, the way back from a crop to the image, and which
- *  hands are one hand found twice. The
- *  constants are those of MediaPipe's hand landmarker graph. */
+/** The CPU side of MediaPipe Hands: the palm detector's levels, the rotated
+ *  square a hand is cropped from, the way back from a crop to the image, and
+ *  which hands are one hand found twice. The constants are those of
+ *  MediaPipe's hand landmarker graph. */
 
+import { overlap, type CenterBox, type SsdDetection, type SsdLevel } from '../shared/ssd.ts';
 import type { Point } from '../tasks/cv/ops/point.ts';
 
 /** Width and height of the palm detector's input, in pixels. */
@@ -17,7 +17,7 @@ export const HAND_INPUT_SIZE = 224;
 export const PALM_LEVELS = [
   { stride: 8, anchorsPerCell: 2 },
   { stride: 16, anchorsPerCell: 6 },
-] as const;
+] as const satisfies readonly SsdLevel[];
 
 /** Keypoints the palm detector gives for a palm. */
 export const PALM_KEYPOINTS = 7;
@@ -29,13 +29,6 @@ export const PALM_VALUES = 4 + 2 * PALM_KEYPOINTS;
 /** MediaPipe divides the landmark model's z by this, on top of the crop's
  *  width (`normalize_z` of its hand landmarks graph). */
 export const LANDMARK_DEPTH_SCALE = 0.4;
-
-/** Raw scores are cut to this range before the sigmoid. */
-const SCORE_LIMIT = 100;
-
-/** Palms that overlap by more than this share, intersection over union,
- *  are one palm. */
-const MERGE_OVERLAP = 0.3;
 
 /** A palm whose square overlaps one before it by more than this share,
  *  intersection over union, is that hand: the default of MediaPipe's
@@ -125,18 +118,8 @@ const MIDDLE_BASE = 9;
 const RING_BASE = 13;
 const PINKY_BASE = 17;
 
-/** One palm, its box and keypoints in pixels: of the palm detector's input
- *  as decodePalms gives it, of the image as the hand models do. */
-export interface Palm {
-  /** The score, 0 to 1. */
-  readonly score: number;
-  readonly xCenter: number;
-  readonly yCenter: number;
-  readonly width: number;
-  readonly height: number;
-  /** The 7 palm keypoints. */
-  readonly keypoints: readonly Point[];
-}
+/** One palm with its 7 keypoints, in image pixels. */
+export type Palm = SsdDetection;
 
 /** A square of the image, turned: its centre and side in image pixels, and
  *  its turn in radians, clockwise on screen, 0 for fingers pointing up. */
@@ -145,114 +128,6 @@ export interface HandRegion {
   readonly yCenter: number;
   readonly size: number;
   readonly rotation: number;
-}
-
-/** The anchor centres, x then y per anchor, in pixels of the palm
- *  detector's input, in the order the model writes its anchors: level by
- *  level, row by row. Every anchor has the size of the whole input. */
-export function palmAnchors(): Float32Array {
-  const centers: number[] = [];
-  for (const { stride, anchorsPerCell } of PALM_LEVELS) {
-    const cells = PALM_INPUT_SIZE / stride;
-    for (let row = 0; row < cells; row++) {
-      for (let column = 0; column < cells; column++) {
-        for (let anchor = 0; anchor < anchorsPerCell; anchor++) {
-          centers.push((column + 0.5) * stride, (row + 0.5) * stride);
-        }
-      }
-    }
-  }
-  return new Float32Array(centers);
-}
-
-/** The palms scored `scoreThreshold` or more, best first, with overlapping
- *  ones merged. `boxes` holds PALM_VALUES per anchor and `scores` one raw
- *  score, both in `anchors` order. An anchor whose score or box holds a
- *  value that is not a finite number is no palm. */
-export function decodePalms(
-  boxes: Float32Array,
-  scores: Float32Array,
-  anchors: Float32Array,
-  scoreThreshold: number,
-): Palm[] {
-  const found: Palm[] = [];
-  for (let anchor = 0; anchor < scores.length; anchor++) {
-    const raw = Math.min(Math.max(scores[anchor]!, -SCORE_LIMIT), SCORE_LIMIT);
-    const score = 1 / (1 + Math.exp(-raw));
-    // Not `score < scoreThreshold`: that keeps a NaN.
-    if (!(score >= scoreThreshold)) continue;
-    const at = anchor * PALM_VALUES;
-    if (!boxes.subarray(at, at + PALM_VALUES).every(Number.isFinite)) continue;
-    const x = anchors[anchor * 2]!;
-    const y = anchors[anchor * 2 + 1]!;
-    found.push({
-      score,
-      xCenter: boxes[at]! + x,
-      yCenter: boxes[at + 1]! + y,
-      width: boxes[at + 2]!,
-      height: boxes[at + 3]!,
-      keypoints: Array.from({ length: PALM_KEYPOINTS }, (_, keypoint) => ({
-        x: boxes[at + 4 + keypoint * 2]! + x,
-        y: boxes[at + 5 + keypoint * 2]! + y,
-      })),
-    });
-  }
-  return mergePalms(found);
-}
-
-/** An upright box, by its centre. */
-interface Box {
-  readonly xCenter: number;
-  readonly yCenter: number;
-  readonly width: number;
-  readonly height: number;
-}
-
-/** Intersection over union of two boxes. */
-function overlap(a: Box, b: Box): number {
-  const width =
-    Math.min(a.xCenter + a.width / 2, b.xCenter + b.width / 2) -
-    Math.max(a.xCenter - a.width / 2, b.xCenter - b.width / 2);
-  const height =
-    Math.min(a.yCenter + a.height / 2, b.yCenter + b.height / 2) -
-    Math.max(a.yCenter - a.height / 2, b.yCenter - b.height / 2);
-  if (width <= 0 || height <= 0) return 0;
-  const shared = width * height;
-  return shared / (a.width * a.height + b.width * b.height - shared);
-}
-
-/** Merges palms that overlap: each group becomes one palm with the best
- *  score of the group, and the box and keypoints averaged by score. Best
- *  first. A box without an area overlaps nothing, itself included: as in
- *  MediaPipe, the best palm left is then kept as it is and the merge ends
- *  there, without the palms after it. */
-export function mergePalms(palms: readonly Palm[]): Palm[] {
-  let left = [...palms].sort((a, b) => b.score - a.score);
-  const merged: Palm[] = [];
-  while (left.length > 0) {
-    const best = left[0]!;
-    const group = left.filter((palm) => overlap(best, palm) > MERGE_OVERLAP);
-    if (group.length === 0) {
-      merged.push(best);
-      break;
-    }
-    left = left.filter((palm) => !group.includes(palm));
-    const total = group.reduce((sum, palm) => sum + palm.score, 0);
-    const average = (value: (palm: Palm) => number) =>
-      group.reduce((sum, palm) => sum + value(palm) * palm.score, 0) / total;
-    merged.push({
-      score: best.score,
-      xCenter: average((palm) => palm.xCenter),
-      yCenter: average((palm) => palm.yCenter),
-      width: average((palm) => palm.width),
-      height: average((palm) => palm.height),
-      keypoints: best.keypoints.map((_, keypoint) => ({
-        x: average((palm) => palm.keypoints[keypoint]!.x),
-        y: average((palm) => palm.keypoints[keypoint]!.y),
-      })),
-    });
-  }
-  return merged;
 }
 
 /** The turn that puts `to` straight above `from` on screen, in radians
@@ -335,7 +210,7 @@ export function withNewHands(
   found: readonly HandRegion[],
   maxHands: number,
 ): HandRegion[] {
-  const upright = ({ xCenter, yCenter, size }: HandRegion): Box => ({
+  const upright = ({ xCenter, yCenter, size }: HandRegion): CenterBox => ({
     xCenter,
     yCenter,
     width: size,
@@ -363,7 +238,7 @@ export function duplicateHands(hands: readonly (readonly Point[])[]): number[] {
     const pinky = hand[PINKY_BASE]!;
     return Math.max(distance(wrist, index), distance(index, pinky), distance(pinky, wrist));
   });
-  const boxes = hands.map((hand): Box => {
+  const boxes = hands.map((hand): CenterBox => {
     const xs = hand.map((point) => point.x);
     const ys = hand.map((point) => point.y);
     const [left, right] = [Math.min(...xs), Math.max(...xs)];

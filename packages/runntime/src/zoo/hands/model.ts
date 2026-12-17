@@ -17,33 +17,12 @@ import {
   sigmoid,
   toChw,
   toHwc4,
-  type ConvAct,
   type Value,
 } from '../../core/internal.ts';
+import { SameConv2d } from '../shared/sameConv2d.ts';
 import { HAND_LANDMARKS, PALM_LEVELS, PALM_VALUES } from './pipeline.ts';
 
 const { Conv2d, Linear, Module, ModuleList, PReLU } = nn;
-
-/** A Conv2d padded as TensorFlow's SAME does, for odd kernels and an even
- *  input: (kernelSize − 1) / 2 zeros after the image, and as many before it
- *  at stride 1, one fewer at stride 2. */
-class SameConv2d extends Conv2d {
-  constructor(
-    inChannels: number,
-    outChannels: number,
-    opts: { kernelSize: number; stride?: number; groups?: number; activation?: ConvAct },
-  ) {
-    const after = (opts.kernelSize - 1) / 2;
-    const before = opts.stride === 2 ? after - 1 : after;
-    super(inChannels, outChannels, {
-      ...opts,
-      padTop: before,
-      padBottom: after,
-      padLeft: before,
-      padRight: after,
-    });
-  }
-}
 
 /** The palm detector's block: a 5×5 depthwise conv and a 1×1 conv, added to
  *  the input, then PReLU. At stride 2 the input is max-pooled for the sum,
