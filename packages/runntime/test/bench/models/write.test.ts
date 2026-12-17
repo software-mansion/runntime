@@ -1,8 +1,18 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import type { BenchComparison } from '../../../bench/models/result.ts';
+import type { BenchComparison, BenchResult } from '../../../bench/models/result.ts';
+import type { RunRow } from '../../../bench/models/run.ts';
 import {
   benchDir,
   benchFile,
@@ -127,6 +137,7 @@ describe('writeBenchResult', () => {
     dir: bench,
     machine: 'Apple M2 Pro, 32 GB',
     commit: '37564006',
+    dirty: false,
     hide: { [bench]: '<bench>', [home]: '~' },
   };
   const comparison = (reason: string): BenchComparison => ({
@@ -178,6 +189,230 @@ describe('writeBenchResult', () => {
       comparisons: [
         { rows: [{}, { notMeasured: 'failed: no such file <bench>/audio/a.wav under ~/Library' }] },
       ],
+    });
+  });
+
+  describe('for a run that left rows out', () => {
+    const measured = {
+      engine: 'transformers.js',
+      precision: 'q4',
+      values: { ms: 2 },
+      check: { what: 'the text is the reference', passed: true },
+    };
+    const left: RunRow = { engine: 'ruNNtime', precision: 'f16', leftOut: true };
+    /** The page of a run of the second row alone, with `rows` for its rows
+     *  when given. */
+    const second = (rows: RunRow[] = [left, measured]) => {
+      const [said] = page().comparisons;
+      return { ...page(), comparisons: [{ ...said!, rows }] };
+    };
+    const path = (model: string) => join(bench, `${model}.bench.ts`);
+    const text = (model: string) => readFileSync(join(bench, `${model}.bench.json`), 'utf8');
+    /** Rewrites the result file of `model` with `change` made to it. */
+    const rewrite = (model: string, change: (result: BenchResult) => BenchResult) =>
+      writeFileSync(
+        join(bench, `${model}.bench.json`),
+        JSON.stringify(change(JSON.parse(text(model)) as BenchResult)),
+      );
+
+    it('puts the rows it ran in the file that is there, and keeps the others', () => {
+      writeBenchResult(run, path('again'), page());
+      expect(writeBenchResult(run, path('again'), second())).toBeUndefined();
+      expect(read('again.bench.json')).toMatchObject({
+        comparisons: [{ rows: [comparison('').rows[0], measured] }],
+      });
+    });
+
+    it('puts a row that failed over one that was measured', () => {
+      const failed = { engine: 'ruNNtime', precision: 'f16', notMeasured: 'failed: device lost' };
+      writeBenchResult(run, path('failed'), page());
+      const other: RunRow = { engine: 'transformers.js', precision: 'q4', leftOut: true };
+      expect(writeBenchResult(run, path('failed'), second([failed, other]))).toBeUndefined();
+      expect(read('failed.bench.json')).toMatchObject({
+        comparisons: [{ rows: [failed, comparison('failed: device lost').rows[1]] }],
+      });
+    });
+
+    it('takes a file that lists its engines in another order and has a note', () => {
+      writeBenchResult(run, path('order'), page());
+      rewrite('order', (result) => ({
+        ...result,
+        engines: { ruNNtime: '37564006', 'transformers.js': '4.0.0' },
+        comparisons: result.comparisons.map((c) => ({ ...c, note: 'The q4 file is 40 MB.' })),
+      }));
+      expect(writeBenchResult(run, path('order'), second())).toBeUndefined();
+      expect(read('order.bench.json')).toMatchObject({
+        comparisons: [{ note: 'The q4 file is 40 MB.', rows: [{}, measured] }],
+      });
+    });
+
+    it('takes a file whose method was written without a path of the machine', () => {
+      const withPath = (sent: ReturnType<typeof second>) => ({
+        ...sent,
+        comparisons: sent.comparisons.map((c) => ({ ...c, method: `Clips of ${bench}/audio.` })),
+      });
+      writeBenchResult(run, path('hidden'), withPath(page()));
+      expect(writeBenchResult(run, path('hidden'), withPath(second()))).toBeUndefined();
+      expect(read('hidden.bench.json')).toMatchObject({
+        comparisons: [{ method: 'Clips of <bench>/audio.', rows: [{}, measured] }],
+      });
+    });
+
+    const other = 'holds other comparisons, metrics or rows';
+    it.each<{
+      name: string;
+      model: string;
+      now?: BenchRun;
+      sent?: ReturnType<typeof second>;
+      why: string;
+    }>([
+      {
+        name: 'the checkout has uncommitted changes',
+        model: 'dirty',
+        now: { ...run, dirty: true },
+        why: 'the checkout has uncommitted changes',
+      },
+      {
+        name: 'the file is of another commit',
+        model: 'commit',
+        now: { ...run, commit: 'c8617129' },
+        why: 'commit.bench.json is of another ruNNtime commit or other engine versions',
+      },
+      {
+        name: 'the file is of another engine version',
+        model: 'engine',
+        sent: { ...second(), engines: { 'transformers.js': '4.3.1' } },
+        why: 'engine.bench.json is of another ruNNtime commit or other engine versions',
+      },
+      {
+        name: 'the file is of another machine',
+        model: 'machine',
+        now: { ...run, machine: 'Apple M4, 16 GB' },
+        why: 'machine.bench.json is of another machine',
+      },
+      {
+        name: 'the file is of another browser',
+        model: 'browser',
+        sent: { ...second(), browser: 'Chromium 150' },
+        why: 'browser.bench.json is of another browser',
+      },
+      {
+        name: 'the file has another method',
+        model: 'method',
+        sent: {
+          ...second(),
+          comparisons: second().comparisons.map((c) => ({ ...c, method: 'Forty clips.' })),
+        },
+        why: `method.bench.json ${other}`,
+      },
+      {
+        name: 'the file has another metric',
+        model: 'metric',
+        sent: {
+          ...second(),
+          comparisons: second().comparisons.map((c) => ({ ...c, metrics: [] })),
+        },
+        why: `metric.bench.json ${other}`,
+      },
+      {
+        name: 'the file has no comparison of the run',
+        model: 'count',
+        sent: { ...second(), comparisons: [...second().comparisons, ...second().comparisons] },
+        why: `count.bench.json ${other}`,
+      },
+      {
+        name: 'the file names a row another way',
+        model: 'named',
+        sent: second([{ ...left, size: 'tiny' }, measured]),
+        why: `named.bench.json ${other}`,
+      },
+      {
+        name: 'the file has its rows in another order',
+        model: 'sorted',
+        sent: second([measured, left]),
+        why: `sorted.bench.json ${other}`,
+      },
+      {
+        name: 'the file has a row less',
+        model: 'less',
+        sent: second([left, measured, { engine: 'ONNX Runtime', precision: 'q4', leftOut: true }]),
+        why: `less.bench.json ${other}`,
+      },
+    ])('keeps the file as it is and says why when $name', ({ model, now = run, sent, why }) => {
+      writeBenchResult(run, path(model), page());
+      const was = text(model);
+      expect(writeBenchResult(now, path(model), sent ?? second())).toBe(
+        `${model}.bench.json not written: the run left rows out, and ${why}`,
+      );
+      expect(text(model)).toBe(was);
+    });
+
+    it('keeps a file of another day', () => {
+      writeBenchResult(run, path('day'), page());
+      rewrite('day', (result) => ({ ...result, date: '2026-01-01' }));
+      expect(writeBenchResult(run, path('day'), second())).toBe(
+        'day.bench.json not written: the run left rows out, and day.bench.json is of 2026-01-01, not of today',
+      );
+    });
+
+    it('keeps a file older than a source file next to it', () => {
+      const dir = join(bench, 'edited');
+      mkdirSync(dir);
+      writeBenchResult(run, join(dir, 'edited.bench.ts'), page());
+      // Not a source file, and one changed before the result was written.
+      const later = new Date(Date.now() + 60_000);
+      const earlier = new Date(Date.now() - 60_000);
+      for (const [name, time] of [
+        ['notes.zip', later],
+        ['other.bench.json', later],
+        ['wer.ts', earlier],
+      ] as const) {
+        writeFileSync(join(dir, name), '');
+        utimesSync(join(dir, name), time, time);
+      }
+      expect(writeBenchResult(run, join(dir, 'edited.bench.ts'), second())).toBeUndefined();
+
+      writeFileSync(join(dir, 'clips.json'), '[]');
+      utimesSync(join(dir, 'clips.json'), later, later);
+      expect(writeBenchResult(run, join(dir, 'edited.bench.ts'), second())).toBe(
+        'edited.bench.json not written: the run left rows out, and clips.json changed since edited.bench.json was written',
+      );
+    });
+
+    it.each([
+      {
+        name: 'no file',
+        model: 'absent',
+        held: undefined,
+        why: 'there is no result file to put its rows in',
+      },
+      {
+        name: 'a file that holds no result',
+        model: 'held',
+        held: '{}',
+        why: 'held.bench.json holds no benchmark result',
+      },
+      {
+        name: 'a file that is no JSON',
+        model: 'torn',
+        held: '{',
+        why: 'torn.bench.json holds no benchmark result',
+      },
+    ])('writes nothing next to $name, and says why', ({ model, held, why }) => {
+      if (held !== undefined) writeFileSync(join(bench, `${model}.bench.json`), held);
+      expect(writeBenchResult(run, path(model), second())).toBe(
+        `${model}.bench.json not written: the run left rows out, and ${why}`,
+      );
+      if (held === undefined) expect(() => text(model)).toThrow();
+      else expect(text(model)).toBe(held);
+    });
+
+    it('writes nothing for a run of no row', () => {
+      const none = second([left, { engine: 'transformers.js', precision: 'q4', leftOut: true }]);
+      expect(writeBenchResult(run, path('none'), none)).toBe(
+        'none.bench.json not written: the run left rows out, and no row ran',
+      );
+      expect(() => read('none.bench.json')).toThrow();
     });
   });
 
