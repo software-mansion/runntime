@@ -1,6 +1,7 @@
 /** The numbers side of the model A/B: ruNNtime's rows of a model benchmark
- *  run on the base ref's `src` (A) and on this checkout's (B), a result file
- *  per round and side. Pure, so the Node unit tests cover it. */
+ *  run on `src` of the commit the checkout left the base ref at (A) and on
+ *  this checkout's (B), a result file per round and side. Pure, so the Node
+ *  unit tests cover it. */
 import { compare, formatPercent, markdownRow, MIN_NOISE, type Verdict } from '../stats.ts';
 import type { BenchMetric, BenchResult, BenchRow } from './result.ts';
 
