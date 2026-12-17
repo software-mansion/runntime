@@ -1,4 +1,5 @@
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -189,6 +190,36 @@ describe('writeBenchResult', () => {
       comparisons: [
         { rows: [{}, { notMeasured: 'failed: no such file <bench>/audio/a.wav under ~/Library' }] },
       ],
+    });
+  });
+
+  describe('with a directory for the result', () => {
+    const out = join(root, 'ab', 'A0');
+    const left: RunRow = { engine: 'transformers.js', precision: 'q4', leftOut: true };
+    const [said] = page().comparisons;
+    const [ruNNtime] = said!.rows;
+
+    it('writes the rows that ran there, and nothing next to the benchmark file', () => {
+      const ranFirst = { ...said!, rows: [ruNNtime!, left] };
+      const ranNone = { ...said!, title: 'The model alone', rows: [left] };
+      const sent = { ...page(), comparisons: [ranFirst, ranNone] };
+      // In a directory of the benchmark's, as a second file of the name may be.
+      const path = join(bench, 'sizes', 'ab.bench.ts');
+      // With uncommitted changes, as the checkout of an A/B may have.
+      expect(writeBenchResult({ ...run, dirty: true, out }, path, sent)).toBeUndefined();
+      expect(JSON.parse(readFileSync(join(out, 'sizes', 'ab.bench.json'), 'utf8'))).toMatchObject({
+        model: 'ab',
+        comparisons: [{ title: 'End to end', rows: [ruNNtime] }],
+      });
+      expect(existsSync(join(bench, 'sizes'))).toBe(false);
+    });
+
+    it('writes nothing, and says so, when no row ran', () => {
+      const sent = { ...page(), comparisons: [{ ...said!, rows: [left] }] };
+      expect(writeBenchResult({ ...run, out }, join(bench, 'none.bench.ts'), sent)).toBe(
+        'none.bench.json not written: no row ran',
+      );
+      expect(existsSync(join(out, 'none.bench.json'))).toBe(false);
     });
   });
 
