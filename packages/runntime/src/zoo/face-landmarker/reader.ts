@@ -17,7 +17,7 @@ import {
   type ImageRegion,
   type LazyStateDict,
 } from '../../core/internal.ts';
-import { IDLE_READBACKS } from '../hands/detector.ts';
+import { IDLE_READBACKS } from '../shared/readbacks.ts';
 import type { ModelLoadOptions } from '../load.ts';
 import { FaceLandmarksModel } from './model.ts';
 import { FACE_INPUT_SIZE, FACE_LANDMARK_COUNT } from './pipeline.ts';
