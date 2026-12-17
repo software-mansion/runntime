@@ -3,7 +3,11 @@ export interface HiggsDecoderConfig {
   /** RVQ codebooks per frame. */
   readonly codebooks: number;
   readonly codebookSize: number;
-  /** Width of a frame's input row, from the codebook table. */
+  /** Width of a codebook row. */
+  readonly codebookDim: number;
+  /** Width of project_out's output, which fc2 reads. */
+  readonly hidden: number;
+  /** Width of a frame's input row to the acoustic decoder: fc2's output. */
   readonly latent: number;
   /** Channels after the first conv; each block halves them. */
   readonly channels: number;
@@ -16,6 +20,8 @@ export interface HiggsDecoderConfig {
 export const HIGGS_DECODER: HiggsDecoderConfig = Object.freeze({
   codebooks: 8,
   codebookSize: 1024,
+  codebookDim: 64,
+  hidden: 1024,
   latent: 256,
   channels: 1024,
   strides: [8, 5, 4, 2, 3],

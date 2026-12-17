@@ -75,6 +75,7 @@ async function load(
   try {
     const source = typeof modelPath === 'string' ? urlOf(modelPath) : modelPath;
     await model.loadStateDict(await fromSafetensors(source), { root });
+    await model.buildOutputTable(root);
   } catch (err) {
     model.dispose();
     throw err;

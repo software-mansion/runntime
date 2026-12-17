@@ -6,32 +6,37 @@
  *  encoderLoops times. The decoder reads the encoder output rotated by
  *  hidden_rotations[y]. Decoder layers end in a mixture of experts: a shared
  *  SwiGLU plus the one expert the router picks. Logits are
- *  head_proj(h) · out_tableᵀ + head_bias.
+ *  head_proj(h) · tableᵀ + head_bias, the table being the embeddings with the
+ *  rows emptyRows replaced by head_extra.
  *
  *  The decoder steps every beam at once. Its self-attention cache holds one
  *  row per position with the beams side by side, [positions, beams·dModel],
  *  so one attention call over beams·heads heads serves all beams. */
 
+import type { TgpuRoot } from 'typegpu';
 import {
   add,
-  derive,
+  createStorageFor,
+  evalValues,
   gatherRowsFrom,
+  gpuExecutor,
   linear,
   logitStats,
   matmul,
   nn,
   reshape,
   rope,
+  RunntimeError,
   sdpa,
   slice,
   swigluChunk,
+  tensor,
   transpose,
   writeRows,
   materialized,
-  type LazyStateDict,
   type Value,
 } from '../../core/internal.ts';
-import { requireTensor } from '../errors.ts';
+import { checkpointMismatch } from '../errors.ts';
 import type { VersorMTConfig } from './config.ts';
 
 /** The columns of a head that rotate together: the first half against the
@@ -231,9 +236,16 @@ export class VersorMT extends nn.Module {
   readonly decoder: nn.ModuleList<DecoderLayer>;
   readonly head_proj: nn.Linear;
   readonly head_bias: nn.Parameter;
-  /** The output table transposed, [embeddingDim, vocab]: the embeddings with
-   *  the rows emptyRows replaced by head_extra. */
-  readonly out_table: nn.Parameter;
+  /** The output table's rows emptyRows, [emptyRows, embeddingDim], read in
+   *  place of those rows of the embeddings. */
+  readonly head_extra: nn.Parameter;
+  /** head_empty holds emptyRows, which config.json's empty_rows gives too. */
+  override readonly ignoredTensors = ['head_empty'];
+  /** The output table, [embeddingDim, vocab]: the embeddings with the rows
+   *  emptyRows replaced by head_extra, laid out as matmul's [in, out] weight.
+   *  Built on the GPU by buildOutputTable(). */
+  private outTable: Value | undefined;
+  private outTableBuild: Promise<void> | undefined;
 
   constructor(readonly cfg: VersorMTConfig) {
     super();
@@ -252,30 +264,62 @@ export class VersorMT extends nn.Module {
     );
     this.head_proj = new nn.Linear(d, e);
     this.head_bias = new nn.Parameter({ elems: v, dtype: 'f32', dims: [1, v] });
-    this.out_table = new nn.Parameter({ elems: e * v, dtype: 'f32', dims: [e, v] });
+    this.head_extra = new nn.Parameter({
+      elems: cfg.emptyRows.length * e,
+      dtype: 'f32',
+      dims: [cfg.emptyRows.length, e],
+    });
   }
 
-  override transformStateDict(sd: LazyStateDict): void {
+  /** Builds the output table from the bound parameters, once: later calls
+   *  return the first call's promise. Whatever binds the parameters calls
+   *  it before stepLogits(). */
+  buildOutputTable(root: TgpuRoot): Promise<void> {
+    this.outTableBuild ??= this.buildOutTable(root).then((table) => {
+      this.outTable = table;
+    });
+    return this.outTableBuild;
+  }
+
+  /** The embeddings uploaded, head_extra written over their rows emptyRows,
+   *  then transposed into a buffer of the model's own. */
+  private async buildOutTable(root: TgpuRoot): Promise<Value> {
     const { vocabSize: v, embeddingDim: e, emptyRows } = this.cfg;
-    const embeddings = requireTensor(sd, 'embeddings', 'VersorMT');
-    // head_extra and head_empty only build the output table: the table is the
-    // derived tensor the model reads.
-    const extra = requireTensor(sd, 'head_extra', 'VersorMT');
-    sd.tensors.delete('head_extra');
-    sd.tensors.delete('head_empty'); // int64; config.json's empty_rows holds the same rows
-    sd.tensors.set(
-      'out_table',
-      derive([e, v], [embeddings, extra], ([table, rows]) => {
-        const out = new Float32Array(e * v);
-        for (let r = 0; r < v; r++) {
-          for (let c = 0; c < e; c++) out[c * v + r] = table[r * e + c]!;
-        }
-        emptyRows.forEach((r, i) => {
-          for (let c = 0; c < e; c++) out[c * v + r] = rows[i * e + c]!;
-        });
-        return out;
-      }),
-    );
+    const embeddings = this.embeddings.data;
+    if (!(embeddings instanceof Float32Array)) {
+      throw checkpointMismatch('VersorMT', 'embeddings are bf16, the model reads f16 or f32');
+    }
+    const extra = this.head_extra.value;
+    const { dtype } = extra.shape;
+    const shape = { elems: e * v, dtype, dims: [e, v] };
+    const table = materialized(shape, createStorageFor(root, shape));
+    const rows = tensor(root, embeddings, { elems: v * e, dtype, dims: [v, e] });
+    const ex = gpuExecutor(root);
+    try {
+      evalValues(
+        emptyRows.map((r, i) => writeRows(rows, slice(extra, 0, i, i + 1), r)),
+        ex,
+      );
+      evalValues([writeRows(table, transpose(rows), 0)], ex);
+      // Resolves once both submits have run: they read rows.
+      await ex.readback(table.buffer, { elems: 2, dtype, dims: [1, 2] });
+    } catch (err) {
+      table.buffer.destroy();
+      throw err;
+    } finally {
+      rows.buffer.destroy();
+      ex.dispose();
+    }
+    return table;
+  }
+
+  /** Frees the output table with the parameters. */
+  override dispose(): void {
+    this.outTable?.buffer.destroy();
+    this.outTable?.markReleased('VersorMT was disposed');
+    this.outTable = undefined;
+    this.outTableBuild = undefined;
+    super.dispose();
   }
 
   /** Embedding rows of `ids`, [ids, embeddingDim] f32 on the CPU. */
@@ -327,7 +371,13 @@ export class VersorMT extends nn.Module {
     this.decoder.items.forEach((layer, i) => {
       x = layer.step(x, cos, sin, caches[i]!, cross[i]!, t);
     });
-    return linear(this.head_proj.forward(x), this.out_table.value, this.head_bias.value);
+    if (!this.outTable) {
+      throw new RunntimeError(
+        'INVALID_ARGUMENT',
+        'VersorMT: call buildOutputTable() before stepLogits()',
+      );
+    }
+    return linear(this.head_proj.forward(x), this.outTable, this.head_bias.value);
   }
 
   /** Beam reorder: rewrites every cache's first idx rows in place, row r

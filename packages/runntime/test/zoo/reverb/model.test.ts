@@ -28,27 +28,14 @@ const layers = Array.from({ length: cfg.layers }, (_, i) => `llm.layers.${i}`);
 /** A zero checkpoint with the tensor names of a Reverb release file,
  *  `codebook_layer_offsets` included, and `extra` on top. */
 const hostedFile = (extra: Record<string, number[]> = {}) =>
-  zeroCheckpoint(
-    new ReverbModel(cfg),
-    layers.map((L) => `${L}.self_attn.qk_norm`),
-    {
-      codebook_layer_offsets: [codebooks],
-      ...Object.fromEntries(
-        layers.flatMap((L) => [
-          [`${L}.self_attn.q_norm.weight`, [d]],
-          [`${L}.self_attn.k_norm.weight`, [d]],
-        ]),
-      ),
-      ...extra,
-    },
-  );
+  zeroCheckpoint(new ReverbModel(cfg), [], { codebook_layer_offsets: [codebooks], ...extra });
 
 describe('ReverbModel', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  // Every layer stacks q with k and up with gate, and the hook tiles the q
-  // and k norms and centers the audio heads. Each must bind where the file
-  // holds its sources, or the loader fetches an evicted chunk again.
+  // Every layer stacks q with k and up with gate, and the hook centers the
+  // audio heads. Each must bind where the file holds its sources, or the
+  // loader fetches an evicted chunk again.
   it('fetches each chunk of its checkpoint once, in file order', async () => {
     // A [32, 32] projection is 4 KB: two to a chunk, and the file spans far
     // more chunks than the 4 the source keeps.
@@ -57,7 +44,7 @@ describe('ReverbModel', () => {
     expect(chunks).toEqual(onceInFileOrder(chunks));
   });
 
-  it('loads the release file without a warning: its hook drops the tensor it never reads', async () => {
+  it('loads the release file without a warning: it lists the tensor it never reads in ignoredTensors', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await chunksFetched(new ReverbModel(cfg), hostedFile(), 8192);
     expect(warn).not.toHaveBeenCalled();

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pending, type ValueMeta } from '../../../src/core/graph/value.ts';
 import {
   bufferSource,
@@ -8,53 +8,33 @@ import {
 } from '../../../src/core/weights/safetensors.ts';
 import type { HiggsDecoderConfig } from '../../../src/zoo/higgs/config.ts';
 import { HiggsDecoder } from '../../../src/zoo/higgs/decoder.ts';
-import { expectClose } from '../../gpu.ts';
-import { CFG, checkpoint, DIM, QUANT_CFG, quantize, type Sd } from './decoderCheckpoint.ts';
+import { CFG, checkpoint, QUANT_CFG, quantize, type Sd } from './decoderCheckpoint.ts';
 
-/** Loads with stand-ins for the GPU uploads; the CPU table is real. */
+/** Loads with stand-ins for the GPU uploads, strict: a tensor the decoder
+ *  neither reads nor ignores fails the load. */
 async function load(sd: LazyStateDict | Sd, cfg: HiggsDecoderConfig = CFG): Promise<HiggsDecoder> {
   const dec = new HiggsDecoder(cfg);
   await dec.loadStateDict(sd, {
     upload: (_data, shape: ValueMeta) => pending(shape, 'reshape', []),
+    strict: true,
   });
   return dec;
 }
 
-describe('HiggsDecoder', () => {
-  it('folds the codebooks, project_out and fc2 into one row per code', async () => {
-    const { sd, latents } = checkpoint();
-    const dec = await load(sd);
-    const frames = 4;
-    const codes = Int32Array.from(
-      { length: CFG.codebooks * frames },
-      (_, i) => (i * 3) % CFG.codebookSize,
-    );
-    expectClose(dec.latents(codes, frames), latents(codes, frames), { atol: 1e-6, rtol: 1e-5 });
-  });
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
-  it.for([8, 4] as const)(
-    'folds an int%i project_out and fc2 as their dequantized values, with every conv quantized',
-    async (bits) => {
-      const { file, dequantized } = quantize(checkpoint(QUANT_CFG).sd, bits);
-      const sd = await fromSafetensors(bufferSource(file), { chunkBytes: 0 });
-      const quant = await load(sd, QUANT_CFG);
-      const float = await load(dequantized, QUANT_CFG);
-      const frames = 4;
-      const codes = Int32Array.from(
-        { length: QUANT_CFG.codebooks * frames },
-        (_, i) => (i * 3) % QUANT_CFG.codebookSize,
-      );
-      // Both fold the same values in f64.
-      expect(quant.latents(codes, frames)).toEqual(float.latents(codes, frames));
-      const scales = [...quant.namedParameters()]
-        .map(([name]) => name)
-        .filter((name) => name.endsWith('weightScale'));
-      const convs = Object.keys(dequantized)
-        .filter((name) => name.startsWith('acoustic_decoder.') && name.endsWith('.weight'))
-        .map((name) => name.replace(/weight$/, 'weightScale'));
-      expect(scales.sort()).toEqual(convs.sort());
-    },
-  );
+describe('HiggsDecoder', () => {
+  it('loads the codec checkpoint as stored, its encoder half and training state ignored', async () => {
+    const warn = vi.spyOn(console, 'warn');
+    const dec = await load(checkpoint().sd);
+    expect(warn).not.toHaveBeenCalled();
+    const names = [...dec.namedParameters()].map(([name]) => name);
+    expect(names).toContain('quantizer.quantizers.2.codebook.embed');
+    expect(names).toContain('quantizer.quantizers.2.project_out.weight');
+    expect(names).toContain('fc2.weight');
+  });
 
   it('loads a conv_t1 stored as its equivalent conv as its dequantized floats', async () => {
     const { file, dequantized } = quantize(checkpoint(QUANT_CFG).sd, 8, { equivalentConvT: true });
@@ -67,64 +47,65 @@ describe('HiggsDecoder', () => {
     expect(await quantSd.tensors.get(name)!.f32()).toEqual(await floatSd.tensors.get(name)!.f32());
   });
 
-  it('keeps only the decoder of the codec checkpoint', () => {
-    const sd = memoryStateDict(checkpoint().sd);
-    new HiggsDecoder(CFG).transformStateDict(sd, '');
-    const names = [...sd.tensors.keys()];
-    expect(names.filter((n) => !n.startsWith('acoustic_decoder.'))).toEqual([
-      'codes.weight',
-      'codes_bias',
+  it.for([8, 4] as const)(
+    'loads an int%i project_out, fc2 and every conv quantized',
+    async (bits) => {
+      const { file, dequantized } = quantize(checkpoint(QUANT_CFG).sd, bits);
+      const sd = await fromSafetensors(bufferSource(file), { chunkBytes: 0 });
+      const dec = await load(sd, QUANT_CFG);
+      const scales = [...dec.namedParameters()]
+        .map(([name]) => name)
+        .filter((name) => name.endsWith('weightScale'));
+      const quantized = Object.keys(dequantized)
+        .filter(
+          (name) =>
+            (name.startsWith('acoustic_decoder.') && name.endsWith('.weight')) ||
+            name === 'fc2.weight' ||
+            name.endsWith('.project_out.weight'),
+        )
+        .map((name) => name.replace(/weight$/, 'weightScale'));
+      expect(scales.sort()).toEqual(quantized.sort());
+    },
+  );
+
+  it('refuses a codebook of another size', async () => {
+    const raw = checkpoint().sd;
+    raw['quantizer.quantizers.0.codebook.embed'] = {
+      data: new Float32Array(6 * CFG.codebookDim),
+      shape: [6, CFG.codebookDim],
+    };
+    await expect(load(raw)).rejects.toMatchObject({
+      code: 'CHECKPOINT_MISMATCH',
+      message: expect.stringMatching(/quantizer\.quantizers\.0\.codebook\.embed/),
+    });
+  });
+
+  it('refuses a checkpoint without a project_out', async () => {
+    const raw = checkpoint().sd;
+    delete raw['quantizer.quantizers.1.project_out.bias'];
+    await expect(load(raw)).rejects.toMatchObject({
+      code: 'CHECKPOINT_MISMATCH',
+      message: expect.stringMatching(/missing: .*quantizer\.quantizers\.1\.project_out\.bias/),
+    });
+  });
+
+  it('splits the codes into each codebook’s row indices', () => {
+    const dec = new HiggsDecoder(CFG);
+    const codes = Int32Array.from([0, 1, 2, 3, 4, 0]);
+    expect(dec.ids(codes, 2)).toEqual([
+      Float32Array.from([0, 1]),
+      Float32Array.from([2, 3]),
+      Float32Array.from([4, 0]),
     ]);
   });
 
-  it('keeps the tensors outside its own prefix', () => {
-    const raw = checkpoint().sd;
-    const sd = memoryStateDict({
-      ...Object.fromEntries(Object.entries(raw).map(([name, t]) => [`codec.${name}`, t])),
-      'lm.weight': { data: new Float32Array(4), shape: [4] },
-    });
-    new HiggsDecoder(CFG).transformStateDict(sd, 'codec');
-    const names = [...sd.tensors.keys()];
-    expect(names).toContain('lm.weight');
-    expect(names).toContain('codec.codes.weight');
-    expect(names).not.toContain('codec.fc2.weight');
-  });
-
-  it.each([
-    {
-      name: 'a checkpoint without a project_out',
-      edit: (sd: Sd) => delete sd['quantizer.quantizers.1.project_out.bias'],
-      error: /missing 'quantizer\.quantizers\.1\.project_out\.bias'/,
-    },
-    {
-      name: 'a codebook of another size',
-      edit: (sd: Sd) => {
-        sd['quantizer.quantizers.0.codebook.embed'] = {
-          data: new Float32Array(6 * DIM),
-          shape: [6, DIM],
-        };
-      },
-      error: /a codebook embed has shape \[6,4\], expected \[5,4\]/,
-    },
-  ])('refuses $name before reading any tensor', ({ edit, error }) => {
-    const raw = checkpoint().sd;
-    edit(raw);
-    const sd = memoryStateDict(raw);
-    expect(() => new HiggsDecoder(CFG).transformStateDict(sd, '')).toThrow(
-      expect.objectContaining({
-        code: 'CHECKPOINT_MISMATCH',
-        message: expect.stringMatching(error),
-      }),
-    );
-  });
-
-  it('rejects codes out of range and a wrong code count', async () => {
-    const dec = await load(checkpoint().sd);
+  it('rejects codes out of range and a wrong code count', () => {
+    const dec = new HiggsDecoder(CFG);
     const codes = new Int32Array(CFG.codebooks * 2);
-    expect(() => dec.latents(codes, 3)).toThrow(/6 codes for 3 codebooks × 3 frames/);
+    expect(() => dec.ids(codes, 3)).toThrow(/6 codes for 3 codebooks × 3 frames/);
     codes[1] = CFG.codebookSize;
-    expect(() => dec.latents(codes, 2)).toThrow(/code 5 out of range \[0, 5\)/);
+    expect(() => dec.ids(codes, 2)).toThrow(/code 5 out of range \[0, 5\)/);
     codes[1] = -1;
-    expect(() => dec.latents(codes, 2)).toThrow(/code -1 out of range/);
+    expect(() => dec.ids(codes, 2)).toThrow(/code -1 out of range/);
   });
 });

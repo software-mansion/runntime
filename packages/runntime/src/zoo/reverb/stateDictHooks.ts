@@ -1,13 +1,11 @@
 /** Derives what a Reverb release checkpoint stores differently from
  *  ReverbModel's parameters, as lazy tensors; nothing is fetched here. Every
  *  other tensor binds under its own name, since the modules are named like
- *  the checkpoint. `codebook_layer_offsets`, which the model never reads, is
- *  dropped.
+ *  the checkpoint.
  *
- *  q_norm is tiled over the q heads, k_norm over the kv heads. The audio
- *  heads are centered per codebook. */
+ *  The audio heads are centered per codebook. */
 
-import { concatRows, derive, type LazyStateDict, type LazyTensor } from '../../core/internal.ts';
+import { derive, type LazyStateDict, type LazyTensor } from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
 import type { ReverbConfig } from './config.ts';
 
@@ -53,10 +51,7 @@ export function transformReverbStateDict(
     return t;
   };
   const put = (name: string, t: LazyTensor) => sd.tensors.set(q(name), t);
-  const { heads, kvHeads, codebooks, codes, hidden } = cfg;
-
-  // Each codebook's offset into audio_embeddings is fixed at codebook·codes.
-  sd.tensors.delete(q('codebook_layer_offsets'));
+  const { codebooks, codes, hidden } = cfg;
 
   const audioHeads = take('audio_heads.weight');
   if (audioHeads.shape.join() !== `${codebooks * codes},${hidden}`) {
@@ -66,16 +61,4 @@ export function transformReverbStateDict(
     );
   }
   put('audio_heads.weight', centeredHeads(audioHeads, cfg));
-
-  for (let i = 0; i < cfg.layers; i++) {
-    const attn = `llm.layers.${i}.self_attn`;
-    const qn = take(`${attn}.q_norm.weight`);
-    const kn = take(`${attn}.k_norm.weight`);
-    const norms = concatRows([
-      ...Array<LazyTensor>(heads).fill(qn),
-      ...Array<LazyTensor>(kvHeads).fill(kn),
-    ]);
-    // concatRows reads a part listed several times once.
-    put(`${attn}.qk_norm`, { ...norms, byteLength: qn.byteLength + kn.byteLength });
-  }
 }
