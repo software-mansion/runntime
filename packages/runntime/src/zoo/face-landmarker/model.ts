@@ -63,6 +63,8 @@ class FaceStem extends Module {
 /** Channels of the model's seven stages, the first at half the input's
  *  size and each next one at half the size before. */
 const FACE_STAGES = [16, 32, 64, 128, 128, 128, 128] as const;
+/** Blocks that keep the map's size in each stage, after the one that
+ *  halves it. */
 const FACE_STAGE_BLOCKS = 4;
 
 /** Width and height of the last stage's map, which the conv of each head
