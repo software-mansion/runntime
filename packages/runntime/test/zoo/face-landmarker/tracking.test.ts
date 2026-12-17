@@ -3,19 +3,18 @@
  *  next follow from arithmetic. */
 import { describe, expect, it, vi } from 'vitest';
 import type { ImageRegion } from '../../../src/core/internal.ts';
-import {
-  FACE_LANDMARK_COUNT,
-  type FaceDetection,
-} from '../../../src/zoo/face-landmarker/pipeline.ts';
+import { FACE_LANDMARK_COUNT } from '../../../src/zoo/face-landmarker/pipeline.ts';
 import type { FaceReading } from '../../../src/zoo/face-landmarker/reader.ts';
 import { createFaceTracking } from '../../../src/zoo/face-landmarker/tracking.ts';
+import type { SsdDetection } from '../../../src/zoo/shared/ssd.ts';
 
 /** No stand-in reads the frame. */
 const FRAME = {} as GPUTexture;
 
 /** A face with a box of `box` pixels around (`xCenter`, 80) and level eyes.
  *  Its square is 1.5 times the box, upright. */
-const detection = (xCenter: number, box = 40): FaceDetection => ({
+const detection = (xCenter: number, box = 40): SsdDetection => ({
+  score: 0.9,
   xCenter,
   yCenter: 80,
   width: box,
@@ -53,7 +52,7 @@ const followed = (xCenter: number) => square(xCenter, 45);
 /** A detector that finds `faces.found`, and a reader that gives LANDMARKS
  *  with `faces.presence` for every region. */
 function standIns() {
-  const faces = { found: [] as FaceDetection[], presence: 0.9 };
+  const faces = { found: [] as SsdDetection[], presence: 0.9 };
   const detector = { detect: vi.fn(() => Promise.resolve(faces.found)) };
   const reader = {
     read: vi.fn((_source: GPUTexture | GPUExternalTexture, regions: readonly ImageRegion[]) =>

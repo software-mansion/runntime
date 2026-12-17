@@ -5,7 +5,7 @@
 
 import type { ImageRegion } from '../../core/internal.ts';
 import { regionToImage } from '../hands/pipeline.ts';
-import { overlap, type CenterBox } from '../shared/ssd.ts';
+import { overlap, type CenterBox, type SsdDetection } from '../shared/ssd.ts';
 import type { Point } from '../tasks/cv/ops/point.ts';
 
 /** Width and height of the landmark model's input, in pixels. */
@@ -30,17 +30,6 @@ const SAME_FACE_OVERLAP = 0.5;
  *  the eye on the left of the picture of an upright face first. */
 const EYE_CORNERS = [33, 263] as const;
 
-/** A face as a detector gives it, in image pixels. */
-export interface FaceDetection {
-  readonly xCenter: number;
-  readonly yCenter: number;
-  readonly width: number;
-  readonly height: number;
-  /** The face's keypoints. The first two are the eyes, the eye on the left
-   *  of the picture of an upright face first, as BlazeFace orders them. */
-  readonly keypoints: readonly Point[];
-}
-
 /** One landmark of a face: `x` and `y` in image pixels, `z` its depth from
  *  the middle of the head, smaller towards the camera, on the scale of
  *  `x`. */
@@ -52,12 +41,15 @@ export interface FacePoint extends Point {
  *  radians, clockwise on screen. */
 const rotationOf = (from: Point, to: Point) => Math.atan2(to.y - from.y, to.x - from.x);
 
-/** The square around the face of `detection`, its eyes level. MediaPipe
- *  takes 1.5 times the box's width and height and stretches that
- *  rectangle into the model's input. This is the square around its longer
- *  side: the same when the box is square. It matters on the frame a face
- *  is found only: the square after it comes from the landmarks. */
-export function regionFromDetection(detection: FaceDetection): ImageRegion {
+/** The square around the face of `detection`, a face in image pixels as
+ *  BlazeFace gives it: its first two keypoints are the eyes, the eye on the
+ *  left of the picture of an upright face first. The eyes are level in the
+ *  square. MediaPipe takes 1.5 times the box's width and height and
+ *  stretches that rectangle into the model's input. This is the square
+ *  around its longer side: the same when the box is square. It matters on
+ *  the frame a face is found only: the square after it comes from the
+ *  landmarks. */
+export function regionFromDetection(detection: SsdDetection): ImageRegion {
   return {
     xCenter: detection.xCenter,
     yCenter: detection.yCenter,

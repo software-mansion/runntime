@@ -6,16 +6,13 @@ import {
   regionFromDetection,
   regionFromLandmarks,
   withFoundFaces,
-  type FaceDetection,
 } from '../../../src/zoo/face-landmarker/pipeline.ts';
+import type { SsdDetection } from '../../../src/zoo/shared/ssd.ts';
 import type { Point } from '../../../src/zoo/tasks/cv/ops/point.ts';
 
 /** A detection with a box around (100, 80) and the given eyes. */
-const detection = (
-  width: number,
-  height: number,
-  eyes: readonly [Point, Point],
-): FaceDetection => ({
+const detection = (width: number, height: number, eyes: readonly [Point, Point]): SsdDetection => ({
+  score: 0.9,
   xCenter: 100,
   yCenter: 80,
   width,

@@ -1,26 +1,26 @@
 /** Faces followed through the frames of a video, as MediaPipe's face
  *  landmarker follows them: a face detector finds a face once, and the
  *  landmark model then reads it from frame to frame, in the square its
- *  landmarks of the frame before give. The detector is a parameter, so any
- *  one that gives FaceDetections fits. */
+ *  landmarks of the frame before give. */
 
 import type { ImageRegion } from '../../core/internal.ts';
+import type { SsdDetection } from '../shared/ssd.ts';
 import {
   landmarksToImage,
   regionFromDetection,
   regionFromLandmarks,
   withFoundFaces,
-  type FaceDetection,
   type FacePoint,
 } from './pipeline.ts';
 import type { FaceLandmarksReader } from './reader.ts';
 
 /** What follows faces needs of a face detector. */
 export interface FaceDetector {
-  /** The faces in `source`, in its pixels, best first. Submits its GPU work
-   *  before it returns: an external texture is gone after the task that
-   *  made the call. */
-  detect(source: GPUTexture | GPUExternalTexture): Promise<readonly FaceDetection[]>;
+  /** The faces in `source`, in its pixels, best first, as BlazeFace gives
+   *  them: the first two keypoints of each are its eyes. Submits its GPU
+   *  work before it returns: an external texture is gone after the task
+   *  that made the call. */
+  detect(source: GPUTexture | GPUExternalTexture): Promise<readonly SsdDetection[]>;
 }
 
 /** One face in the frame. */
