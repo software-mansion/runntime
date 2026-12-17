@@ -155,21 +155,32 @@ class MeshBlock extends Module {
   }
 }
 
+/** Channels at each mesh resolution, from the stem to the prediction heads. */
+const MESH_WIDTHS = [16, 32, 64, 128, 128, 128, 128] as const;
+/** Residual blocks that keep the resolution within each stage. */
+const MESH_BLOCKS_PER_STAGE = 4;
+const MESH_HEAD_CHANNELS = MESH_WIDTHS[MESH_WIDTHS.length - 1]!;
+
 class FaceMesh extends Module<[Value], Value[]> {
-  readonly stem = new Conv2d(3, 16, { kernelSize: 3, stride: 2, padBottom: 1, padRight: 1 });
-  readonly prelu = new PReLU(16);
+  readonly stem = new Conv2d(3, MESH_WIDTHS[0], {
+    kernelSize: 3,
+    stride: 2,
+    padBottom: 1,
+    padRight: 1,
+  });
+  readonly prelu = new PReLU(MESH_WIDTHS[0]);
   readonly blocks: nn.ModuleList<MeshBlock>;
-  readonly presence = new Conv2d(128, 1, { kernelSize: 2, stride: 2 });
-  readonly points = new Conv2d(128, LANDMARKS * 3, { kernelSize: 2, stride: 2 });
+  readonly presence = new Conv2d(MESH_HEAD_CHANNELS, 1, { kernelSize: 2, stride: 2 });
+  readonly points = new Conv2d(MESH_HEAD_CHANNELS, LANDMARKS * 3, { kernelSize: 2, stride: 2 });
 
   constructor() {
     super();
     const blocks: MeshBlock[] = [];
-    let channels = 16;
-    for (const width of [16, 32, 64, 128, 128, 128, 128]) {
+    let channels: number = MESH_WIDTHS[0];
+    for (const width of MESH_WIDTHS) {
       if (blocks.length) blocks.push(new MeshBlock(channels, width, 2));
       channels = width;
-      for (let i = 0; i < 4; i++) blocks.push(new MeshBlock(width, width, 1));
+      for (let i = 0; i < MESH_BLOCKS_PER_STAGE; i++) blocks.push(new MeshBlock(width, width, 1));
     }
     this.blocks = new ModuleList(blocks);
     this.half();
@@ -189,6 +200,8 @@ const PROJECTED_TOKENS = 96;
 const FEATURES = 64;
 /** Both projections expand fourfold, excluding the learned token. */
 const EXPANSION = 4;
+/** Four pairs of token and feature mixing blocks. */
+const MIXER_BLOCKS = 8;
 
 /** Alternate mixing tokens and mixing features within each token. */
 class MixerBlock extends Module {
@@ -216,7 +229,7 @@ class Blendshapes extends Module {
   readonly points = new Linear(BLENDSHAPE_LANDMARKS.length, PROJECTED_TOKENS);
   readonly features = new Linear(2, FEATURES);
   readonly blocks = new ModuleList(
-    Array.from({ length: 8 }, (_, i) => new MixerBlock(i % 2 === 0)),
+    Array.from({ length: MIXER_BLOCKS }, (_, i) => new MixerBlock(i % 2 === 0)),
   );
   readonly scores = new Linear(FEATURES, FACE_BLENDSHAPES.length);
   forward(x: Value): Value {

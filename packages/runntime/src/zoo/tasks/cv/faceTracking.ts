@@ -74,11 +74,11 @@ export interface FaceTracker {
   readonly schemas: { readonly output: FaceData };
   /** Returns the face in this frame, or null when absent. Submits before
    *  returning so a video texture can expire at the end of the task.
-   *  @throws RunntimeError `INVALID_ARGUMENT` for an invalid frame or threshold,
+   *  @throws RunntimeError `INVALID_ARGUMENT` for an invalid frame or options,
    *  or `RESOURCE_DISPOSED` after disposal. */
   trackFace(frame: ImageBuffer | GpuImage, options?: TrackFaceOptions): Promise<Face | null>;
   /** Records the full tracker without a CPU copy. Submit before reset or dispose.
-   *  @throws RunntimeError `INVALID_ARGUMENT` for an invalid source, target or threshold,
+   *  @throws RunntimeError `INVALID_ARGUMENT` for invalid options, including the source and target,
    *  or `RESOURCE_DISPOSED` after disposal. */
   encodeTrackFace(options: EncodeTrackFaceOptions): void;
   /** Forgets the crop before the next submission.
@@ -96,6 +96,8 @@ function checkFrame(frame: unknown): void {
 }
 
 function thresholds(options: TrackFaceOptions) {
+  if (typeof options !== 'object' || options === null)
+    throw new RunntimeError('INVALID_ARGUMENT', 'options: expected an object');
   const { detectionThreshold = 0.5, presenceThreshold = 0.5 } = options;
   for (const [name, value] of Object.entries({ detectionThreshold, presenceThreshold })) {
     if (typeof value !== 'number' || !(value >= 0 && value <= 1))
@@ -107,13 +109,19 @@ function thresholds(options: TrackFaceOptions) {
   return { detectionThreshold, presenceThreshold };
 }
 
+function hasAllScores(scores: Partial<Face['blendshapes']>): scores is Face['blendshapes'] {
+  return FACE_BLENDSHAPES.every((name) => scores[name] !== undefined);
+}
+
 function readFace(bytes: ArrayBuffer): Face | null {
   const { presence, landmarks, blendshapes: scores } = readFromArrayBuffer(bytes, faceData);
   if (!presence) return null;
-  const blendshapes = {} as Record<FaceBlendshape, number>;
+  const blendshapes: Partial<Record<FaceBlendshape, number>> = {};
   FACE_BLENDSHAPES.forEach((name, i) => {
-    blendshapes[name] = scores[i]!;
+    blendshapes[name] = scores[i];
   });
+  if (!hasAllScores(blendshapes))
+    throw new RunntimeError('EXECUTION_FAILED', 'missing face blendshape scores');
   return { presence, landmarks, blendshapes };
 }
 
@@ -187,7 +195,7 @@ export async function createFaceTracker(
       const pixels = format === 'rgba' ? data : rgba;
       device.queue.writeTexture(
         { texture },
-        pixels.buffer as ArrayBuffer,
+        pixels.buffer,
         { offset: pixels.byteOffset, bytesPerRow: width * 4 },
         [width, height],
       );
@@ -229,9 +237,9 @@ export async function createFaceTracker(
       encodeTrackFace(options) {
         live();
         try {
+          const cutoffs = thresholds(options);
           const { source, target, encoder } = options;
           checkFrame(source);
-          const cutoffs = thresholds(options);
           const image = sourceImage(source);
           const out = unwrapStorageTarget(target, BYTES);
           encodeWith(encoder, (enc) => models.encode(enc, image, out, cutoffs));

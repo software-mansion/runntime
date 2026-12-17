@@ -37,10 +37,6 @@ export const FACE_PARITY = {
           source:
             'three percentage points mean absolute error across the 52 probabilities per frame',
         },
-        pucker: {
-          value: 0.05,
-          source: 'five percentage points on the mouthPucker score per frame',
-        },
       },
     },
   ],

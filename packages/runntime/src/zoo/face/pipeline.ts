@@ -1,7 +1,12 @@
 /** From BlazeFace's anchors to an eye-aligned crop, and from the crop to
  *  image pixels and the next frame's crop. State stays on the GPU. */
 import tgpu, { d, std, type TgpuRoot } from 'typegpu';
-import { cachedBindGroup, type createRegionToChw, type F32Buffer } from '../../core/internal.ts';
+import {
+  cachedBindGroup,
+  WORKGROUP_SIZE,
+  type createRegionToChw,
+  type F32Buffer,
+} from '../../core/internal.ts';
 import { BLENDSHAPE_LANDMARKS, FACE_BLENDSHAPES, LANDMARKS } from './landmarks.ts';
 import { BOX_COORDS, COARSE_PER_CELL, DETECTOR_SIZE, FINE_PER_CELL, MESH_SIZE } from './model.ts';
 
@@ -45,6 +50,10 @@ const OVERLAP = 0.3;
 /** Outer eye corners in MediaPipe mesh order, from the subject's perspective. */
 const RIGHT_EYE_CORNER = 33;
 const LEFT_EYE_CORNER = 263;
+/** Start the mesh bounds beyond any projected point, in image pixels. */
+const BOUNDS_SENTINEL = 1e10;
+/** Floor the sum of radii in pixels when all mixer landmarks coincide. */
+const MIN_RADIUS_SUM = 1e-6;
 
 type Crop = ReturnType<typeof createRegionToChw>;
 
@@ -107,8 +116,10 @@ export function createFacePipeline(
   };
   const center = (i: number): d.v2f => {
     'use gpu';
-    const grid = i < FINE_ANCHORS ? d.u32(FINE_GRID) : d.u32(COARSE_GRID);
-    const cell = i % (grid * grid);
+    const isFine = i < FINE_ANCHORS;
+    const grid = isFine ? d.u32(FINE_GRID) : d.u32(COARSE_GRID);
+    const local = isFine ? i : i - FINE_ANCHORS;
+    const cell = local % (grid * grid);
     const xy = d.vec2u(cell % grid, std.intdiv(cell, grid));
     return (d.vec2f(xy) + 0.5) * (DETECTOR_SIZE / d.f32(grid)) + pair(i, d.u32(0));
   };
@@ -191,8 +202,8 @@ export function createFacePipeline(
       const step = std.length(region.$.across);
       const found = step > 0 && presence.$[0]! > unpackThreshold(limits.$.presence);
       output.$.face.presence = found ? presence.$[0]! : 0;
-      let low = d.vec2f(1e10);
-      let high = d.vec2f(-1e10);
+      let low = d.vec2f(BOUNDS_SENTINEL);
+      let high = d.vec2f(-BOUNDS_SENTINEL);
       for (let i = d.u32(0); i < LANDMARKS; i++) {
         const x = points.$[3 * i]! - MESH_SIZE / 2;
         const y = points.$[3 * i + 1]! - MESH_SIZE / 2;
@@ -221,7 +232,7 @@ export function createFacePipeline(
       mean /= MIXER_POINTS;
       let radius = d.f32(0);
       for (let i = d.u32(0); i < MIXER_POINTS; i++) radius += std.length(xy(indices.$[i]!) - mean);
-      const norm = (0.5 * MIXER_POINTS) / std.max(radius, 1e-6);
+      const norm = (0.5 * MIXER_POINTS) / std.max(radius, MIN_RADIUS_SUM);
       for (let i = d.u32(0); i < MIXER_POINTS; i++) {
         const point = (xy(indices.$[i]!) - mean) * norm;
         input.$[2 * i] = point.x;
@@ -231,13 +242,14 @@ export function createFacePipeline(
   });
   const scores = args.scores.as('readonly');
   const expressions = root.createComputePipeline({
-    compute: tgpu.computeFn({ workgroupSize: [64], in: { i: d.builtin.localInvocationIndex } })(
-      ({ i }) => {
-        'use gpu';
-        if (i < FACE_BLENDSHAPES.length)
-          output.$.face.blendshapes[i] = output.$.face.presence > 0 ? scores.$[i]! : 0;
-      },
-    ),
+    compute: tgpu.computeFn({
+      workgroupSize: [WORKGROUP_SIZE],
+      in: { i: d.builtin.localInvocationIndex },
+    })(({ i }) => {
+      'use gpu';
+      if (i < FACE_BLENDSHAPES.length)
+        output.$.face.blendshapes[i] = output.$.face.presence > 0 ? scores.$[i]! : 0;
+    }),
   });
   return {
     locate,

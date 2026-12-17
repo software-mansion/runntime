@@ -9,10 +9,10 @@ import {
   gpuExecutor,
   materialized,
   matrix,
+  narrowBuffer,
   tensor3d,
   warmUp,
   withAsyncCompile,
-  type F32Buffer,
   type LazyStateDict,
   type Value,
   type ValueMeta,
@@ -54,7 +54,7 @@ export async function createFaceModels(weights: LazyStateDict, opts: ModelLoadOp
           'face tracking warm-up',
         );
       // Every network ends in f32, including both f16 conv networks.
-      const outputs = frame.targets.map((v) => v.buffer as F32Buffer);
+      const outputs = frame.targets.map((v) => narrowBuffer(v.buffer, 'f32'));
       return { input, outputs, encode: frame.encodeReplay };
     };
     const detector = await capture(tensor3d(3, DETECTOR_SIZE, DETECTOR_SIZE), (x) =>

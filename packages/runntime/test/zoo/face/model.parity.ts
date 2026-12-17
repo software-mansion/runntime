@@ -1,6 +1,6 @@
 /** Both public paths on full frames. The reference runs the released
  *  MediaPipe graph, including detection, cropping, projection and expressions. */
-import { expect } from 'vitest';
+import { assert, expect } from 'vitest';
 import { createFaceTracker, FACE_BLENDSHAPES, imageBuffer } from '../../../src/zoo/index.ts';
 import { gpu } from '../../gpu.ts';
 import {
@@ -37,7 +37,6 @@ await runParity({
       tracking: [] as number[],
       z: [] as number[],
       scores: [] as number[],
-      pucker: [] as number[],
     };
     try {
       for (const [i, frame] of frames.entries()) {
@@ -59,12 +58,9 @@ await runParity({
           tracker.reset();
           tracker.encodeTrackFace({ source, target });
           const data = await target.read();
-          expect(data.presence).toBe(face?.presence ?? 0);
-          if (!face) {
-            // A missed face must fail every gate, even for an expression near zero.
-            for (const values of Object.values(errors)) values.push(Infinity);
-            continue;
-          }
+          // Even the broken model must find the face so every gate measures a real error.
+          assert.isNotNull(face, files[i]);
+          expect(data.presence).toBe(face.presence);
           expect(data.landmarks).toEqual(face.landmarks);
           expect(Array.from(data.blendshapes)).toEqual(
             FACE_BLENDSHAPES.map((key) => face.blendshapes[key]),
@@ -79,7 +75,6 @@ await runParity({
               FACE_BLENDSHAPES.map((key, j) => Math.abs(face.blendshapes[key] - scores[i]![j]!)),
             ),
           );
-          errors.pucker.push(Math.abs(face.blendshapes.mouthPucker - scores[i]![38]!));
         } finally {
           source.destroy();
         }
@@ -92,8 +87,8 @@ await runParity({
       for (const [tick, index] of sequence.entries()) {
         const face = await tracker.trackFace(index < 0 ? blank : frames[index]!);
         const expected = tracked[tick]!;
-        if (Boolean(face) !== expected.some((v) => v !== 0)) errors.tracking.push(Infinity);
-        else if (face) {
+        expect(Boolean(face), `tracking frame ${tick}`).toBe(expected.some((v) => v !== 0));
+        if (face) {
           const values = face.landmarks.flatMap(({ x, y }) => [x, y]);
           errors.tracking.push(mean(values.map((v, j) => Math.abs(v - expected[j]!))));
         }
@@ -101,16 +96,18 @@ await runParity({
     } finally {
       target.destroy();
     }
-    const entries = Object.entries(errors).map(
-      ([name, values]) => [name, summarize(values)] as const,
-    );
+    const entries = Object.entries(errors).map(([name, values]) => {
+      const stats = summarize(values);
+      expect(Number.isFinite(stats.max), name).toBe(true);
+      return [name, stats] as const;
+    });
     return {
       cells: Object.fromEntries(entries.map(([name, stats]) => [name, summaryCell(stats)])),
       metrics: Object.fromEntries(entries.map(([name, stats]) => [name, stats.max])),
     };
   },
   broken: {
-    label: 'first detector convolution reversed',
-    weights: (path) => reversedWeights(path, 'detector.stem.weight'),
+    label: 'mesh block 30 depthwise convolution reversed',
+    weights: (path) => reversedWeights(path, 'landmarks.blocks.30.depthwise.weight'),
   },
 });

@@ -170,6 +170,22 @@ it('reuses threshold buffers without overwriting frames awaiting submission', as
   expect((await target.read()).presence).toBeGreaterThan(0.9);
 });
 
+it('rejects null and primitive options on both paths', async (ctx) => {
+  requireFeature(ctx, root, 'shader-f16');
+  const runner = await tracker();
+  const source = rgbaTexture(root, frame(true, true), WIDTH, HEIGHT);
+  for (const options of [null, 0, '']) {
+    // @ts-expect-error JavaScript callers can supply a non-object.
+    await expect(runner.trackFace(source, options)).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+    });
+    // @ts-expect-error The same applies to the GPU options.
+    expect(() => runner.encodeTrackFace(options)).toThrowError(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
+    );
+  }
+});
+
 it('rejects invalid thresholds on both paths before advancing the crop', async (ctx) => {
   requireFeature(ctx, root, 'shader-f16');
   const runner = await tracker();
