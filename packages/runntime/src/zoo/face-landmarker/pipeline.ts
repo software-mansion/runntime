@@ -5,6 +5,7 @@
 
 import type { ImageRegion } from '../../core/internal.ts';
 import { regionToImage } from '../hands/pipeline.ts';
+import { overlap, type CenterBox } from '../shared/ssd.ts';
 import type { Point } from '../tasks/cv/ops/point.ts';
 
 /** Width and height of the landmark model's input, in pixels. */
@@ -82,32 +83,28 @@ export function regionFromLandmarks(landmarks: readonly Point[]): ImageRegion {
   };
 }
 
-/** Intersection over union of two squares, both taken upright: like
- *  MediaPipe, it leaves their turn out. */
-function overlap(a: ImageRegion, b: ImageRegion): number {
-  const shared = (aCenter: number, bCenter: number) =>
-    Math.min(aCenter + a.size / 2, bCenter + b.size / 2) -
-    Math.max(aCenter - a.size / 2, bCenter - b.size / 2);
-  const width = shared(a.xCenter, b.xCenter);
-  const height = shared(a.yCenter, b.yCenter);
-  if (width <= 0 || height <= 0) return 0;
-  const area = width * height;
-  return area / (a.size ** 2 + b.size ** 2 - area);
-}
-
 /** The regions to read next: `followed`, then the first `maxFaces` of
  *  `found`, at most `maxFaces` in all. A region takes the place of every
  *  region before it that it overlaps by more than SAME_FACE_OVERLAP, so a
  *  face a detector finds again is read where the detector found it, and
- *  two followed regions that drift onto one face become one. */
+ *  two followed regions that drift onto one face become one. The overlap
+ *  is of the squares upright: like MediaPipe, it leaves their turn out. */
 export function withFoundFaces(
   followed: readonly ImageRegion[],
   found: readonly ImageRegion[],
   maxFaces: number,
 ): ImageRegion[] {
+  const upright = ({ xCenter, yCenter, size }: ImageRegion): CenterBox => ({
+    xCenter,
+    yCenter,
+    width: size,
+    height: size,
+  });
   let regions: ImageRegion[] = [];
   for (const region of [...followed, ...found.slice(0, maxFaces)]) {
-    regions = regions.filter((other) => overlap(other, region) <= SAME_FACE_OVERLAP);
+    regions = regions.filter(
+      (other) => overlap(upright(other), upright(region)) <= SAME_FACE_OVERLAP,
+    );
     regions.push(region);
   }
   return regions.slice(0, maxFaces);
