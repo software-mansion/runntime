@@ -33,7 +33,7 @@ const { values, positionals } = parseArgs({
     kernels: { type: 'string', short: 'k' },
     // The rows a model A/B runs, as vitest's `-t` takes them.
     rows: { type: 'string', short: 't', default: 'ruNNtime' },
-    rounds: { type: 'string', short: 'r', default: '3' },
+    rounds: { type: 'string', short: 'r', default: '5' },
   },
 });
 const [mode, ...benchFiles] = positionals;
