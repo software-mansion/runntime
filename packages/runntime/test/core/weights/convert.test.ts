@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   bf16ToF16Bits,
   bf16ToF32,
@@ -281,6 +281,21 @@ describe('array conversion edge cases', () => {
     const { data, clamped } = f32ArrayToF16Bits(new Float32Array([Infinity, NaN, -0]));
     expect(data).toEqual(new Uint16Array([0x7c00, F16_NAN, 0x8000]));
     expect(clamped).toBe(0);
+  });
+});
+
+// React Native's Hermes has no Float16Array.
+describe('array conversions without the Float16Array global', () => {
+  it('f16ToF32 and f32ArrayToF16Bits', () => {
+    vi.stubGlobal('Float16Array', undefined);
+    try {
+      const bits = new Uint16Array(F16_EXACT.map((c) => c.bits));
+      const values = new Float32Array(F16_EXACT.map((c) => c.value));
+      expect(f16ToF32(bits)).toEqual(values);
+      expect(f32ArrayToF16Bits(values)).toEqual({ data: bits, clamped: 0 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
