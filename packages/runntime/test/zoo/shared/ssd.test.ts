@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { FACE_INPUT_SIZE, FACE_LEVELS, FACE_VALUES } from '../../../src/zoo/blazeface/pipeline.ts';
 import { PALM_INPUT_SIZE, PALM_LEVELS, PALM_VALUES } from '../../../src/zoo/hands/pipeline.ts';
 import {
   decodeDetections,
@@ -14,7 +15,11 @@ import {
  *  with 6. */
 const ANCHORS = 24 * 24 * 2 + 12 * 12 * 6;
 
+/** BlazeFace: 16×16 cells with 2 anchors each, then 8×8 cells with 6. */
+const FACE_ANCHORS = 16 * 16 * 2 + 8 * 8 * 6;
+
 const palmAnchors = () => ssdAnchors(PALM_INPUT_SIZE, PALM_LEVELS);
+const faceAnchors = () => ssdAnchors(FACE_INPUT_SIZE, FACE_LEVELS);
 
 const logit = (p: number) => Math.log(p / (1 - p));
 
@@ -53,6 +58,26 @@ describe('ssdAnchors', () => {
     expect(anchors.length).toBe(ANCHORS * 2);
     expect([anchors[anchor * 2], anchors[anchor * 2 + 1]]).toEqual([x, y]);
   });
+
+  // MediaPipe's SsdAnchorsCalculator for the short-range face detector:
+  // strides 8, 16, 16, 16 with 2 anchors each on a 128 pixel input, centres
+  // at (cell + 0.5) / cells of the input.
+  it.each([
+    [0, 4, 4],
+    [1, 4, 4],
+    [2, 12, 4],
+    // The second row starts after 16 cells of 2 anchors
+    [32, 4, 12],
+    // The stride 16 level starts after 512 anchors, centred on (8, 8)
+    [512, 8, 8],
+    [517, 8, 8],
+    [518, 24, 8],
+    [FACE_ANCHORS - 1, 120, 120],
+  ])('centres anchor %i of BlazeFace on (%i, %i)', (anchor, x, y) => {
+    const anchors = faceAnchors();
+    expect(anchors.length).toBe(FACE_ANCHORS * 2);
+    expect([anchors[anchor * 2], anchors[anchor * 2 + 1]]).toEqual([x, y]);
+  });
 });
 
 describe('ssdOutputSizes', () => {
@@ -61,6 +86,11 @@ describe('ssdOutputSizes', () => {
       name: 'the palm detector',
       sizes: ssdOutputSizes(PALM_INPUT_SIZE, PALM_LEVELS, PALM_VALUES),
       want: [2 * 576, 2 * 18 * 576, 6 * 144, 6 * 18 * 144],
+    },
+    {
+      name: 'BlazeFace',
+      sizes: ssdOutputSizes(FACE_INPUT_SIZE, FACE_LEVELS, FACE_VALUES),
+      want: [2 * 256, 2 * 16 * 256, 6 * 64, 6 * 16 * 64],
     },
   ])('counts the scores and the box values of each level of $name', ({ sizes, want }) => {
     expect(sizes).toEqual(want);
@@ -128,6 +158,19 @@ describe('decodeDetections', () => {
       expect(found!.keypoints[keypoint]!.x).toBeCloseTo(x!, 10);
       expect(found!.keypoints[keypoint]!.y).toBeCloseTo(y!, 10);
     });
+  });
+
+  it('reads as many keypoints as the values of an anchor hold', () => {
+    const boxes = new Float32Array(FACE_ANCHORS * FACE_VALUES);
+    const scores = new Float32Array(FACE_ANCHORS).fill(NEVER);
+    // Anchor 518 is centred on (24, 8). Its last keypoint is 1 right and 2 down.
+    boxes.set([0, 0, 20, 20], 518 * FACE_VALUES);
+    boxes.set([1, 2], 519 * FACE_VALUES - 2);
+    scores[518] = logit(0.9);
+    const [found] = decodeDetections(boxes, scores, faceAnchors(), 0.5);
+    expect(found!.keypoints.length).toBe(6);
+    expect(found!.keypoints[5]!.x).toBeCloseTo(25, 10);
+    expect(found!.keypoints[5]!.y).toBeCloseTo(10, 10);
   });
 
   it.each([
@@ -237,6 +280,88 @@ describe('detectionToImage', () => {
       width: 40,
       height: 40,
       keypoints: [{ x: keypoint[0], y: keypoint[1] }],
+    });
+  });
+});
+
+describe("MediaPipe's test photo of a face", () => {
+  /** What LiteRT gives for the anchors of portrait.jpg that score 0.5 or
+   *  more, by anchor: the raw score, then the FACE_VALUES box values. The
+   *  820×1024 photo is fitted into the input as the CPU path of MediaPipe's
+   *  ImageToTensorCalculator fits it, by tools/parity's blazeface.py. */
+  const FOUND: Record<number, number[]> = {
+    110: [
+      1.6706080436706543, 2.770664691925049, 1.1948617696762085, 29.605998992919922,
+      29.606191635131836, -2.2053709030151367, -5.06078577041626, 9.988469123840332,
+      -5.307473659515381, 4.915182590484619, 2.1478819847106934, 4.879446506500244,
+      7.6969404220581055, -10.3818359375, -2.8146121501922607, 16.11638641357422,
+      -3.6989641189575195,
+    ],
+    111: [
+      2.4682493209838867, 2.835155725479126, 1.0261107683181763, 29.76898765563965,
+      29.768949508666992, -2.1734960079193115, -5.326521396636963, 9.992969512939453,
+      -5.281208038330078, 4.877431869506836, 1.9346401691436768, 4.777881145477295,
+      7.545089244842529, -10.310866355895996, -3.044907808303833, 16.102048873901367,
+      -3.597378730773926,
+    ],
+    112: [
+      1.2062793970108032, -4.806892395019531, 1.08395254611969, 28.86933708190918,
+      28.869361877441406, -9.23383617401123, -5.026009559631348, 2.735180139541626,
+      -4.861690998077393, -2.1565980911254883, 2.058720588684082, -2.7699103355407715,
+      7.479640483856201, -18.03866195678711, -3.2166202068328857, 7.406260013580322,
+      -2.983614683151245,
+    ],
+    113: [
+      2.2406702041625977, -5.044999122619629, 0.9393044114112854, 29.451200485229492,
+      29.451066970825195, -9.28317642211914, -5.095778942108154, 2.712557077407837,
+      -4.812284469604492, -1.9985078573226929, 2.0738637447357178, -2.624633312225342,
+      7.460470676422119, -18.204336166381836, -3.2996575832366943, 7.3003973960876465,
+      -2.9648306369781494,
+    ],
+    143: [
+      0.8319935202598572, 2.5724704265594482, -6.717718124389648, 28.734838485717773,
+      28.73480987548828, -2.2433245182037354, -12.660550117492676, 9.745221138000488,
+      -12.345417976379395, 5.028754234313965, -5.43326473236084, 4.597460746765137,
+      0.04658053442835808, -10.582878112792969, -10.611188888549805, 14.99413776397705,
+      -10.3262300491333,
+    ],
+  };
+  const IMAGE = [820, 1024] as const;
+
+  // MediaPipe's portrait_expected_detection.pbtxt, which its face detector's
+  // test compares with: the box in whole pixels, the keypoints as shares of
+  // the image, within the test's 1e-2.
+  const BOX = { xmin: 283, ymin: 115, width: 234, height: 234 };
+  const KEYPOINTS = [
+    [0.44416338, 0.17643969],
+    [0.55514044, 0.17731678],
+    [0.5046702, 0.2265771],
+    [0.50227845, 0.2719954],
+    [0.36063305, 0.20143759],
+    [0.6084143, 0.20409837],
+  ];
+  const KEYPOINT_ERROR = 1e-2;
+
+  it('decodes to the detection MediaPipe expects', () => {
+    const scores = new Float32Array(FACE_ANCHORS).fill(NEVER);
+    const boxes = new Float32Array(FACE_ANCHORS * FACE_VALUES);
+    for (const [anchor, [score, ...values]] of Object.entries(FOUND)) {
+      scores[Number(anchor)] = score!;
+      boxes.set(values, Number(anchor) * FACE_VALUES);
+    }
+    const faces = decodeDetections(boxes, scores, faceAnchors(), 0.5).map((face) =>
+      detectionToImage(face, FACE_INPUT_SIZE, IMAGE),
+    );
+    expect(faces.length).toBe(1);
+    const [face] = faces;
+    // The expected box is cut to whole pixels.
+    expect(Math.floor(face!.xCenter - face!.width / 2)).toBe(BOX.xmin);
+    expect(Math.floor(face!.yCenter - face!.height / 2)).toBe(BOX.ymin);
+    expect(Math.floor(face!.width)).toBe(BOX.width);
+    expect(Math.floor(face!.height)).toBe(BOX.height);
+    KEYPOINTS.forEach(([x, y], keypoint) => {
+      expect(Math.abs(face!.keypoints[keypoint]!.x / IMAGE[0] - x!)).toBeLessThan(KEYPOINT_ERROR);
+      expect(Math.abs(face!.keypoints[keypoint]!.y / IMAGE[1] - y!)).toBeLessThan(KEYPOINT_ERROR);
     });
   });
 });
