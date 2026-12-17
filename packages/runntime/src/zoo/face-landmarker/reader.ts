@@ -32,6 +32,7 @@ export interface FaceReading {
   readonly presence: number;
 }
 
+/** The landmark model loaded on the GPU. */
 export interface FaceLandmarksReader {
   /** Reads the landmarks in each of the first `maxFaces` of `regions`,
    *  squares of `source` in its pixels: one reading per region, in their
@@ -41,6 +42,8 @@ export interface FaceLandmarksReader {
     source: GPUTexture | GPUExternalTexture,
     regions: readonly ImageRegion[],
   ): Promise<FaceReading[]>;
+  /** Frees the weights and every GPU buffer the reader holds. A call in
+   *  flight rejects. */
   dispose(): void;
 }
 

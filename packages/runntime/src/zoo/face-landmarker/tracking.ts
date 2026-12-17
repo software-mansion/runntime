@@ -32,6 +32,7 @@ export interface TrackedFace {
   readonly landmarks: readonly FacePoint[];
 }
 
+/** The faces of one video, followed from frame to frame. */
 export interface FaceTracking {
   /** The faces in `source`, the next frame of one video: those followed
    *  whose presence is over `presenceThreshold`, 0 to 1. A face that enters
