@@ -37,21 +37,46 @@ export function f16BitsToF32(bits: number): number {
   return sign * (1 + mant / 1024) * 2 ** (exp - 15);
 }
 
+/** Whether the engine has Float16Array, which converts natively. React
+ *  Native's Hermes and browsers before Chrome 135, Firefox 129 and Safari 18.2
+ *  have none. Asked on every call, so a polyfill installed after import counts. */
+const hasFloat16Array = (): boolean => typeof Float16Array !== 'undefined';
+
+/** The f32 value of each of the 65,536 f16 bit patterns, built on the first
+ *  f16ToF32 call in an engine without Float16Array. */
+let f16Values: Float32Array | undefined;
+
+/** f16 bits as f32 values: through Float16Array where the engine has it, from
+ *  a lookup table elsewhere. */
 export function f16ToF32(src: Uint16Array): Float32Array {
-  return new Float32Array(new Float16Array(src.buffer, src.byteOffset, src.length));
+  if (hasFloat16Array()) {
+    return new Float32Array(new Float16Array(src.buffer, src.byteOffset, src.length));
+  }
+  f16Values ??= Float32Array.from({ length: 0x10000 }, (_, bits) => f16BitsToF32(bits));
+  const values = f16Values;
+  const out = new Float32Array(src.length);
+  for (let i = 0; i < src.length; i++) out[i] = values[src[i]!]!;
+  return out;
 }
 
-const f16Scratch = new DataView(new ArrayBuffer(4));
+/** f16 bit patterns without the sign bit: the largest finite value (65504),
+ *  infinity and the quiet NaN. */
+const F16_MAX_BITS = 0x7bff;
+const F16_INF_BITS = 0x7c00;
+const F16_NAN_BITS = 0x7e00;
 
-export function f32ToF16Bits(value: number): number {
-  f16Scratch.setFloat32(0, value, true);
-  const x = f16Scratch.getUint32(0, true);
+/** The largest finite f16. */
+const F16_MAX = 65504;
+
+/** The f16 nearest to the f32 with bit pattern `x`, ties to even. A finite
+ *  overflow clamps to ±65504 instead of ±Inf and every NaN comes out quiet. */
+function f32BitsToF16Bits(x: number): number {
   const sign = (x >>> 16) & 0x8000;
   const exp = (x >>> 23) & 0xff;
   let mant = x & 0x7fffff;
-  if (exp === 0xff) return sign | (mant ? 0x7e00 : 0x7c00); // NaN / Inf
+  if (exp === 0xff) return sign | (mant ? F16_NAN_BITS : F16_INF_BITS);
   let e = exp - 127 + 15;
-  if (e >= 31) return sign | 0x7bff; // clamp overflow to f16 max
+  if (e >= 31) return sign | F16_MAX_BITS;
   if (e <= 0) {
     if (e < -10) return sign; // underflows to zero
     mant |= 0x800000;
@@ -65,26 +90,38 @@ export function f32ToF16Bits(value: number): number {
   if (mant & 0x800000) {
     mant = 0;
     e += 1;
-    if (e >= 31) return sign | 0x7bff;
+    if (e >= 31) return sign | F16_MAX_BITS;
   }
   return sign | (e << 10) | (mant >>> 13);
 }
 
-/** f16 bit patterns without the sign bit: the largest finite value (65504),
- *  infinity and the quiet NaN. */
-const F16_MAX_BITS = 0x7bff;
-const F16_INF_BITS = 0x7c00;
-const F16_NAN_BITS = 0x7e00;
+const f32Scratch = new Float32Array(1);
+const f32ScratchBits = new Uint32Array(f32Scratch.buffer);
 
-/** The largest finite f16. */
-const F16_MAX = 65504;
+export function f32ToF16Bits(value: number): number {
+  f32Scratch[0] = value;
+  return f32BitsToF16Bits(f32ScratchBits[0]!);
+}
 
-/** Same bits as f32ToF16Bits on every value: Float16Array rounds to nearest
- *  even, and one pass over the few results at or past the f16 max clamps a
- *  finite overflow to ±65504 instead of ±Inf and makes every NaN quiet. */
+/** `src` as f16 bits, each value converted as f32ToF16Bits does, and how many
+ *  finite values were past ±65504 and got clamped to it. Float16Array does the
+ *  rounding where the engine has it, f32BitsToF16Bits elsewhere. */
 export function f32ArrayToF16Bits(src: Float32Array): { data: Uint16Array; clamped: number } {
-  const data = new Uint16Array(new Float16Array(src).buffer);
   let clamped = 0;
+  if (!hasFloat16Array()) {
+    const f32Bits = new Uint32Array(src.buffer, src.byteOffset, src.length);
+    const data = new Uint16Array(src.length);
+    for (let i = 0; i < src.length; i++) {
+      const bits = f32BitsToF16Bits(f32Bits[i]!);
+      data[i] = bits;
+      if ((bits & 0x7fff) === F16_MAX_BITS && Math.abs(src[i]!) > F16_MAX) clamped++;
+    }
+    return { data, clamped };
+  }
+  // Float16Array rounds to nearest even too. One pass over the few results at
+  // or past the f16 max clamps a finite overflow to ±65504 instead of ±Inf
+  // and makes every NaN quiet.
+  const data = new Uint16Array(new Float16Array(src).buffer);
   for (let i = 0; i < data.length; i++) {
     const bits = data[i]!;
     const magnitude = bits & 0x7fff;
@@ -102,16 +139,7 @@ export function f32ArrayToF16Bits(src: Float32Array): { data: Uint16Array; clamp
 }
 
 export function bf16ToF16Bits(src: Uint16Array): { data: Uint16Array; clamped: number } {
-  const data = new Uint16Array(src.length);
-  let clamped = 0;
-  for (let i = 0; i < src.length; i++) {
-    f16Scratch.setUint32(0, src[i]! << 16, true);
-    const value = f16Scratch.getFloat32(0, true);
-    const bits = f32ToF16Bits(value);
-    data[i] = bits;
-    if ((bits & 0x7fff) === 0x7bff && Math.abs(value) > 65504) clamped++;
-  }
-  return { data, clamped };
+  return f32ArrayToF16Bits(bf16ToF32(src));
 }
 
 export function permuteConvTransposeF16(
