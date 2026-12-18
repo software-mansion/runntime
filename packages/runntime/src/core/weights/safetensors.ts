@@ -343,6 +343,9 @@ export interface QuantTensor extends LazyTensorBase {
   groupSize: number;
   /** One signed value per logical element, row-major; int4 comes unpacked. */
   ints(): Promise<Int8Array>;
+  /** The ints as a checkpoint stores them, row-major: a byte per int8 value,
+   *  two int4 values per byte with the first in the low nibble. */
+  packed(): Promise<Uint8Array>;
   /** Row-major, shape `[...lead, last / groupSize]`. F16 halfwords as stored
    *  in the file; f32 once a helper changed them. */
   scales(): Promise<Float32Array | Uint16Array>;
@@ -454,31 +457,10 @@ export function dequantizeInts(
   return out;
 }
 
-/** A QuantTensor over `ints` and `scales`. Like a derived tensor it holds
- *  nothing between reads. */
-export function quantTensor(
-  parts: Pick<
-    QuantTensor,
-    'name' | 'shape' | 'bits' | 'groupSize' | 'byteLength' | 'sources' | 'ints' | 'scales'
-  >,
-): QuantTensor {
-  const refuse = () =>
-    Promise.reject(
-      new RunntimeError(
-        'CHECKPOINT_MISMATCH',
-        `tensor ${parts.name} is quantized (int${parts.bits}, groups of ${parts.groupSize}) and stores no float bits`,
-      ),
-    );
-  const f32 = async () => {
-    const [ints, scales] = await Promise.all([parts.ints(), parts.scales()]);
-    return dequantizeInts(ints, scales, parts.groupSize);
-  };
-  return { kind: 'quant', ...parts, f32, halfWords: refuse, words: refuse, u16: refuse };
-}
-
-/** Unpacks int4 bytes, two values each with the low nibble first, into one
- *  signed value per element. */
-function unpackInt4(bytes: Uint8Array): Int8Array {
+/** Stored int bytes as one signed value per element: int8 bytes as they are,
+ *  int4 bytes as two values each with the low nibble first. */
+function unpackInts(bytes: Uint8Array, bits: 4 | 8): Int8Array {
+  if (bits === 8) return new Int8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const out = new Int8Array(bytes.length * 2);
   for (let i = 0; i < bytes.length; i++) {
     const byte = bytes[i]!;
@@ -487,6 +469,52 @@ function unpackInt4(bytes: Uint8Array): Int8Array {
     out[2 * i + 1] = ((byte >> 4) ^ 8) - 8;
   }
   return out;
+}
+
+/** `ints` as QuantTensor.packed() gives them: int8 values as they are, int4
+ *  values two per byte with the first in the low nibble. */
+export function packInts(ints: Int8Array, bits: 4 | 8): Uint8Array {
+  if (bits === 8) return new Uint8Array(ints.buffer, ints.byteOffset, ints.byteLength);
+  const out = new Uint8Array(Math.ceil(ints.length / 2));
+  for (let i = 0; i < out.length; i++) out[i] = (ints[2 * i]! & 0xf) | (ints[2 * i + 1]! << 4);
+  return out;
+}
+
+/** A QuantTensor over `scales` and its values, given as `ints` or as `packed`,
+ *  whichever its maker has; the other reader converts. Like a derived tensor
+ *  it holds nothing between reads. */
+export function quantTensor(
+  parts: Pick<
+    QuantTensor,
+    'name' | 'shape' | 'bits' | 'groupSize' | 'byteLength' | 'sources' | 'scales'
+  > &
+    (Pick<QuantTensor, 'ints'> | Pick<QuantTensor, 'packed'>),
+): QuantTensor {
+  const refuse = () =>
+    Promise.reject(
+      new RunntimeError(
+        'CHECKPOINT_MISMATCH',
+        `tensor ${parts.name} is quantized (int${parts.bits}, groups of ${parts.groupSize}) and stores no float bits`,
+      ),
+    );
+  const ints =
+    'ints' in parts ? parts.ints : async () => unpackInts(await parts.packed(), parts.bits);
+  const packed =
+    'packed' in parts ? parts.packed : async () => packInts(await parts.ints(), parts.bits);
+  const f32 = async () => {
+    const [values, scales] = await Promise.all([ints(), parts.scales()]);
+    return dequantizeInts(values, scales, parts.groupSize);
+  };
+  return {
+    kind: 'quant',
+    ...parts,
+    ints,
+    packed,
+    f32,
+    halfWords: refuse,
+    words: refuse,
+    u16: refuse,
+  };
 }
 
 /** The int weight `name` paired with its F16 `scale`, checked against the
@@ -534,11 +562,7 @@ function fileQuantTensor(
     groupSize,
     byteLength: info.end - info.begin + (scale.end - scale.begin),
     sources: [{ name, position: info.begin, byteLength: info.end - info.begin }],
-    async ints() {
-      const bytes = await source.read(info.begin, info.end);
-      if (bits === 4) return unpackInt4(bytes);
-      return new Int8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    },
+    packed: () => source.read(info.begin, info.end),
     scales: async () => toHalfwords(await source.read(scale.begin, scale.end)),
   });
 }

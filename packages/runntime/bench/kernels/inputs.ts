@@ -4,6 +4,7 @@ import type { Version } from '../ab.ts';
 import {
   packConvHwc4,
   packDwHwc4,
+  packInts,
   packQuantW,
   type EagerDtype,
   type Value,
@@ -102,7 +103,12 @@ export function quantWeight(
   // Each expert is its own run of tiles, so the experts pack one by one.
   const words = new Uint32Array((e * k * o * bits) / 32);
   for (let x = 0; x < e; x++) {
-    const expert = packQuantW(ints.subarray(x * k * o, (x + 1) * k * o), k, o, bits);
+    const expert = packQuantW(
+      packInts(ints.subarray(x * k * o, (x + 1) * k * o), bits),
+      k,
+      o,
+      bits,
+    );
     words.set(expert, x * expert.length);
   }
   const raw = version.rand((e * k * o) / groupSize).map((x) => Math.abs(x) * 0.01 + 1e-3);
@@ -177,7 +183,7 @@ export function tiledExpertWeight(
   const ints = new Int8Array(n * k);
   for (let x = 0; x < e; x++) {
     for (let i = 0; i < n * k; i++) ints[i] = expertInt(x, i % k, from + Math.floor(i / k), half);
-    words.set(packQuantW(ints, k, n, bits), (x * words.length) / e);
+    words.set(packQuantW(packInts(ints, bits), k, n, bits), (x * words.length) / e);
   }
   const w = version.freeAfterCase(
     version.lib.materialized(

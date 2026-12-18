@@ -151,6 +151,7 @@ export {
 export { createResourceScope, type Disposable, type ResourceScope } from './lifetime.ts';
 export { BufferPool } from './gpu/bufferPool.ts';
 export { packQuantW } from './weights/quantPack.ts';
+export { packInts } from './weights/safetensors.ts';
 export type { WeightCache } from './weights/cache.ts';
 export {
   bufferSource,

@@ -150,6 +150,7 @@ const INTERNAL_ONLY = [
   'sdpaPacked',
   // weight packers
   'packQuantW',
+  'packInts',
   'packConvHwc4',
   'packDwHwc4',
   'convToTapMajor',
