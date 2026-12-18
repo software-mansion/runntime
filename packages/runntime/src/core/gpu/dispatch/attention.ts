@@ -17,7 +17,6 @@ import {
 import {
   ATTN_DECODE_CHUNK,
   ATTN_DECODE_MAX_CHUNKS,
-  ATTN_SPLIT_SCRATCH_ELEMS,
   attnDecodeHandle,
   attnDecodeSplitHandles,
   createAttnDecodeMergePipeline,
@@ -41,6 +40,18 @@ type AttnRoute =
  *  (chunks = 1). */
 const rowsChunks = (effKvLen: number): number =>
   Math.max(1, Math.min(ATTN_ROWS_MAX_CHUNKS, Math.ceil(effKvLen / ATTN_ROWS_CHUNK)));
+
+/** Keys the query row of a decode step sees. */
+const bandLen = (
+  kvLen: number,
+  a: { qPosOffset: number; windowLeft: number; windowRight: number },
+): number =>
+  Math.max(
+    0,
+    Math.min(a.qPosOffset + a.windowRight, kvLen - 1) +
+      1 -
+      Math.max(a.qPosOffset - a.windowLeft, 0),
+  );
 
 export const attnSpec = defineSpec({
   attrs: (p) => {
@@ -73,7 +84,7 @@ export const attnSpec = defineSpec({
     const splitFits = splitBytes <= ctx.root.device.limits.maxStorageBufferBindingSize;
     let route: AttnRoute;
     if (qLen === 1) {
-      route = kvLen > ATTN_DECODE_CHUNK ? 'decodeSplit' : 'decode';
+      route = bandLen(kvLen, attrs) > ATTN_DECODE_CHUNK ? 'decodeSplit' : 'decode';
     } else if (ctx.subgroupsOk && attnFlashLanes(attrs.headDim) > 0) {
       route = 'flash';
     } else if (Math.ceil(rowHeads / WORKGROUP_SIZE) > MAX_WORKGROUPS_PER_DIM) {
@@ -165,13 +176,19 @@ export const attnSpec = defineSpec({
       case 'decode':
         return [attnDecodeHandle(ctx.root, pipeline.main, args, bufs, elem)];
       case 'decodeSplit': {
-        const chunks = Math.min(ATTN_DECODE_MAX_CHUNKS, Math.ceil(kvLen / ATTN_DECODE_CHUNK));
-        const partials = ctx.scratch('attnDecodeSplit', ATTN_SPLIT_SCRATCH_ELEMS);
+        const chunks = Math.min(
+          ATTN_DECODE_MAX_CHUNKS,
+          Math.ceil(bandLen(kvLen, attrs) / ATTN_DECODE_CHUNK),
+        );
+        const partials = ctx.scratch(
+          'attnDecodeSplit',
+          attrs.qHeads * ATTN_DECODE_MAX_CHUNKS * (2 + attrs.headDim),
+        );
         return attnDecodeSplitHandles(
           ctx.root,
           pipeline.partial,
           pipeline.merge,
-          { kvLen, qPosOffset: attrs.qPosOffset, qHeads: attrs.qHeads, scale: attrs.scale, chunks },
+          { ...args, chunks },
           { ...bufs, partials },
           elem,
         );
