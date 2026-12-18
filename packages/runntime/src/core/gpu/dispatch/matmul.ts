@@ -38,6 +38,7 @@ import {
 } from '../../kernels/matmul/moeQuantW.ts';
 import {
   createMatmulQuantWPipeline,
+  MATMUL_QUANT_ROW_MIN_GROUPS,
   matmulQuantWHandle,
 } from '../../kernels/matmul/matmulQuantW.ts';
 import {
@@ -180,13 +181,16 @@ export const matmulQuantWSpec = defineSpec({
     const n = node.shape.dims![1]!;
     const rows = node.pending!.inputs[1]!.shape.dims![0]!;
     // Expert views stay on matmulQuantW whatever m.
+    const whole = attrs.baseRow === 0 && attrs.scaleBase === 0 && rows === k;
     const tiled =
-      attrs.baseRow === 0 &&
-      attrs.scaleBase === 0 &&
-      rows === k &&
+      whole &&
       m >= QUANT_TILED_MIN_ROWS &&
       m * n >= QUANT_TILED_MIN_OUTPUTS &&
       matmulQuantTiledEligible(k, n, attrs.groupSize);
+    // The one-row kernel of matmulQuantW. One row of int8 is faster on the
+    // kernel for a few rows.
+    const oneRow =
+      whole && m === 1 && attrs.bits === 4 && k / attrs.groupSize >= MATMUL_QUANT_ROW_MIN_GROUPS;
     return {
       k,
       n,
@@ -196,6 +200,7 @@ export const matmulQuantWSpec = defineSpec({
       hasAdd: attrs.hasAdd,
       act: attrs.act,
       tiled: tiled ? 1 : 0,
+      oneRow: oneRow ? 1 : 0,
     };
   },
   pipeline: (root, dtype, cfg) =>

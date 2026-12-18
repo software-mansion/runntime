@@ -7,7 +7,10 @@
  *  so every run gives the same result. W can be a view into one expert of a
  *  fused [E·K, N] weight: baseRow must be a K-aligned expert boundary, which
  *  the op enforces, and scales are indexed [scaleBase + kGroup·N + col], with
- *  scaleBase a multiple of 4 since scales are read as vec4. */
+ *  scaleBase a multiple of 4 since scales are read as vec4.
+ *
+ *  One row of a over a whole int4 weight has its own kernel, where a slice
+ *  takes whole scale groups. */
 
 import tgpu, { d, std } from 'typegpu';
 import type { TgpuRoot } from 'typegpu';
@@ -149,18 +152,90 @@ function makeMatmulQuantWKernel(cfg: MatmulQuantCfg, elem: Elem) {
   });
 }
 
-/** One pipeline per dtype, K, N, bits, group size, epilogue and activation. */
-export function createMatmulQuantWPipeline(
-  root: TgpuRoot,
-  cfg: MatmulQuantCfg,
-  elem: Elem = F32_ELEM,
-) {
-  return root
-    .with(actSlot, activationFor(cfg.act))
-    .createComputePipeline({ compute: makeMatmulQuantWKernel(cfg, elem) });
+export interface MatmulQuantWCfg extends MatmulQuantCfg {
+  /** 1 picks the one-row kernel: m = 1 over a whole weight. */
+  oneRow?: number;
 }
 
-/** One workgroup per ROWS rows × UNITS 4-column units. */
+/** Fewest scale groups along K for the one-row kernel: one per slice. */
+export const MATMUL_QUANT_ROW_MIN_GROUPS = SLICES;
+
+/** The kernel for one row of a over a whole weight: a slice takes whole scale
+ *  groups, sums a·q over a group's tiles and multiplies by the scale once. */
+function makeMatmulQuantRowKernel(cfg: MatmulQuantCfg, elem: Elem) {
+  const { k, n, bits, groupSize, hasBias, hasAdd } = cfg;
+  const layout = layoutFor(elem);
+  const k4 = k / 4;
+  const n4 = n / 4;
+  const tiles = groupSize / 4;
+  const groups = k / groupSize;
+  const tileWords = bits / 2;
+  const cw1 = columnWord(1, bits);
+  const cw2 = columnWord(2, bits);
+  const cw3 = columnWord(3, bits);
+  return tgpu.computeFn({
+    in: { wid: d.builtin.workgroupId, lid: d.builtin.localInvocationIndex },
+    workgroupSize: [LANES],
+  })(({ wid, lid }) => {
+    'use gpu';
+    const lane = lid % UNITS;
+    const slice = std.intdiv(lid, UNITS);
+    const unit = flatWorkgroupId(wid) * UNITS + lane;
+    const wBase = unit * k4 * tileWords;
+
+    let acc = d.vec4f();
+    if (unit < n4) {
+      for (let g = slice; g < groups; g += SLICES) {
+        let part = d.vec4f();
+        const i0 = g * tiles;
+        for (let t = d.u32(0); t < tiles; t++) {
+          const tb = wBase + (i0 + t) * tileWords;
+          const c0 = deqVec4(layout.$.w[tb]!, 0, bits);
+          const c1 = deqVec4(layout.$.w[tb + cw1]!, (4 * bits) % 32, bits);
+          const c2 = deqVec4(layout.$.w[tb + cw2]!, (8 * bits) % 32, bits);
+          const c3 = deqVec4(layout.$.w[tb + cw3]!, (12 * bits) % 32, bits);
+          const x = d.vec4f(layout.$.a[i0 + t]!);
+          part += d.vec4f(std.dot(x, c0), std.dot(x, c1), std.dot(x, c2), std.dot(x, c3));
+        }
+        acc += part * layout.$.scales[unit + g * n4]!;
+      }
+    }
+    partial.$[lid] = d.vec4f(acc);
+    std.workgroupBarrier();
+    for (const stride of tgpu.unroll(SLICE_STRIDES)) {
+      if (slice < stride) {
+        partial.$[lid] = partial.$[lid]! + partial.$[lid + stride * UNITS]!;
+      }
+      std.workgroupBarrier();
+    }
+
+    if (slice === 0 && unit < n4) {
+      let v = d.vec4f(partial.$[lane]!);
+      if (hasBias > 0) {
+        v += d.vec4f(layout.$.bias[unit]!);
+      }
+      v = actSlot.$(v);
+      if (hasAdd > 0) {
+        v += d.vec4f(layout.$.addend[unit]!);
+      }
+      layout.$.out[unit] = elem.vec4(v);
+    }
+  });
+}
+
+/** One pipeline per dtype, K, N, bits, group size, epilogue, activation and
+ *  kernel. */
+export function createMatmulQuantWPipeline(
+  root: TgpuRoot,
+  cfg: MatmulQuantWCfg,
+  elem: Elem = F32_ELEM,
+) {
+  return root.with(actSlot, activationFor(cfg.act)).createComputePipeline({
+    compute: cfg.oneRow ? makeMatmulQuantRowKernel(cfg, elem) : makeMatmulQuantWKernel(cfg, elem),
+  });
+}
+
+/** One workgroup per ROWS rows × UNITS 4-column units, for either kernel. */
 export function matmulQuantWHandle(
   root: TgpuRoot,
   pipeline: ReturnType<typeof createMatmulQuantWPipeline>,
