@@ -32,12 +32,15 @@ export default tseslint.config(
   },
   {
     files: ['packages/runntime/src/**'],
+    // convert.ts holds the one use, behind a check that the global exists
+    ignores: ['packages/runntime/src/core/weights/convert.ts'],
     rules: {
       'no-restricted-globals': [
         'error',
         {
           name: 'Float16Array',
-          message: 'React Native (Hermes) has no Float16Array. Use f16ToF32 or f32ArrayToF16Bits.',
+          message:
+            'React Native (Hermes) has no Float16Array. Use f16ToF32 or f32ArrayToF16Bits, which work without it.',
         },
       ],
     },

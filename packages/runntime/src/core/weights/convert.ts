@@ -37,11 +37,21 @@ export function f16BitsToF32(bits: number): number {
   return sign * (1 + mant / 1024) * 2 ** (exp - 15);
 }
 
+/** Whether the engine has Float16Array, which converts natively. React
+ *  Native's Hermes and browsers before Chrome 135, Firefox 129 and Safari 18.2
+ *  have none. Asked on every call, so a polyfill installed after import counts. */
+const hasFloat16Array = (): boolean => typeof Float16Array !== 'undefined';
+
 /** The f32 value of each of the 65,536 f16 bit patterns, built on the first
- *  f16ToF32 call. */
+ *  f16ToF32 call in an engine without Float16Array. */
 let f16Values: Float32Array | undefined;
 
+/** f16 bits as f32 values: through Float16Array where the engine has it, from
+ *  a lookup table elsewhere. */
 export function f16ToF32(src: Uint16Array): Float32Array {
+  if (hasFloat16Array()) {
+    return new Float32Array(new Float16Array(src.buffer, src.byteOffset, src.length));
+  }
   f16Values ??= Float32Array.from({ length: 0x10000 }, (_, bits) => f16BitsToF32(bits));
   const values = f16Values;
   const out = new Float32Array(src.length);
@@ -94,15 +104,36 @@ export function f32ToF16Bits(value: number): number {
 }
 
 /** `src` as f16 bits, each value converted as f32ToF16Bits does, and how many
- *  finite values were past ±65504 and got clamped to it. */
+ *  finite values were past ±65504 and got clamped to it. Float16Array does the
+ *  rounding where the engine has it, f32BitsToF16Bits elsewhere. */
 export function f32ArrayToF16Bits(src: Float32Array): { data: Uint16Array; clamped: number } {
-  const f32Bits = new Uint32Array(src.buffer, src.byteOffset, src.length);
-  const data = new Uint16Array(src.length);
   let clamped = 0;
-  for (let i = 0; i < src.length; i++) {
-    const bits = f32BitsToF16Bits(f32Bits[i]!);
-    data[i] = bits;
-    if ((bits & 0x7fff) === F16_MAX_BITS && Math.abs(src[i]!) > F16_MAX) clamped++;
+  if (!hasFloat16Array()) {
+    const f32Bits = new Uint32Array(src.buffer, src.byteOffset, src.length);
+    const data = new Uint16Array(src.length);
+    for (let i = 0; i < src.length; i++) {
+      const bits = f32BitsToF16Bits(f32Bits[i]!);
+      data[i] = bits;
+      if ((bits & 0x7fff) === F16_MAX_BITS && Math.abs(src[i]!) > F16_MAX) clamped++;
+    }
+    return { data, clamped };
+  }
+  // Float16Array rounds to nearest even too. One pass over the few results at
+  // or past the f16 max clamps a finite overflow to ±65504 instead of ±Inf
+  // and makes every NaN quiet.
+  const data = new Uint16Array(new Float16Array(src).buffer);
+  for (let i = 0; i < data.length; i++) {
+    const bits = data[i]!;
+    const magnitude = bits & 0x7fff;
+    if (magnitude < F16_MAX_BITS) continue;
+    if (magnitude > F16_INF_BITS) {
+      data[i] = (bits & 0x8000) | F16_NAN_BITS;
+      continue;
+    }
+    const size = Math.abs(src[i]!);
+    if (size <= F16_MAX || size === Infinity) continue;
+    data[i] = (bits & 0x8000) | F16_MAX_BITS;
+    clamped++;
   }
   return { data, clamped };
 }
