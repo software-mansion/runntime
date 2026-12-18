@@ -17,17 +17,20 @@ import {
   add,
   astype,
   clamp,
+  evalValues,
   gluConv1d,
   localAttention,
   nn,
   reshape,
   rmsNorm,
   silu,
+  tensor,
   toHwc,
   toHwc4,
   type LazyStateDict,
   type LoadStateDictOpts,
   type MemoryStateDict,
+  type RunntimeExecutor,
   type Value,
 } from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
@@ -152,7 +155,7 @@ function relativePositions(window: number, hidden: number): Float32Array {
 }
 
 /** Local attention. q, k and v run as one matmul; the distance bias rows
- *  come from `relative_k_proj` on every call. */
+ *  come from `relative_k_proj`, once per load. */
 class AudioAttention extends nn.Module {
   /** Its bounds clamp all of qkv: the load checks k_proj and v_proj have
    *  the same. */
@@ -161,7 +164,8 @@ class AudioAttention extends nn.Module {
   readonly v_proj: ClippedLinear;
   readonly qkv: nn.FusedLinear;
   /** Turns the sinusoidal distance rows into one bias row per key distance.
-   *  Kept f32 by half(): the attention kernel reads the bias as f32. */
+   *  Kept f32 by half(): the attention kernel reads the bias as f32. Freed
+   *  once the model has computed its bias rows. */
   readonly relative_k_proj: nn.Linear;
   /** Raw scale of each column of q [headDim], f32; the attention kernel
    *  puts it through a softplus. */
@@ -226,15 +230,14 @@ class AudioLayer extends nn.Module<[Value, Value], Value> {
     this.norm_out = new nn.RMSNorm(hidden, eps);
   }
 
-  /** `x` through the layer; `positions` holds the sinusoidal distance rows
+  /** `x` through the layer; `relativeBias` holds its distance bias rows
    *  [window, hidden], f32. */
-  override forward(x: Value, positions: Value): Value {
+  override forward(x: Value, relativeBias: Value): Value {
     const { heads, headDim, window, logitCap } = this.cfg;
     const { self_attn } = this;
     x = this.feed_forward1.forward(x);
     const qkv = self_attn.project(this.norm_pre_attn.forward(x));
-    const rel = self_attn.relative_k_proj.forward(positions);
-    const a = localAttention(qkv, rel, self_attn.per_dim_scale.value, {
+    const a = localAttention(qkv, relativeBias, self_attn.per_dim_scale.value, {
       heads,
       headDim,
       window,
@@ -341,6 +344,11 @@ class EmbedAudio extends nn.Module {
 export class EmbeddingGemma2AudioModel extends nn.Module<[Value], Value> {
   readonly audio_tower: AudioTower;
   readonly embed_audio: EmbedAudio;
+  /** Each layer's distance bias rows [window, hidden], f32: its
+   *  relative_k_proj of the sinusoidal rows. They depend on the weights
+   *  alone, so computeRelativeBias() makes them once and every forward()
+   *  reads them. Uploads the model owns, freed by dispose(). */
+  private relativeBias: readonly Value[] = [];
 
   constructor(readonly cfg: EmbeddingGemma2AudioConfig = EMBEDDINGGEMMA2_AUDIO) {
     super();
@@ -362,27 +370,66 @@ export class EmbeddingGemma2AudioModel extends nn.Module<[Value], Value> {
   }
 
   /** Loads like Module.loadStateDict, then throws CHECKPOINT_MISMATCH when a
-   *  layer's q, k and v projections have different bounds. */
+   *  layer's q, k and v projections have different bounds. Throws once the
+   *  bias rows exist: dispose() first. */
   override async loadStateDict(
     sd: LazyStateDict | string | MemoryStateDict,
     opts?: LoadStateDictOpts,
   ): Promise<void> {
+    // The rows come from the relative_k_proj weights of the first load.
+    if (this.relativeBias.length > 0) {
+      throw new Error('EmbeddingGemma2AudioModel: dispose() before loading again');
+    }
     await super.loadStateDict(sd, opts);
     this.audio_tower.layers.items.forEach((layer, i) =>
       layer.self_attn.checkSharedBounds(`audio_tower.layers.${i}.self_attn`),
     );
   }
 
+  /** Computes every layer's distance bias rows on `ex` in one submit, reads
+   *  them back and uploads them to buffers the model owns, then frees the
+   *  relative_k_proj weights, which nothing reads again. Runs once per load:
+   *  does nothing while the rows exist. */
+  async computeRelativeBias(ex: RunntimeExecutor): Promise<void> {
+    if (this.relativeBias.length > 0) return;
+    const { relative_positions, layers } = this.audio_tower;
+    const positions = relative_positions.table.value;
+    const rows = layers.items.map((layer) => layer.self_attn.relative_k_proj.forward(positions));
+    let data: Float32Array[];
+    try {
+      const read = ex.readbackManyOnSubmit(rows);
+      evalValues(rows, ex);
+      data = await read;
+    } finally {
+      ex.releaseValues(rows);
+    }
+    const uploaded: Value[] = [];
+    try {
+      for (const [i, row] of rows.entries()) uploaded.push(tensor(data[i]!, row.shape));
+    } catch (err) {
+      for (const value of uploaded) value.buffer.destroy();
+      throw err;
+    }
+    this.relativeBias = uploaded;
+    for (const layer of layers.items) layer.self_attn.relative_k_proj.dispose();
+  }
+
+  /** Frees the parameters, the buffers and the distance bias rows. */
+  override dispose(): void {
+    super.dispose();
+    for (const rel of this.relativeBias) rel.buffer.destroy();
+    this.relativeBias = [];
+  }
+
   /** One clip's f32 log-mel frames [1, frames, mels] to its tokens [tokens,
    *  text hidden], ready to stand in for the placeholder rows of the text
-   *  model's input. Tokens are frames / 4, rounded up. */
+   *  model's input. Tokens are frames / 4, rounded up. Needs
+   *  computeRelativeBias() first. */
   override forward(mel: Value): Value {
-    const {
-      subsample_conv_projection: sub,
-      relative_positions,
-      layers,
-      output_proj,
-    } = this.audio_tower;
+    if (this.relativeBias.length === 0) {
+      throw new Error('EmbeddingGemma2AudioModel: call computeRelativeBias() before forward()');
+    }
+    const { subsample_conv_projection: sub, layers, output_proj } = this.audio_tower;
     const y = sub.layer1.forward(sub.layer0.forward(toHwc4(mel, 'f32')));
     // Each token's frequencies and channels become one row.
     const [channels, tokens, frequencies] = y.shape.dims as [number, number, number];
@@ -392,8 +439,7 @@ export class EmbeddingGemma2AudioModel extends nn.Module<[Value], Value> {
     const activation =
       this.embed_audio.embedding_pre_projection_norm.shape.dtype === 'f16' ? 'f16' : 'f32';
     let x = sub.input_proj_linear.forward(astype(rows, activation));
-    const positions = relative_positions.table.value;
-    for (const layer of layers.items) x = layer.forward(x, positions);
+    for (const [i, layer] of layers.items.entries()) x = layer.forward(x, this.relativeBias[i]!);
     return this.embed_audio.forward(output_proj.forward(x));
   }
 }

@@ -96,11 +96,17 @@ describe('EmbeddingGemma2AudioModel', () => {
   });
 });
 
-describe('EmbeddingGemma2AudioModel forward', () => {
-  /** The model on stand-in weights and its output for 16 mel frames. */
+describe('EmbeddingGemma2AudioModel layers', () => {
+  /** The model on stand-in weights and the output of all its layers for 4
+   *  tokens, each on stand-in distance bias rows. */
   const forward = () => {
     const model = standInWeights(new EmbeddingGemma2AudioModel(AUDIO));
-    return { model, out: model.forward(input([1, 16, AUDIO.mels])) };
+    const { hidden, window } = AUDIO;
+    let out = input([4, hidden]);
+    for (const layer of model.audio_tower.layers.items) {
+      out = layer.forward(out, input([window, hidden]));
+    }
+    return { model, out };
   };
 
   // HF adds each feed-forward half to the residual times residual_weight,

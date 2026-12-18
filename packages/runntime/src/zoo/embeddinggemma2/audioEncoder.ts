@@ -141,8 +141,8 @@ export function logMel(samples: Float32Array, frames: number, mels: number): Flo
 
 /** A clip, mono samples at 16 kHz in [-1, 1], to its token rows
  *  [tokens · text hidden]. Only the first 30 s count. Runs on `ex` and trims
- *  its pool after. Throws INVALID_ARGUMENT for a clip shorter than one
- *  frame. */
+ *  its pool after; the first call also computes the model's distance bias
+ *  rows. Throws INVALID_ARGUMENT for a clip shorter than one frame. */
 export async function encodeAudio(
   model: EmbeddingGemma2AudioModel,
   samples: Float32Array,
@@ -152,6 +152,7 @@ export async function encodeAudio(
   // Throws for a clip too short for one frame.
   audioTokens(samples.length);
   const frames = frameCount(samples.length);
+  await model.computeRelativeBias(ex);
   const mel = tensor(logMel(samples, frames, mels), {
     elems: frames * mels,
     dtype: 'f32',
