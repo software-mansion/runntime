@@ -28,7 +28,10 @@ function fakePipeline() {
   return { pipeline: { initAsync: vi.fn(() => done) }, finish, fail };
 }
 
-afterEach(() => setAsyncCompile(true));
+afterEach(() => {
+  setAsyncCompile(true);
+  vi.unstubAllGlobals();
+});
 
 describe('needsAsyncCompile', () => {
   it('is false outside a warm-up, so a regular call compiles on first use', () => {
@@ -133,6 +136,17 @@ describe('compilePipelines', () => {
     a.finish();
     b.finish();
     await done;
+  });
+
+  it('compiles every pipeline without the MessageChannel global', async () => {
+    vi.stubGlobal('MessageChannel', undefined);
+    const a = fakePipeline();
+    const b = fakePipeline();
+    a.finish();
+    b.finish();
+    await compilePipelines([a.pipeline, b.pipeline]);
+    expect(a.pipeline.initAsync).toHaveBeenCalledTimes(1);
+    expect(b.pipeline.initAsync).toHaveBeenCalledTimes(1);
   });
 
   it('reports a compile that fails while a later one waits to start', async () => {

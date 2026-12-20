@@ -68,9 +68,14 @@ async function compile(pipeline: Pipeline): Promise<void> {
 }
 
 /** Resolves in a later task, so the page handles input and paints first. A
- *  message, not a timer: a hidden tab runs timers once a second. */
+ *  message, not a timer: a hidden tab runs timers once a second. React Native
+ *  (Hermes) has no MessageChannel, so it yields with a timer there. */
 function nextTask(): Promise<void> {
   return new Promise((resolve) => {
+    if (typeof MessageChannel === 'undefined') {
+      setTimeout(resolve, 0);
+      return;
+    }
     const { port1, port2 } = new MessageChannel();
     port1.onmessage = () => {
       port1.close();
