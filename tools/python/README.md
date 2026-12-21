@@ -37,6 +37,9 @@ uv run runntime quantize model.safetensors model.int8.safetensors --bits 8
   header metadata is kept.
 - `--drop` takes glob patterns of tensors to leave out, like a pooler the
   model never reads.
+- `--full-range` lets the ints take the lowest value of their range too, -8
+  for int4 and -128 for int8. Use it for a checkpoint trained with
+  quantization on that grid. The file format is the same.
 - It prints the max and mean absolute error of every quantized tensor and
   why each other tensor was skipped. Exclude the layers that lose too much.
 - Use `--bits 8` for models built on 2D convolutions: int4 breaks the outputs

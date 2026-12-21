@@ -210,6 +210,8 @@ uv run --no-dev runntime quantize model.safetensors model.int8.safetensors --bit
   `--exclude none` skips nothing.
 - `--drop GLOB`: tensors to leave out of the file, like a pooler the model
   never reads.
+- `--full-range` lets the ints take the lowest value of their range too, -8
+  for int4 and -128 for int8. By default they stop at -7 and -127.
 
 `--include` can be given more than once, and replaces the default. The
 expert weights of the [privacy filter](/zoo/privacy-filter/) are not named
@@ -243,4 +245,5 @@ Use int8 for models built on 2D convolutions. int4 breaks the outputs of
 MobileNetV4, DepthART and YOLO26.
 
 A quantization-aware trained checkpoint quantizes the same way if it was
-trained on symmetric int8 or int4 with one scale per group of inputs.
+trained on symmetric int8 or int4 with one scale per group of inputs. If its
+ints go down to -8 or -128, add `--full-range`.

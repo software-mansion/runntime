@@ -19,19 +19,31 @@ class QuantizedWeight:
     scales: NDArray[np.float16]
 
 
-def quantize(weight: NDArray[np.float32], bits: Bits, group_size: int) -> QuantizedWeight:
+def quantize(weight: NDArray[np.float32], bits: Bits, group_size: int, full_range: bool = False) -> QuantizedWeight:
     """Quantizes each group of `group_size` values of each row to
     `int = round(w / scale)` with `scale = absmax / (2^(bits-1) - 1)`, so the
     range is symmetric and has no zero point. The ints divide by the scale
     rounded to f16, the one the file stores. An all-zero group has scale 0
-    and ints 0."""
+    and ints 0.
+
+    With `full_range` the ints also take the lowest value, `-2^(bits-1)`, and
+    `scale = max(-min / 2^(bits-1), max / (2^(bits-1) - 1))`: the grid of a
+    checkpoint trained for that range, which the symmetric one misses."""
     rows, cols = weight.shape
     largest = 2 ** (bits - 1) - 1
     groups = weight.reshape(rows, cols // group_size, group_size)
-    scales = (np.abs(groups).max(axis=-1, keepdims=True) / largest).astype(np.float16)
+    if full_range:
+        lowest = -largest - 1
+        low = groups.min(axis=-1, keepdims=True) / lowest
+        high = groups.max(axis=-1, keepdims=True) / largest
+        # abs: an all-zero group gives -0 on the low side.
+        scales = np.abs(np.maximum(low, high)).astype(np.float16)
+    else:
+        lowest = -largest
+        scales = (np.abs(groups).max(axis=-1, keepdims=True) / largest).astype(np.float16)
     divisor = scales.astype(np.float32)
     ratio = np.divide(groups, divisor, out=np.zeros_like(groups), where=divisor != 0)
-    ints = np.clip(np.rint(ratio), -largest, largest).astype(np.int8)
+    ints = np.clip(np.rint(ratio), lowest, largest).astype(np.int8)
     return QuantizedWeight(ints.reshape(weight.shape), scales.squeeze(-1))
 
 

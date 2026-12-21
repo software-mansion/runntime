@@ -194,6 +194,19 @@ def test_f16_fails_on_a_value_beyond_the_f16_range(tmp_path: Path, capsys: pytes
     assert "fc.bias has values beyond the f16 range" in capsys.readouterr().err
 
 
+def test_full_range_uses_the_lowest_int(tmp_path: Path) -> None:
+    # One group of 32 from -8 to 7.5: the scale is 8 / 128.
+    source = tmp_path / "model.safetensors"
+    destination = tmp_path / "out.safetensors"
+    weight = np.linspace(-8, 7.5, 32, dtype=np.float32).reshape(1, 32)
+    write_safetensors(source, {"layer.weight": from_array("F32", weight)}, {})
+    assert main(["quantize", str(source), str(destination), "--bits", "8", "--full-range"]) == 0
+    with safe_open(destination, "numpy") as quantized:
+        assert quantized.metadata()["runntime.quant"] == '{"version":1,"scheme":"symmetric"}'
+        assert quantized.get_tensor("layer.weight_scale")[0, 0] == 0.0625
+        assert quantized.get_tensor("layer.weight").min() == -128
+
+
 def test_drop_leaves_matching_tensors_out(tmp_path: Path) -> None:
     destination = tmp_path / "out.safetensors"
     argv = ["quantize", str(GOLDEN / "tiny.safetensors"), str(destination), "--bits", "8", "--drop", "norm.*"]
