@@ -1,12 +1,13 @@
-/** `pnpm bench:ab kernels [-b <ref>] [-k matmul,reduce]`: copies the base
- *  ref's `src` to `.bench/base`, runs the kernel A/B in headless Chromium and
- *  prints the report as a table, with a markdown copy for the pull request in
- *  `.bench/results/report.md`. */
+/** `pnpm bench:ab kernels [-b <ref>] [-k matmul,reduce]`: copies `src` of the
+ *  commit the checkout left the base ref at to `.bench/base`, runs the kernel
+ *  A/B in headless Chromium and prints the report as a table, with a markdown
+ *  copy for the pull request in `.bench/results/report.md` and what was
+ *  compared in `.bench/run.json`. */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, styleText } from 'node:util';
-import { formatTable, formatTerminal, type CaseResult, type Verdict } from './stats.ts';
+import { formatTable, formatTerminal, type AbRun, type CaseResult, type Verdict } from './stats.ts';
 
 const pkg = fileURLToPath(new URL('..', import.meta.url));
 const base = `${pkg}.bench/base`;
@@ -15,7 +16,7 @@ const results = `${pkg}.bench/results`;
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
-    base: { type: 'string', short: 'b', default: 'main' },
+    base: { type: 'string', short: 'b', default: 'origin/main' },
     kernels: { type: 'string', short: 'k' },
   },
 });
@@ -35,7 +36,8 @@ if (unknown.length > 0) {
 }
 
 const git = (...args: string[]) => execFileSync('git', args, { cwd: pkg, encoding: 'utf8' }).trim();
-const sha = git('rev-parse', '--short', values.base);
+// Where the checkout left the base: A without the base's later commits.
+const sha = git('rev-parse', '--short', git('merge-base', values.base, 'HEAD'));
 const head = git('rev-parse', '--short', 'HEAD');
 const dirty = git('status', '--porcelain', 'src') ? ' + uncommitted changes' : '';
 
@@ -54,8 +56,18 @@ const run = spawnSync(
 const rows = readdirSync(results)
   .filter((f) => f.endsWith('.json'))
   .flatMap((f) => JSON.parse(readFileSync(`${results}/${f}`, 'utf8')) as CaseResult[]);
-const title = `A: \`${values.base}\` (${sha}), B: \`HEAD\` (${head})${dirty}`;
+const title = `A: \`${values.base}\` where \`HEAD\` left it (${sha}), B: \`HEAD\` (${head})${dirty}`;
 writeFileSync(`${results}/report.md`, `${title}\n\n${formatTable(rows)}\n`);
+const ranKernels = values.kernels?.split(',') ?? known;
+const ran: AbRun = {
+  base: values.base,
+  baseCommit: sha,
+  head,
+  dirty: dirty !== '',
+  kernels: ranKernels,
+  leftOut: known.filter((k) => !ranKernels.includes(k)),
+};
+writeFileSync(`${pkg}.bench/run.json`, `${JSON.stringify(ran, null, 2)}\n`);
 
 const colors: Record<Verdict, 'green' | 'red' | 'dim'> = {
   faster: 'green',

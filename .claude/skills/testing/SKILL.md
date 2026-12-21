@@ -129,11 +129,12 @@ description: How to write and run tests and benchmarks in this repo. Use wheneve
   so a slow regression over many PRs shows up.
 - A change to a kernel gets a kernel A/B against `main`:
   `pnpm --filter runntime bench:ab kernels [-b <ref>] [-k matmul,reduce]`.
-  It copies the base ref's `src` to `.bench/base`, runs both copies in one
-  headless Chromium page on the same inputs with their rounds interleaved,
-  and prints a table, with a markdown copy for the pull request in
-  `.bench/results/report.md`. A row says `faster` or `slower` only past the
-  noise: both versions' interquartile spread, at least 3%.
+  It copies `src` of the commit the checkout left the base ref at to
+  `.bench/base`, runs both copies in one headless Chromium page on the same
+  inputs with their rounds interleaved, and prints a table, with a markdown
+  copy for the pull request in `.bench/results/report.md`. A row says
+  `faster` or `slower` only past the noise: both versions' interquartile
+  spread, at least 3%.
 - The table's last column is the largest difference between A's and B's
   outputs. Anything but 0 on a kernel the change did not mean to touch is a
   bug, or a case the GPU tests are missing.
