@@ -8,6 +8,7 @@ import {
   maxPool2d,
   mul,
   nn,
+  padChannels,
   sigmoid,
   slice,
   toChw,
@@ -33,14 +34,7 @@ export const BOX_COORDS = 16;
 /** The residual branch pools at stride two and pads new channels with zeros. */
 function residual(x: Value, stride: number, extra: number): Value {
   const skip = stride === 2 ? maxPool2d(x, { kernelSize: 2, stride: 2, padding: 0 }) : x;
-  if (!extra) return skip;
-  if (extra % 4 === 0 && skip.shape.dims![0]! % 4 === 0) {
-    const pad = extra === skip.shape.dims![0] ? skip : slice(skip, 0, 0, extra);
-    return cat([skip, mul(pad, 0)], 0);
-  }
-  // BlazeFace grows by as few as four channels, sometimes across a vec4 boundary.
-  const chw = toChw(skip, 'f32');
-  return toHwc4(cat([chw, mul(slice(chw, 0, 0, extra), 0)], 0));
+  return extra ? padChannels(skip, skip.shape.dims![0]! + extra) : skip;
 }
 
 function depthwise(channels: number, stride: number) {
