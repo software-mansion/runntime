@@ -105,8 +105,10 @@ describe.each([
     {
       name: 'keeps closing quotes and brackets with their sentence',
       language: 'de',
-      text: '„Aa.“ (Bb!) »Cc?« Dd.',
+      text: '„Aa.“ (Bb!) »Cc?« ‚Dd.‘ ›Ee.‹ Ff.',
       want: [
+        { ids: [5], after: ' ' },
+        { ids: [5], after: ' ' },
         { ids: [5], after: ' ' },
         { ids: [5], after: ' ' },
         { ids: [5], after: ' ' },

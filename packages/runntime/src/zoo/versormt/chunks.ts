@@ -18,7 +18,7 @@ function splitSentences(text: string, language: string): string[] {
     return Array.from(segmenter.segment(text), ({ segment }) => segment);
   }
   const end = language === 'el' ? '[.!?…;\u037e]' : '[.!?…]';
-  const sentence = new RegExp(`[^]*?${end}["'“”’»«)\\]]*(?:\\s+|$)|[^]+$`, 'g');
+  const sentence = new RegExp(`[^]*?${end}["'“”‘’»«›‹)\\]]*(?:\\s+|$)|[^]+$`, 'g');
   return text.match(sentence) ?? [];
 }
 
