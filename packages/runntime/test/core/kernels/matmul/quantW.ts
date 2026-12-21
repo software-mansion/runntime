@@ -74,12 +74,24 @@ export function randomQuantWeight(
   },
   seed: number,
 ): QuantWeight {
-  const rows = experts * k;
   const half = 2 ** (bits - 1);
-  const q = Int8Array.from(randomF32(rows * n, seed), (v) =>
+  const q = Int8Array.from(randomF32(experts * k * n, seed), (v) =>
     Math.min(half - 1, Math.floor(v * half)),
   );
   const scales = randomF32(scaleIndex.count, seed + 1).map((v) => (Math.abs(v) + 0.1) / half);
+  return quantWeight(root, { experts, k, n, bits, scaleIndex }, q, scales);
+}
+
+/** The ints q [E·K, N] and their scales, packed and uploaded. The buffer is
+ *  destroyed when the test ends. */
+export function quantWeight(
+  root: TgpuRoot,
+  c: { experts: number; k: number; n: number; bits: 4 | 8; scaleIndex: ScaleIndex },
+  q: Int8Array,
+  scales: Float32Array,
+): QuantWeight {
+  const { experts, k, n, bits, scaleIndex } = c;
+  const rows = experts * k;
   const dequant = new Float64Array(rows * n);
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < n; c++) dequant[r * n + c] = q[r * n + c]! * scales[scaleIndex.at(r, c)]!;

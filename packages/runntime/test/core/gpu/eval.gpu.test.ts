@@ -41,6 +41,7 @@ import {
   requireFeature,
   upload,
 } from '../../gpu.ts';
+import { randomQuantWeight } from '../kernels/matmul/quantW.ts';
 
 const { root } = await gpu();
 
@@ -60,6 +61,8 @@ interface Inputs {
   m: Value;
   /** [3, 1] f32 row indices, as gatherRowsFrom takes them. */
   idx: Value;
+  /** [COLS, COLS] int4 words, a quantW weight, and its scales in groups of 4. */
+  quant: { w: Value; scales: Value };
 }
 
 interface GraphCase {
@@ -147,6 +150,11 @@ const GRAPHS: GraphCase[] = [
     build: ({ w, m }) => argmaxDot(m, w),
   },
   {
+    name: 'argmaxDot on a quantW weight',
+    build: ({ w, quant }) =>
+      argmaxDot(quant.w, w, undefined, { scales: quant.scales, bits: 4, groupSize: 4 }),
+  },
+  {
     name: 'gatherRowsFrom',
     build: ({ x, idx }) => gatherRowsFrom(add(x, 1), idx),
   },
@@ -159,11 +167,17 @@ const GRAPHS: GraphCase[] = [
 ];
 
 function inputs(): Inputs {
+  const weight = randomQuantWeight(
+    root,
+    { experts: 1, k: COLS, n: COLS, bits: 4, groupSize: 4 },
+    4,
+  );
   return {
     x: upload(root, randomF32(ROWS * COLS, 1), [ROWS, COLS]),
     w: upload(root, randomF32(COLS, 2), [1, COLS]),
     m: upload(root, randomF32(COLS * COLS, 3), [COLS, COLS]),
     idx: upload(root, new Float32Array([3, 0, 3]), [3, 1]),
+    quant: { w: weight.w, scales: upload(root, weight.scales, [COLS / 4, COLS]) },
   };
 }
 

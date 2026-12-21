@@ -18,7 +18,8 @@ const WG = 256;
 const KL = 8;
 const RL = 32;
 export const ARGMAX_SPLIT = 128;
-const NEG_SEED = -3.4e38; // ~ -FLT_MAX; every real dot beats it
+/** The seed of a running maximum, about -FLT_MAX: every real dot beats it. */
+export const NEG_SEED = -3.4e38;
 
 const Dims = d.struct({ rows: d.u32 });
 

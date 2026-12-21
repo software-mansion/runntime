@@ -219,6 +219,94 @@ describe('Linear with a quantized weight', () => {
   });
 });
 
+describe('Linear.argmax', () => {
+  // Row WINNER of the torch weight is sign(x) at full range and every
+  // other row at a tenth of it, so its output beats the rest by a margin no
+  // rounding closes.
+  const IN = 32;
+  const OUT = 48;
+  const WINNER = 29;
+  const signs = () => {
+    const x = roundF16(randomF32(IN, 1).map((v) => v + (v >= 0 ? 0.5 : -0.5)));
+    return { x, sign: Array.from(x, Math.sign) };
+  };
+  const pick = async (layer: Linear, x: Float32Array, dtype: 'f32' | 'f16') =>
+    Array.from(await toArray(layer.argmax(upload(root, x, { ...matrix(1, IN), dtype })), ex));
+
+  // float: the matmul, logitStats and a slice
+  it.for(['f32', 'f16'] as const)('%s float weight', async (dtype, ctx) => {
+    if (dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
+    const { x, sign } = signs();
+    const weight = randomF32(OUT * IN, 2).map((v) => 0.1 * v);
+    weight.set(sign, WINNER * IN);
+    const layer = new Linear(IN, OUT, { bias: false });
+    if (dtype === 'f16') layer.half(root);
+    onTestFinished(() => layer.dispose());
+    await layer.loadStateDict(memoryStateDict({ weight: { data: weight, shape: [OUT, IN] } }), {
+      root,
+    });
+    expect(await pick(layer, x, dtype)).toEqual([WINNER]);
+  });
+
+  // quantized, 4 scale groups or more: argmaxDot's quantW route, no logits
+  // written. With fewer: the matmul, logitStats and a slice.
+  it.for(
+    (['f32', 'f16'] as const).flatMap((dtype) =>
+      ([4, 8] as const).flatMap((bits) =>
+        [8, 16, 32].map((groupSize) => ({ dtype, bits, groupSize, groups: IN / groupSize })),
+      ),
+    ),
+  )('$dtype int$bits weight, $groups scale groups', async ({ dtype, bits, groupSize }, ctx) => {
+    if (dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
+    const { x, sign } = signs();
+    const top = 2 ** (bits - 1) - 1;
+    const ints = Array.from(randomF32(OUT * IN, 2), (v) => Math.round(0.1 * v * top));
+    sign.forEach((v, p) => (ints[WINNER * IN + p] = v * top));
+    const layer = new Linear(IN, OUT, { bias: false });
+    if (dtype === 'f16') layer.half(root);
+    onTestFinished(() => layer.dispose());
+    const file = quantFile(bits, groupSize, {
+      weight: {
+        ints,
+        scales: Array<number>((OUT * IN) / groupSize).fill(0.5),
+        shape: [OUT, IN],
+      },
+    });
+    await layer.loadStateDict(await fromSafetensors(bufferSource(file), { chunkBytes: 0 }), {
+      root,
+    });
+    expect(layer.weight.shape.dtype).toBe('quantW');
+    const out = layer.argmax(upload(root, x, { ...matrix(1, IN), dtype }));
+    expect(out.pending!.op).toBe(IN / groupSize >= 4 ? 'argmaxDot' : 'sliceCols');
+    expect(Array.from(await toArray(out, ex))).toEqual([WINNER]);
+  });
+
+  it.each([
+    { name: 'a bias', opts: {} },
+    { name: 'an activation', opts: { bias: false, activation: 'tanh' as const } },
+  ])('refuses a layer with $name', ({ opts }) => {
+    const layer = new Linear(IN, OUT, opts);
+    const x = upload(root, new Float32Array(IN), [1, IN]);
+    expect(() => layer.argmax(x)).toThrow(
+      expect.objectContaining({
+        code: 'INVALID_ARGUMENT',
+        message: expect.stringMatching(/argmax needs a layer with no bias and no activation/),
+      }),
+    );
+  });
+
+  it('refuses more than one row', () => {
+    const layer = new Linear(IN, OUT, { bias: false });
+    const x = upload(root, new Float32Array(2 * IN), [2, IN]);
+    expect(() => layer.argmax(x)).toThrow(
+      expect.objectContaining({
+        code: 'INVALID_ARGUMENT',
+        message: expect.stringMatching(/argmax takes a single row, got 2/),
+      }),
+    );
+  });
+});
+
 describe('Linear with a quantized weight at the limits of the quantized matmul', () => {
   // It takes in features a multiple of 8 and of the group size, out features
   // a multiple of 4 (int8) or 8 (int4), and a group size a multiple of 4.

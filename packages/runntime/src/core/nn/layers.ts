@@ -5,6 +5,7 @@ import { groupNorm, linear } from '../graph/compose.ts';
 import {
   type ConvAct,
   type SlotAct,
+  argmaxDot,
   conv1d,
   conv2d,
   conv2dPads,
@@ -12,6 +13,7 @@ import {
   gatherRows,
   gatherRowsFrom,
   layerNorm,
+  logitStats,
   matmul,
   matmulGather,
   prelu,
@@ -208,6 +210,10 @@ const quantLinearFits = (inFeatures: number, outFeatures: number, t: QuantTensor
   matmulQuantTiledEligible(inFeatures, outFeatures, t.groupSize) &&
   outFeatures % (32 / t.bits) === 0;
 
+/** Fewest scale groups along the input for Linear.argmax to run argmaxDot on
+ *  the quantized weight. Below it the matmul and logitStats are faster. */
+const ARGMAX_QUANT_MIN_GROUPS = 4;
+
 /** y = x @ weight + bias. weight is stored [in, out]; torch checkpoints
  *  transpose once at load.
  *
@@ -312,6 +318,34 @@ export class Linear extends Module {
       addend: call.addend,
       activation: this.activation,
     });
+  }
+  /** The index of the highest output for one row x [1, in], as f32 [1, 1],
+   *  the lowest on a tie. Throws INVALID_ARGUMENT on a layer with a bias or
+   *  an activation, and on more than one row. */
+  argmax(x: Value): Value {
+    if (this.bias || this.activation) {
+      throw new RunntimeError(
+        'INVALID_ARGUMENT',
+        'Linear: argmax needs a layer with no bias and no activation',
+      );
+    }
+    const rows = x.shape.dims?.[0];
+    if (rows !== 1) {
+      throw new RunntimeError('INVALID_ARGUMENT', `Linear: argmax takes a single row, got ${rows}`);
+    }
+    if (
+      this.weightScale &&
+      this.quantization &&
+      this.inFeatures / this.quantization.groupSize >= ARGMAX_QUANT_MIN_GROUPS
+    ) {
+      return argmaxDot(this.weight.value, x, undefined, {
+        scales: this.weightScale.value,
+        ...this.quantization,
+      });
+    }
+    const n = this.outFeatures;
+    const stats = logitStats(this.forward(x), { blocks: 1, block: n, argmaxCols: n });
+    return slice(stats, 1, 0, 1);
   }
 }
 
