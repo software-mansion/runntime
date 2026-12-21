@@ -1,6 +1,6 @@
 ---
 name: testing
-description: How to write and run tests and benchmarks in this repo. Use whenever adding, changing or reviewing a test in packages/runntime/test, adding or changing a kernel or a kernel route, fixing a bug, or benchmarking a change.
+description: How to write and run tests and benchmarks in this repo. Use whenever adding, changing or reviewing a test in packages/runntime/test, adding or changing a kernel or a kernel route, fixing a bug, or benchmarking a change or a model.
 ---
 
 # Testing
@@ -142,3 +142,72 @@ description: How to write and run tests and benchmarks in this repo. Use wheneve
   can pick, with shapes from the zoo models. A new route gets a case.
 - Close the GPU-heavy apps before a run, and run on power. A row that flips
   between runs is noise, not a result.
+
+## Model benchmark
+
+- A new model, size or precision in the zoo is measured against the other
+  engines that run the same model, on the same inputs and the same machine.
+  A number on the docs benchmarks page or in a pull request is copied from
+  a row of the result file of that run, at the digits its metric gives.
+- The benchmark is one `<model>.bench.ts` in a directory outside the repo,
+  with its inputs and a `package.json` of its own that installs the other
+  engines. `<model>` is the model's directory in `test/zoo`: the report
+  finds the parity manifests, and through them the weights, by that name.
+- The base in `packages/runntime/bench/models` runs it against this
+  checkout: `RUNNTIME_BENCH_DIR=<dir> pnpm --filter runntime bench:model`,
+  with `<dir>` as an absolute path. The file imports the base as
+  `@bench/models/suite.ts` and the library as `@runntime/...`. It has no
+  timing loop and no result file of its own.
+- `modelBench(engines)` takes the version of every engine except ruNNtime,
+  read from the installed package, under the name its adapters carry.
+  ruNNtime's adapters are named `ruNNtime`. A `comparison` holds engines
+  measured one way, and an adapter is one engine at one size and precision:
+  `ComparisonSpec` and `BenchAdapter` in `bench/models/run.ts` say what
+  each holds. The base loads one adapter at a time and runs the inputs
+  once untimed, then `passes` times timed.
+- Two comparisons, where the other engine has the model. Against
+  transformers.js end to end, input in to result out, as its users call
+  it, on the base's clock. Against plain ONNX Runtime Web, the model alone:
+  both engines get the same pre-processed input from the same code, and
+  each clocks only its model. `run` returns that time in its output and
+  `values` reads it, not the sample's `ms`, which holds the whole call.
+- Each engine runs on WebGPU at its fastest setting that gives the right
+  output, in the precisions a user would pick. A precision keeps the name
+  its engine gives it. A precision or a setting that is left out is named
+  in the method, with the reason.
+- A row counts only with a check of its output: the word error rate against
+  the reference, the cosine to the reference vector. A row of another
+  engine that fails its check stays in the result as failed, and its number
+  is quoted nowhere. A ruNNtime row that fails its check or has no numbers
+  blocks the pull request.
+- Run from a checkout with no uncommitted change, under the conditions of
+  "Performance": the result names the commit it measured. A run that shared
+  the machine with another GPU job or a build is run again.
+- A row that failed for a reason outside the benchmark, a lost device or a
+  download, is run again alone, on the same day:
+  `bench:model -t "<comparison title>.*<engine> <size> <precision>"`. A
+  row's name alone matches that row in every comparison. Its row goes into
+  the result file only when nothing else changed since the whole run.
+  Otherwise the command prints why and writes nothing. A change to the
+  benchmark's code or inputs is a whole run.
+- `pnpm --filter runntime bench:report <dir>/<model>.bench.json -b <base>`
+  writes `<model>.report.html` next to the result: the benchmark, the
+  model's parity tables from `.parity/results`, the sizes and licenses of
+  its weights from the Hub, the kernels the branch changes, and the kernel
+  A/B from `.bench`. Without the network the weights have no size and no
+  license.
+- Before the report, on the same commit: `pnpm test:parity`, whole, and
+  `pnpm --filter runntime bench:ab kernels -b <base>`, every kernel, also
+  when the branch changes no kernel. `<base>` is the same in both commands:
+  `origin/main` after a fetch, or the parent branch of a stacked pull
+  request.
+- The page names what it did not find, and a benchmark or an A/B that is
+  not of the branch's commit. It shows only the day of a parity table, not
+  its commit.
+- The pull request that adds it carries one zip, attached to its
+  description: the result file, the report, and `<model>.bench.ts` with the
+  files it imports. None of them goes in the repo. The report stands in for
+  the parity tables and the A/B report a description carries. An agent that
+  cannot attach a file gives the user the zip's path.
+- A result holds until a later commit of the pull request touches
+  `packages/runntime/src`. Then the benchmark runs again.
