@@ -228,3 +228,7 @@ export function benchResultProblems(json: unknown): string[] {
   );
   return out;
 }
+
+/** Whether `json` is a benchmark result with no problem. */
+export const isBenchResult = (json: unknown): json is BenchResult =>
+  benchResultProblems(json).length === 0;

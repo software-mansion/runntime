@@ -3,13 +3,15 @@
  *  Chromium page that `pnpm --filter runntime bench:model` opens. */
 import { afterAll, beforeAll, describe, it } from 'vitest';
 import { commands } from 'vitest/browser';
-import type { BenchComparison, BenchRow } from './result.ts';
 import {
   benchRow,
   comparisonProblems,
+  rowName,
   type BenchAdapter,
   type BenchLimits,
   type ComparisonSpec,
+  type RunComparison,
+  type RunRow,
 } from './run.ts';
 
 /** Two hours for an adapter's load and passes, a minute for its dispose. */
@@ -27,13 +29,13 @@ async function browserName(): Promise<string> {
  *  measures `whisper`, and `whisper.bench.json` is written next to it.
  *  `engines` holds the version of every engine measured but ruNNtime, whose
  *  commit is added. Each `comparison` call registers its adapters as tests.
- *  A run that leaves an adapter out, as one filtered with `-t`, keeps the
- *  result file it has. */
+ *  A run that leaves an adapter out, as one filtered with `-t`, puts the rows
+ *  it ran in the result file that is there, under the conditions of
+ *  `writeBenchResult`. */
 export function modelBench(engines: Record<string, string>) {
-  // A comparison and the row of each of its adapters, empty until it ran.
-  const measured: { comparison: Omit<BenchComparison, 'rows'>; rows: (BenchRow | undefined)[] }[] =
-    [];
-  let browser: string;
+  // The row of an adapter is only named until it ran.
+  const measured: RunComparison[] = [];
+  let browser: string | undefined;
 
   beforeAll(async () => {
     // First: no adapter runs for a file whose result could not be written.
@@ -43,12 +45,9 @@ export function modelBench(engines: Record<string, string>) {
   });
 
   afterAll(async () => {
-    const comparisons = measured.map(({ comparison, rows }) => ({
-      ...comparison,
-      rows: rows.filter((row) => row !== undefined),
-    }));
-    if (comparisons.some(({ rows }, i) => rows.length < measured[i]!.rows.length)) return;
-    await commands.writeBenchResult(browser, engines, comparisons);
+    // No browser name: nothing ran.
+    if (browser === undefined) return;
+    await commands.writeBenchResult(browser, engines, measured);
   });
 
   return {
@@ -60,8 +59,8 @@ export function modelBench(engines: Record<string, string>) {
       const problems = comparisonProblems(spec, adapters, { ...engines, ruNNtime: 'this commit' });
       if (problems.length > 0) throw new Error(problems.join('\n'));
       const { title, method, metrics } = spec;
-      const rows: (BenchRow | undefined)[] = adapters.map(() => undefined);
-      measured.push({ comparison: { title, method, metrics }, rows });
+      const rows: RunRow[] = adapters.map((adapter) => ({ ...rowName(adapter), leftOut: true }));
+      measured.push({ title, method, metrics, rows });
 
       describe(title, () => {
         adapters.forEach((adapter, i) => {
