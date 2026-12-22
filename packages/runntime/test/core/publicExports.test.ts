@@ -168,6 +168,10 @@ describe('runntime/core exports', () => {
     expect(Object.keys(core.nn).sort()).toEqual(NN_EXPORTS);
   });
 
+  it('gives Value no static way to make one: tensor() does that', () => {
+    expect(Object.getOwnPropertyNames(core.Value).sort()).toEqual(['length', 'name', 'prototype']);
+  });
+
   it.each(INTERNAL_ONLY)('does not export %s', (name) => {
     expect(Object.keys(core)).not.toContain(name);
   });

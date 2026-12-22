@@ -1,4 +1,4 @@
-import { d } from 'typegpu';
+import { d, isBuffer, isUsableAsStorage } from 'typegpu';
 import type { TgpuRoot } from 'typegpu';
 import type { F16Buffer, F32Buffer, U32Buffer } from '../kernels/common.ts';
 import {
@@ -78,25 +78,40 @@ export function uploadF32(a: TgpuRoot | Float32Array, b?: Float32Array): F32Buff
   return buf;
 }
 
-/** Makes a materialized f32 Value from CPU data — the way to get model input
- *  onto the device. */
-export function tensor(data: Float32Array, shape: readonly [number, number] | ValueMeta): Value;
+/** Makes a Value from data on the CPU or on the GPU, the way to get model
+ *  input into a graph. `shape` is [rows, cols] for f32, or a ValueMeta.
+ *
+ *  A Float32Array is copied into a new GPU buffer, converted when the shape is
+ *  f16. A TypeGPU storage buffer or a raw GPUBuffer is used as is, without a
+ *  copy, so what is written to it later is what the Value holds. It stays the
+ *  caller's to destroy, after the last use of the Value.
+ *
+ *  A buffer has to come from the root's device, hold the shape's elements in
+ *  its dtype and have STORAGE usage; toArray() also needs COPY_SRC. It may be
+ *  larger than the shape. An f16 shape with an odd element count needs room
+ *  for one more element. Throws INVALID_ARGUMENT for a buffer that does not
+ *  fit, and UNSUPPORTED_DEVICE for one larger than a shader can bind. */
 export function tensor(
-  root: TgpuRoot,
-  data: Float32Array,
+  data: Float32Array | GpuBufferRef | GPUBuffer,
   shape: readonly [number, number] | ValueMeta,
 ): Value;
 export function tensor(
-  a: TgpuRoot | Float32Array,
-  b: Float32Array | readonly [number, number] | ValueMeta,
+  root: TgpuRoot,
+  data: Float32Array | GpuBufferRef | GPUBuffer,
+  shape: readonly [number, number] | ValueMeta,
+): Value;
+export function tensor(
+  a: TgpuRoot | Float32Array | GpuBufferRef | GPUBuffer,
+  b: Float32Array | GpuBufferRef | GPUBuffer | readonly [number, number] | ValueMeta,
   c?: readonly [number, number] | ValueMeta,
 ): Value {
   const [root, data, shape] = isRoot(a)
-    ? [a, b as Float32Array, c!]
+    ? [a, b as Float32Array | GpuBufferRef | GPUBuffer, c!]
     : [defaultRoot(), a, b as readonly [number, number] | ValueMeta];
   const meta = Array.isArray(shape)
     ? matrix(shape[0] as number, shape[1] as number)
     : (shape as ValueMeta);
+  if (!('length' in data)) return wrapBuffer(root, data, meta);
   // Every kernel indexes by the shape, so a count mismatch is a Value whose
   // meta lies about its own buffer.
   if (data.length !== meta.elems) {
@@ -118,6 +133,50 @@ export function tensor(
     throw new Error(`tensor: cannot build a '${meta.dtype}' tensor from f32 data`);
   }
   return materialized(meta, uploadF32(root, data));
+}
+
+/** A Value over the caller's buffer, once the buffer is known to fit `meta`. */
+function wrapBuffer(root: TgpuRoot, data: GpuBufferRef | GPUBuffer, meta: ValueMeta): Value {
+  const { dtype, elems } = meta;
+  const invalid = (message: string) => new RunntimeError('INVALID_ARGUMENT', `tensor: ${message}`);
+  if (elems === 0) throw invalid('the shape has no elements');
+  if (dtype === 'quantW') {
+    throw invalid("cannot build a 'quantW' tensor from a buffer, use an f32 or f16 shape");
+  }
+  const typed = isBuffer(data);
+  // Optional: from JavaScript the buffer may hold something other than an array.
+  if (typed && data.dataType.elementType?.type !== dtype) {
+    throw invalid(
+      `the buffer holds ${data.dataType} but the shape is ${dtype}, ` +
+        `pass an array of ${dtype} or a shape whose dtype matches the buffer`,
+    );
+  }
+  const raw = typed ? root.unwrap(data) : data;
+  if (!(raw.usage & GPUBufferUsage.STORAGE) || (typed && !isUsableAsStorage(data))) {
+    throw invalid(
+      "the buffer needs STORAGE usage, add GPUBufferUsage.STORAGE or TypeGPU's $usage('storage')",
+    );
+  }
+  const count = dtype === 'f16' ? evenElems(elems) : elems;
+  const bytes = count * elemBytes(dtype);
+  if (raw.size < bytes) {
+    throw invalid(
+      `the buffer holds ${raw.size} bytes but the shape needs ${bytes}` +
+        (count > elems ? ` (${elems} f16 elements and one of padding)` : ''),
+    );
+  }
+  // Kernels bind the whole buffer, and WebGPU binds only multiples of 4 bytes.
+  if (raw.size % 4 !== 0) {
+    throw invalid(`the buffer holds ${raw.size} bytes, make its size a multiple of 4`);
+  }
+  checkBindable(root, raw.size, 'tensor');
+  if (typed) return materialized(meta, data);
+  return materialized(
+    meta,
+    dtype === 'f16'
+      ? (root.createBuffer(d.arrayOf(d.f16, count), raw).$usage('storage') as F16Buffer)
+      : root.createBuffer(d.arrayOf(d.f32, count), raw).$usage('storage'),
+  );
 }
 
 /** Rounded up to even, so the byte size stays a multiple of 4;
