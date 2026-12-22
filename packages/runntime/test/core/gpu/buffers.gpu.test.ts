@@ -1,6 +1,7 @@
 /** tensor() over a buffer that is already on the GPU: the Value uses the
  *  caller's buffer itself, and a buffer that does not fit the shape throws.
- *  And who frees the buffer of a disposed tensor(). */
+ *  The shape and dtype arguments. And who frees the buffer of a disposed
+ *  tensor(). */
 import { d } from 'typegpu';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { tensor } from '../../../src/core/gpu/buffers.ts';
@@ -238,6 +239,55 @@ describe('tensor() over a GPU buffer', () => {
     expect(() => tensor(root, buffer, shape)).toThrow(
       expect.objectContaining({ code, message: expect.stringMatching(message) }),
     );
+  });
+});
+
+describe('the shape of a tensor()', () => {
+  it.for<{
+    shape: readonly number[] | ValueMeta;
+    dtype?: 'f32' | 'f16';
+    expected: ValueMeta;
+  }>([
+    { shape: [6], expected: { elems: 6, dtype: 'f32', dims: [6] } },
+    { shape: [2, 3], expected: { elems: 6, dtype: 'f32', dims: [2, 3] } },
+    { shape: [1, 2, 3], expected: { elems: 6, dtype: 'f32', dims: [1, 2, 3] } },
+    { shape: [1, 1, 2, 3], expected: { elems: 6, dtype: 'f32', dims: [1, 1, 2, 3] } },
+    { shape: [2, 3], dtype: 'f32', expected: { elems: 6, dtype: 'f32', dims: [2, 3] } },
+    { shape: [1, 2, 3], dtype: 'f16', expected: { elems: 6, dtype: 'f16', dims: [1, 2, 3] } },
+    { shape: matrix(2, 3), dtype: 'f16', expected: { elems: 6, dtype: 'f16', dims: [2, 3] } },
+    { shape: f16Matrix(2, 3), expected: { elems: 6, dtype: 'f16', dims: [2, 3] } },
+    { shape: f16Matrix(2, 3), dtype: 'f32', expected: { elems: 6, dtype: 'f32', dims: [2, 3] } },
+  ])('$shape as $dtype, from an array and a buffer', async ({ shape, dtype, expected }, ctx) => {
+    if (expected.dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
+    const numbers = [1, 2, 3, 4, 5, 6];
+    const buffer = rawBuffer(expected.dtype === 'f16' ? 12 : 24);
+    write(buffer, expected.dtype, numbers);
+    // With and without the root argument.
+    const uploaded = tensor(new Float32Array(numbers), shape, dtype);
+    onTestFinished(() => uploaded.dispose());
+    for (const x of [uploaded, tensor(root, buffer, shape, dtype)]) {
+      expect(x.shape).toEqual(expected);
+      expect([...(await toArray(add(x, 1)))]).toEqual([2, 3, 4, 5, 6, 7]);
+    }
+  });
+
+  it('does not follow later changes to the shape array', () => {
+    const shape = [2, 2];
+    const x = tensor(root, rawBuffer(16), shape);
+    shape[0] = 4;
+    expect(x.shape.dims).toEqual([2, 2]);
+  });
+
+  // Each multiplies to the 4 elements of the data, except [] and NaN.
+  it.each([[[-2, -2]], [[2.5, 1.6]], [[NaN, 2]], [[]]])('rejects [%s]', (shape) => {
+    for (const data of [new Float32Array(4), rawBuffer(16)]) {
+      expect(() => tensor(root, data, shape)).toThrow(
+        expect.objectContaining({
+          code: 'INVALID_ARGUMENT',
+          message: expect.stringMatching(/has to be a list of whole numbers/),
+        }),
+      );
+    }
   });
 });
 

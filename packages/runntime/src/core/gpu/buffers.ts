@@ -5,7 +5,6 @@ import {
   elemBytes,
   type GpuBufferRef,
   materialized,
-  matrix,
   type Value,
   type ValueMeta,
 } from '../graph/value.ts';
@@ -79,33 +78,41 @@ export function uploadF32(a: TgpuRoot | Float32Array, b?: Float32Array): F32Buff
   return buf;
 }
 
-/**
- * Makes a Value from a Float32Array or a GPU buffer.
+/** Makes a Value from data on the CPU or on the GPU, the way to get model
+ *  input into a graph. `shape` is the dims, like [rows, cols] or [C, H, W], or
+ *  a ValueMeta. `dtype` is how the Value stores its numbers: f32 by default,
+ *  or the ValueMeta's own.
  *
- * @param data A Float32Array is copied to the GPU. A GPU buffer is used without
- *   a copy and needs STORAGE usage.
- * @param shape [rows, cols] for f32, or a ValueMeta.
- */
+ *  A Float32Array is copied into a new GPU buffer, converted when the dtype is
+ *  f16; the Value's dispose() destroys that buffer. A TypeGPU storage buffer
+ *  or a raw GPUBuffer is used as is, without a copy, so what is written to it
+ *  later is what the Value holds. It stays the caller's to destroy, after the
+ *  last use of the Value: dispose() leaves it alive.
+ *
+ *  A buffer has to come from the root's device, hold the shape's elements in
+ *  its dtype and have STORAGE usage; toArray() also needs COPY_SRC. It may be
+ *  larger than the shape. An f16 shape with an odd element count needs room
+ *  for one more element. Throws INVALID_ARGUMENT for a buffer that does not
+ *  fit, and UNSUPPORTED_DEVICE for one larger than a shader can bind. */
 export function tensor(
   data: Float32Array | GpuBufferRef | GPUBuffer,
-  shape: readonly [number, number] | ValueMeta,
+  shape: readonly number[] | ValueMeta,
+  dtype?: 'f32' | 'f16',
 ): Value;
 export function tensor(
   root: TgpuRoot,
   data: Float32Array | GpuBufferRef | GPUBuffer,
-  shape: readonly [number, number] | ValueMeta,
+  shape: readonly number[] | ValueMeta,
+  dtype?: 'f32' | 'f16',
 ): Value;
-export function tensor(
-  a: TgpuRoot | Float32Array | GpuBufferRef | GPUBuffer,
-  b: Float32Array | GpuBufferRef | GPUBuffer | readonly [number, number] | ValueMeta,
-  c?: readonly [number, number] | ValueMeta,
-): Value {
-  const [root, data, shape] = isRoot(a)
-    ? [a, b as Float32Array | GpuBufferRef | GPUBuffer, c!]
-    : [defaultRoot(), a, b as readonly [number, number] | ValueMeta];
-  const meta = Array.isArray(shape)
-    ? matrix(shape[0] as number, shape[1] as number)
-    : (shape as ValueMeta);
+export function tensor(...args: unknown[]): Value {
+  const [root, data, shape, dtype] = (isRoot(args[0]) ? args : [defaultRoot(), ...args]) as [
+    TgpuRoot,
+    Float32Array | GpuBufferRef | GPUBuffer,
+    readonly number[] | ValueMeta,
+    ('f32' | 'f16')?,
+  ];
+  const meta = tensorMeta(shape, dtype);
   if (!('length' in data)) return wrapBuffer(root, data, meta);
   // Every kernel indexes by the shape, so a count mismatch is a Value whose
   // meta lies about its own buffer.
@@ -130,6 +137,19 @@ export function tensor(
   return uploadedValue(root, meta, uploadF32(root, data));
 }
 
+/** The ValueMeta of a tensor() call's `shape` and `dtype`. */
+function tensorMeta(shape: readonly number[] | ValueMeta, dtype?: 'f32' | 'f16'): ValueMeta {
+  if ('dtype' in shape) return dtype ? { ...shape, dtype } : shape;
+  // Two negative dims, or fractions, can multiply to the right element count.
+  if (shape.length === 0 || shape.some((n) => !Number.isInteger(n) || n < 0)) {
+    throw new RunntimeError(
+      'INVALID_ARGUMENT',
+      `tensor: the shape [${shape.join(', ')}] has to be a list of whole numbers, like [2, 3]`,
+    );
+  }
+  return { elems: shape.reduce((a, b) => a * b, 1), dtype: dtype ?? 'f32', dims: [...shape] };
+}
+
 /** A Value over an uploaded buffer, which its dispose() destroys. */
 export function uploadedValue(root: TgpuRoot, shape: ValueMeta, buffer: GpuBufferRef): Value {
   return materialized(shape, buffer, () =>
@@ -150,7 +170,7 @@ function wrapBuffer(root: TgpuRoot, data: GpuBufferRef | GPUBuffer, meta: ValueM
   if (typed && data.dataType.elementType?.type !== dtype) {
     throw invalid(
       `the buffer holds ${data.dataType} but the shape is ${dtype}, ` +
-        `pass an array of ${dtype} or a shape whose dtype matches the buffer`,
+        `pass an array of ${dtype} or the dtype that matches the buffer`,
     );
   }
   const raw = typed ? root.unwrap(data) : data;

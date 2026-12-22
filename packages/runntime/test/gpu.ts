@@ -98,7 +98,7 @@ export function gpuWithoutF16(): Promise<{ root: TgpuRoot; ex: RunntimeExecutor 
 export function upload(
   root: TgpuRoot,
   data: Float32Array,
-  shape: readonly [number, number] | ValueMeta,
+  shape: readonly number[] | ValueMeta,
 ): Value {
   const value = tensor(root, data, shape);
   onTestFinished(() => value.dispose());
