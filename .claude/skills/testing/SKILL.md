@@ -204,7 +204,7 @@ description: How to write and run tests and benchmarks in this repo. Use wheneve
 - The page names what it did not find, and a benchmark or an A/B that is
   not of the branch's commit. It shows only the day of a parity table, not
   its commit.
-- The pull request that adds it carries one zip, attached to its
+- The pull request that ends the port carries one zip, attached to its
   description: the result file, the report, and `<model>.bench.ts` with the
   files it imports. None of them goes in the repo. The report stands in for
   the parity tables and the A/B report a description carries. An agent that
