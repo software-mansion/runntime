@@ -65,6 +65,16 @@ half.shape.dtype; // 'f16'
 `f16` needs a device with `shader-f16`, which `supportsF16()` checks. The
 data must have as many numbers as the shape, or `tensor` throws.
 
+There are then two copies of the data:
+
+- **Your `Float32Array`** stays yours. `tensor` copies it before it returns
+  and keeps no reference, so you can change or reuse the array right away.
+  Changes do not reach the GPU. JavaScript frees the array once you stop
+  using it.
+- **The GPU buffer** is new, made by `tensor` on each call. It stays in GPU
+  memory until you free it with `value.buffer.destroy()`, also when the
+  `Value` goes out of scope. See [Free the memory](#free-the-memory).
+
 ## From a GPU buffer
 
 When the data is already on the GPU, like the output of your own shader, pass
