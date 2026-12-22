@@ -1,0 +1,230 @@
+---
+title: Values
+description: Get data into a model, run it, and read the result or keep it on the GPU.
+---
+
+_The core API is a beta preview and may change between minor versions._
+
+A `Value` is a tensor on the GPU: a shape, plus the numbers or the recipe to
+compute them. Model inputs, weights and results are all `Value`s.
+
+An op like `matmul(a, b)` returns a new `Value` right away and runs nothing.
+The work runs when you ask for a result:
+
+- `toArray(value)` runs what the value needs and copies the numbers to the
+  CPU.
+- `evalValues([value])` runs it and leaves the numbers on the GPU.
+
+## Quick start
+
+```ts twoslash
+import { initRunntime, matmul, tensor, toArray } from 'runntime/core';
+import tgpu from 'typegpu';
+
+// 1. Set up the engine, once per page. Keep it to free results later.
+const engine = initRunntime(await tgpu.init());
+
+// 2. Upload the inputs.
+const x = tensor(new Float32Array([1, 2, 3, 4]), [2, 2]);
+const w = tensor(new Float32Array([0, 1, 1, 0]), [2, 2]);
+
+// 3. Describe the work. Nothing runs yet.
+const y = matmul(x, w).add(1);
+
+// 4. Run it and read the result.
+await toArray(y); // Float32Array [3, 2, 5, 4]
+
+// 5. Free the GPU memory.
+engine.releaseValues([y]);
+x.buffer.destroy();
+w.buffer.destroy();
+```
+
+Many ops also work as methods, so `x.add(1)` is the same as `add(x, 1)`.
+
+## From CPU data
+
+`tensor(data, shape)` uploads a `Float32Array`, stored row by row. The shape
+is `[rows, columns]`, or one of these for anything else:
+
+```ts twoslash
+import { matrix, tensor, tensor3d } from 'runntime/core';
+declare const pixels: Float32Array;
+declare const numbers: Float32Array;
+// ---cut---
+// An image: channels, height, width.
+const image = tensor(pixels, tensor3d(3, 224, 224));
+
+// Half precision, half the GPU memory. You still pass a Float32Array.
+const half = tensor(numbers, { ...matrix(128, 384), dtype: 'f16' });
+
+half.shape.dims; // [128, 384]
+half.shape.dtype; // 'f16'
+```
+
+`f16` needs a device with `shader-f16`, which `supportsF16()` checks. The
+data must have as many numbers as the shape, or `tensor` throws.
+
+## From a GPU buffer
+
+When the data is already on the GPU, like the output of your own shader,
+`Value.materialized(shape, buffer)` uses the buffer as is, without a copy:
+
+```ts twoslash
+import { initRunntime, matmul, matrix, tensor, toArray, Value } from 'runntime/core';
+import tgpu, { d } from 'typegpu';
+const root = await tgpu.init();
+const engine = initRunntime(root);
+const w = tensor(new Float32Array([0, 1, 1, 0]), [2, 2]);
+// ---cut---
+// 1. Your buffer, from the same root you passed to initRunntime().
+const buffer = root.createBuffer(d.arrayOf(d.f32, 4)).$usage('storage');
+
+// 2. Wrap it once.
+const x = Value.materialized(matrix(2, 2), buffer);
+
+// 3. Each frame: fill the buffer, here from the CPU, then build and run the work.
+buffer.write([1, 2, 3, 4]);
+const y = matmul(x, w);
+await toArray(y); // Float32Array [2, 1, 4, 3]
+engine.releaseValues([y]);
+```
+
+A result does not follow its inputs. After new data lands in `buffer`, call
+the ops again to get a new `y`.
+
+For a raw `GPUBuffer`, wrap it with TypeGPU first:
+
+```ts twoslash
+import { matrix, Value } from 'runntime/core';
+import tgpu, { d } from 'typegpu';
+const root = await tgpu.init();
+declare const gpuBuffer: GPUBuffer;
+// ---cut---
+const buffer = root.createBuffer(d.arrayOf(d.f32, 4), gpuBuffer).$usage('storage');
+const x = Value.materialized(matrix(2, 2), buffer);
+```
+
+The buffer must:
+
+- come from the device the engine runs on;
+- have `STORAGE` usage, and `COPY_SRC` to read it with `toArray`;
+- hold the numbers row by row from byte 0, with no padding, in the `dtype`
+  of the shape. An `f16` buffer with an odd count needs room for one more
+  number.
+
+The shape is not checked against the buffer, so a wrong one gives wrong
+numbers instead of an error.
+
+## Read a result on the CPU
+
+`toArray(value)` always returns a `Float32Array`, also for `f16`, in row
+order. The shape is in `value.shape.dims`. Reading the same value again does
+not run the work again.
+
+Image ops like `conv2d` keep images in a layout of their own. Convert the
+result with `toChw(value, 'f32')` before you read it or use its buffer.
+
+To read several results, run them together first, so the work they share
+runs once:
+
+```ts twoslash
+import { evalValues, matmul, softmax, tensor, toArray } from 'runntime/core';
+const x = tensor(new Float32Array([1, 2, 3, 4]), [2, 2]);
+const w = tensor(new Float32Array([0, 1, 1, 0]), [2, 2]);
+// ---cut---
+const logits = matmul(x, w);
+const scores = softmax(logits);
+
+evalValues([logits, scores]);
+await toArray(logits);
+await toArray(scores);
+```
+
+List every value you want to use later. One that was only a step on the way,
+like `logits` in `evalValues([scores])`, is gone after the run, and using it
+throws.
+
+## Keep a result on the GPU
+
+After `evalValues`, `value.buffer` is the result as a TypeGPU buffer, and
+`root.unwrap(value.buffer)` is the raw `GPUBuffer`. Before the value has run,
+`value.buffer` throws.
+
+### In your own pass
+
+```ts twoslash
+import { evalValues, initRunntime, matmul, tensor } from 'runntime/core';
+import tgpu, { d, type TgpuRenderPipeline } from 'typegpu';
+const root = await tgpu.init();
+const engine = initRunntime(root);
+const x = tensor(new Float32Array([1, 2, 3, 4]), [2, 2]);
+const w = tensor(new Float32Array([0, 1, 1, 0]), [2, 2]);
+declare const pipeline: TgpuRenderPipeline<d.Vec4f>;
+declare const view: GPUTextureView;
+// ---cut---
+// 1. Run the model.
+const heatmap = matmul(x, w);
+evalValues([heatmap]);
+
+// 2. Bind the result. `layout` is the one your shader reads from.
+const layout = tgpu.bindGroupLayout({ heatmap: { storage: d.arrayOf(d.f32) } });
+const bindGroup = root.createBindGroup(layout, { heatmap: root.unwrap(heatmap.buffer) });
+
+// 3. Draw with your own pipeline.
+pipeline.with(bindGroup).withColorAttachment({ view }).draw(3);
+
+// 4. Free the result once your pass is submitted.
+engine.releaseValues([heatmap]);
+```
+
+`evalValues` submits its own work and does not wait for the GPU. Work you
+submit after it sees the result, so there is nothing to await. The exception
+is while a model warms up: `await` its `warmUp()` before you submit passes
+that read a result.
+
+The buffer can be bound as storage and copied from, with `STORAGE`,
+`COPY_SRC` and `COPY_DST` usage. For a vertex or uniform buffer, copy it into
+one of yours. The numbers are laid out as in
+[From a GPU buffer](#from-a-gpu-buffer), and an `f16` result needs a shader
+that reads `f16`. `astype(value, 'f32')` before the run avoids that.
+
+### As input to another model
+
+Pass the `Value` on. It does not have to run first, and nothing goes through
+the CPU:
+
+```ts twoslash
+import { nn, toArray, type Value } from 'runntime/core';
+declare const encoder: nn.Linear;
+declare const decoder: nn.Linear;
+declare const x: Value;
+// ---cut---
+const features = encoder.forward(x);
+const output = decoder.forward(features);
+await toArray(output); // runs both
+```
+
+To use `features` again later, run `evalValues([features, output])` instead.
+
+## Free the memory
+
+JavaScript does not free GPU memory for you. Who made the buffer decides how
+it is freed:
+
+| Value                                         | Free it with                     |
+| --------------------------------------------- | -------------------------------- |
+| from `tensor()`                               | `value.buffer.destroy()`         |
+| from `Value.materialized()`                   | `destroy()` on your own buffer   |
+| a result you passed to `toArray`/`evalValues` | `engine.releaseValues([result])` |
+| a step on the way to a result                 | nothing, it is freed for you     |
+
+- `engine` is what `initRunntime()` returns. If you run values on an
+  executor of your own, `evalValues([y], executor)`, release them on that one.
+- In a loop, release each result, or every call takes more GPU memory.
+- Free an input after the last run that reads it, and a result after the
+  last run or pass that does.
+- A released `Value` throws when you use it. A `GPUBuffer` you took from it
+  does not, but the next run may overwrite it, so drop it too.
+- Pass only results to `releaseValues`. The engine reuses the buffers it
+  gets, so it would write over your own.
