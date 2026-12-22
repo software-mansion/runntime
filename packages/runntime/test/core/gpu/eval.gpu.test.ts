@@ -198,7 +198,7 @@ function inputs(): Inputs {
 async function run(ex: RunntimeExecutor, out: Value): Promise<void> {
   evalValues([out], ex);
   await ex.readback(out.buffer, out.shape);
-  ex.releaseValues([out]);
+  out.dispose();
 }
 
 describe.for(GRAPHS)('gpuExecutor with $name', (graph) => {
@@ -355,6 +355,64 @@ describe('gpuExecutor trim', () => {
   });
 });
 
+describe('dispose of a result', () => {
+  const data = new Float32Array([1, 2, 3, 4]);
+
+  it('hands the buffer back to the executor that ran it', async () => {
+    const [ex, other] = [freshExecutor(), freshExecutor()];
+    const x = upload(root, data, [2, 2]);
+    const y = add(x, 1);
+    evalValues([y], ex);
+    const { buffer } = y;
+    y.dispose();
+    const [z, w] = [mul(x, 3), mul(x, 2)];
+    evalValues([w], other);
+    expect(w.buffer).not.toBe(buffer);
+    expectClose(await toArray(z, ex), [3, 6, 9, 12]);
+    expect(z.buffer).toBe(buffer);
+  });
+
+  it('does nothing to an executor disposed before it, which runs again', async () => {
+    const ex = freshExecutor();
+    const x = upload(root, data, [2, 2]);
+    const y = add(x, 1);
+    evalValues([y], ex);
+    ex.dispose();
+    y.dispose();
+    expectClose(await toArray(add(x, 2), ex), [3, 4, 5, 6]);
+  });
+
+  it('rejects a toArray of it', async () => {
+    const ex = freshExecutor();
+    const y = add(upload(root, data, [2, 2]), 1);
+    await toArray(y, ex);
+    y.dispose();
+    await expect(toArray(y, ex)).rejects.toThrow(/the Value was disposed/);
+  });
+
+  it('leaves the replays of a captured target and the executor working', async () => {
+    const before = liveBuffers();
+    const ex = freshExecutor();
+    const x = tensor(root, data, [2, 2]);
+    const { targets, replay } = ex.captureFrame(() => {
+      const y = add(x, 1);
+      evalValues([y], ex);
+      return y;
+    });
+    const { buffer, shape } = targets;
+    targets.dispose();
+    ex.trim();
+    writeF32(root, x.buffer as F32Buffer, new Float32Array([5, 6, 7, 8]));
+    replay();
+    expectClose(await ex.readback(buffer, shape), [6, 7, 8, 9]);
+    ex.dispose();
+    expectClose(await toArray(mul(x, 2), ex), [10, 12, 14, 16]);
+    ex.dispose();
+    x.dispose();
+    expect(buffersSince(before)).toEqual([]);
+  });
+});
+
 describe('gpuExecutor after an eval that throws', () => {
   it('runs the next eval and holds no extra buffer', async () => {
     const ex = freshExecutor();
@@ -366,7 +424,7 @@ describe('gpuExecutor after an eval that throws', () => {
     const run = async () => {
       const y = matmul(matmul(x, weights[0]), weights[1]);
       const got = await toArray(y, ex);
-      ex.releaseValues([y]);
+      y.dispose();
       return got;
     };
     for (let i = 0; i < WARM_RUNS; i++) await run();
@@ -388,7 +446,7 @@ describe('gpuExecutor after an eval that throws', () => {
 
     // A dispatch still queued would read the destroyed input on the next
     // submit, and TypeGPU throws on a destroyed buffer.
-    input.buffer.destroy();
+    input.dispose();
     expectClose(await run(), ref(data, rows));
     expect(buffersSince(before)).toEqual([]);
   });

@@ -35,7 +35,7 @@ export function createHiggsEncodeCore(root: TgpuRoot, encoder: HiggsEncoder): Hi
         rows = encoder.forward(a, s);
         return { codes: encoder.codes(await toArray(rows, ex), frames), frames };
       } finally {
-        if (rows) ex.releaseValues([rows]);
+        rows?.dispose();
         a?.buffer.destroy();
         s?.buffer.destroy();
         ex.trim();

@@ -1,5 +1,6 @@
 /** tensor() over a buffer that is already on the GPU: the Value uses the
- *  caller's buffer itself, and a buffer that does not fit the shape throws. */
+ *  caller's buffer itself, and a buffer that does not fit the shape throws.
+ *  And who frees the buffer of a disposed tensor(). */
 import { d } from 'typegpu';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { tensor } from '../../../src/core/gpu/buffers.ts';
@@ -237,5 +238,38 @@ describe('tensor() over a GPU buffer', () => {
     expect(() => tensor(root, buffer, shape)).toThrow(
       expect.objectContaining({ code, message: expect.stringMatching(message) }),
     );
+  });
+});
+
+describe('dispose() of a tensor()', () => {
+  it.for([matrix(2, 2), f16Matrix(2, 2)])('destroys an uploaded $dtype buffer', (shape, ctx) => {
+    if (shape.dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
+    const before = liveBuffers();
+    const x = tensor(root, new Float32Array(4), shape);
+    expect(buffersSince(before)).toHaveLength(1);
+    x.dispose();
+    expect(buffersSince(before)).toEqual([]);
+  });
+
+  it.for(FITS)('leaves the caller’s $name buffer alive, out of the pool', async (c, ctx) => {
+    const { make, shape } = c;
+    const meta = 'dtype' in shape ? shape : matrix(shape[0], shape[1]);
+    if (meta.dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
+    const buffer = make();
+    const raw = unwrapped(buffer);
+    write(raw, meta.dtype, [1, 2, 3, 4].slice(0, meta.elems));
+    const x = tensor(root, buffer, shape);
+    const y = add(x, 1);
+    await toArray(y);
+    x.dispose();
+    expect(liveBuffers().has(raw)).toBe(true);
+
+    // The same size and dtype: the pool would hand the buffer out here.
+    const again = tensor(root, buffer, shape);
+    const z = add(again, 2);
+    expect([...(await toArray(z))]).toEqual([3, 4, 5, 6].slice(0, meta.elems));
+    expect(root.unwrap(z.buffer)).not.toBe(raw);
+    y.dispose();
+    z.dispose();
   });
 });

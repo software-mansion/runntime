@@ -15,7 +15,7 @@ export const RUNNTIME_ERROR_CODES = [
   'EXECUTION_FAILED',
   /** A value passed by the caller is wrong. */
   'INVALID_ARGUMENT',
-  /** The model was disposed and cannot run again. */
+  /** The model or Value was disposed and cannot be used again. */
   'RESOURCE_DISPOSED',
   /** initRunntime(root) was not called, so there is no device. */
   'NOT_INITIALIZED',

@@ -304,6 +304,77 @@ describe('concat elision', () => {
   });
 });
 
+describe('dispose after an eval', () => {
+  it('gives a target back to its executor once', () => {
+    const y = add(materializedInput([2, 3]), 1);
+    const { ex, log, held } = recorder({ y });
+    evalValues([y], ex);
+    y.dispose();
+    y.dispose();
+    expect(log).toEqual(['y → #0', 'submit', 'release #0']);
+    expect(held()).toEqual([]);
+  });
+
+  it('ends only the view of a writeRows result', () => {
+    const cache = materializedInput([8, 4]);
+    const src = materializedInput([2, 4]);
+    const view = writeRows(cache, src, 0);
+    const next = writeRows(cache, src, 2);
+    const { ex, log } = recorder({ cache, src, view, next });
+    evalValues([view], ex);
+    view.dispose();
+    evalValues([next], ex);
+    expect(log).toEqual(['view → cache', 'submit', 'next → cache', 'submit']);
+  });
+
+  // Values that share the target's buffer: the recorder throws if one of them
+  // releases it.
+  it.each<{ name: string; build(x: Value): { target: Value; sharing: Value[] } }>([
+    {
+      name: 'a conv fused with its add',
+      build: (x) => {
+        const c = conv(x, 4);
+        return { target: add(x, c), sharing: [c] };
+      },
+    },
+    {
+      name: 'the elided inputs of a concat',
+      build: (x) => {
+        const [a, b] = [conv(x, 4), conv(x, 4)];
+        return { target: cat([a, b], 0), sharing: [a, b] };
+      },
+    },
+    {
+      name: 'a concat elided into another',
+      build: (x) => {
+        const [a, b, e] = [conv(x, 4), conv(x, 4), conv(x, 4)];
+        const inner = cat([a, b], 0);
+        return { target: cat([inner, e], 0), sharing: [inner, a, b, e] };
+      },
+    },
+    {
+      name: 'a fused add elided into a concat',
+      build: (x) => {
+        const [a, b] = [conv(x, 4), conv(x, 4)];
+        const y = add(x, a);
+        return { target: cat([y, b], 0), sharing: [y, a, b] };
+      },
+    },
+  ])('keeps the target’s buffer when disposing $name', ({ build }) => {
+    const x = image(4);
+    const { target, sharing } = build(x);
+    const { ex, held } = recorder({ x, target }, { copyInto: true });
+    evalValues([target], ex);
+    for (const v of sharing) {
+      expect(v.buffer).toBe(target.buffer);
+      v.dispose();
+    }
+    expect(held()).toEqual(['#0']);
+    target.dispose();
+    expect(held()).toEqual([]);
+  });
+});
+
 describe('an eval that throws partway', () => {
   it('gives back the buffers it acquired and marks a materialized target released', () => {
     const a = add(materializedInput([2, 3]), 1);
@@ -316,7 +387,9 @@ describe('an eval that throws partway', () => {
     };
     expect(() => evalValues([a, b], ex)).toThrow('injected');
     expect(held()).toEqual([]);
-    // A caller that releases its targets in a finally must not release `a` again.
     expect(a.state).toBe('released');
+    // A caller disposes its targets in a finally; the recorder throws if that
+    // releases the buffer of `a` again.
+    a.dispose();
   });
 });

@@ -6,7 +6,7 @@ import { uploadF16, uploadF32, uploadU32 } from '../gpu/buffers.ts';
 import { RunntimeError } from '../error.ts';
 import { defaultRoot } from '../gpu/context.ts';
 import { inGpuErrorScopes } from '../gpu/errorScopes.ts';
-import { materialized, type Value, type ValueMeta } from '../graph/value.ts';
+import { type GpuBufferRef, materialized, type Value, type ValueMeta } from '../graph/value.ts';
 import { bf16ToF16Bits, f32ArrayToF16Bits } from '../weights/convert.ts';
 import {
   deriveFromTensors,
@@ -43,28 +43,33 @@ export interface LoadStateDictOpts {
  *  narrower parameter converts here. That is what makes `model.half()` work
  *  against a loader that only produces f32: uploading f32 words into an f16
  *  slot would otherwise build an f32 buffer wearing an f16 label, with no error
- *  and garbage in every kernel that reads it. */
+ *  and garbage in every kernel that reads it.
+ *
+ *  The Value's dispose() destroys the buffer. A module's own dispose() frees
+ *  the Values bound to it. */
 export function gpuUpload(root: TgpuRoot): UploadFn {
+  const owning = (shape: ValueMeta, buffer: GpuBufferRef) =>
+    materialized(shape, buffer, () => buffer.destroy());
   return (data, shape) => {
     if (data instanceof Uint16Array) {
       if (shape.dtype !== 'f16') {
         throw new Error(`upload: halfword data needs an f16 shape, got '${shape.dtype}'`);
       }
-      return materialized(shape, uploadF16(root, data));
+      return owning(shape, uploadF16(root, data));
     }
     if (data instanceof Uint32Array) {
       if (shape.dtype !== 'quantW') {
         throw new Error(`upload: word data needs a quantW shape, got '${shape.dtype}'`);
       }
-      return materialized(shape, uploadU32(root, data));
+      return owning(shape, uploadU32(root, data));
     }
     if (shape.dtype === 'f16') {
-      return materialized(shape, uploadF16(root, f32ArrayToF16Bits(data).data));
+      return owning(shape, uploadF16(root, f32ArrayToF16Bits(data).data));
     }
     if (shape.dtype !== 'f32') {
       throw new Error(`upload: cannot fill a '${shape.dtype}' parameter from f32 data`);
     }
-    return materialized(shape, uploadF32(root, data));
+    return owning(shape, uploadF32(root, data));
   };
 }
 

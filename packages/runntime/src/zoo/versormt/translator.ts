@@ -204,7 +204,7 @@ export function createTranslator(model: VersorMT, root: TgpuRoot): Translator {
             topFromLogits(full!.subarray(r * vocabSize, (r + 1) * vocabSize), beam, banned),
         );
       } finally {
-        ex.releaseValues(outputs);
+        for (const v of outputs) v.dispose();
         for (const v of uploads) v.buffer.destroy();
       }
     }

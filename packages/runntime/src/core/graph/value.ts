@@ -2,6 +2,7 @@
  *  op describing how to compute one. */
 
 import type { F16Buffer, F32Buffer, U32Buffer } from '../kernels/common.ts';
+import { RunntimeError } from '../error.ts';
 import type { MatmulOpts } from './ops.ts';
 
 /** How a Value's buffer stores its elements: f32 or f16 floats, or quantW,
@@ -141,6 +142,7 @@ let newValue: (
   shape: ValueMeta,
   buffer: GpuBufferRef | undefined,
   op: PendingOp | undefined,
+  free: (() => void) | undefined,
 ) => Value;
 
 /** A tensor as the eager API sees it, and one node of a lazy DAG. Calling ops
@@ -155,6 +157,9 @@ export class Value {
     /** Set when this Value came from an op. Stays set after eval but is inert:
      *  `state` depends on `_buffer` alone. */
     readonly pending: PendingOp | undefined,
+    /** Frees the buffer. Unset when it is not this Value's to free: it is the
+     *  caller's, or another Value's. */
+    private _free: (() => void) | undefined,
   ) {}
 
   /** Why the buffer is gone. `_buffer` keeps the stale reference on purpose —
@@ -171,10 +176,11 @@ export class Value {
     return this._released;
   }
 
-  /** Throws if not yet materialized, or already gone. */
+  /** Throws if not yet materialized, and RESOURCE_DISPOSED once disposed or
+   *  recycled. */
   get buffer(): GpuBufferRef {
     if (this._released !== undefined) {
-      throw new Error(`Value.buffer: ${this._released}`);
+      throw new RunntimeError('RESOURCE_DISPOSED', `Value.buffer: ${this._released}`);
     }
     if (this._buffer === undefined) {
       throw new Error('Value.buffer: not materialized yet — call eval() first');
@@ -182,9 +188,25 @@ export class Value {
     return this._buffer;
   }
 
-  /** @internal */
-  setMaterialized(buffer: GpuBufferRef): void {
+  /** Ends the Value and frees its buffer if the library made it: the buffer
+   *  of a `tensor(Float32Array)` is destroyed, and a result's goes back to
+   *  the executor that computed it. A buffer you passed to `tensor()` stays
+   *  yours to destroy. A `writeRows` result shares the buffer of its `dst`,
+   *  which stays usable.
+   *
+   *  Every later use of the Value throws RESOURCE_DISPOSED. A second call does
+   *  nothing. */
+  dispose(): void {
+    if (this._released !== undefined) return;
+    const free = this._free;
+    this.markReleased('the Value was disposed');
+    free?.();
+  }
+
+  /** @internal `free` is for the one Value that owns `buffer`. */
+  setMaterialized(buffer: GpuBufferRef, free?: () => void): void {
     this._buffer = buffer;
+    this._free = free;
   }
 
   /** @internal Every later use of the Value throws `reason`. */
@@ -192,10 +214,11 @@ export class Value {
     reason = 'buffer was recycled by eval — it must have been a TARGET of the eval that materialized it (evalValues([primary, v])) to stay alive across evals',
   ): void {
     this._released = reason;
+    this._free = undefined;
   }
 
   static {
-    newValue = (shape, buffer, op) => new Value(shape, buffer, op);
+    newValue = (shape, buffer, op, free) => new Value(shape, buffer, op, free);
   }
 }
 
@@ -225,9 +248,11 @@ export interface Value {
   topk(k: number): Value;
 }
 
-/** A Value over a buffer that already holds its data. Checks nothing. */
-export function materialized(shape: ValueMeta, buffer: GpuBufferRef): Value {
-  return newValue(shape, buffer, undefined);
+/** A Value over a buffer that already holds its data. Checks nothing.
+ *  `free` is what dispose() runs to free the buffer; without it the buffer
+ *  stays the caller's. */
+export function materialized(shape: ValueMeta, buffer: GpuBufferRef, free?: () => void): Value {
+  return newValue(shape, buffer, undefined, free);
 }
 
 /** A Value that `op` computes from `inputs` once it is evaluated. */
@@ -238,5 +263,5 @@ export function pending(
   scalar?: number,
   attrs?: readonly number[],
 ): Value {
-  return newValue(shape, undefined, { op, inputs, scalar, attrs });
+  return newValue(shape, undefined, { op, inputs, scalar, attrs }, undefined);
 }

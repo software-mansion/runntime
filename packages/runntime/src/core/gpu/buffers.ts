@@ -81,10 +81,17 @@ export function uploadF32(a: TgpuRoot | Float32Array, b?: Float32Array): F32Buff
 /**
  * Makes a Value from a Float32Array or a GPU buffer.
  *
- * @param data A Float32Array is copied to the GPU. A GPU buffer is used without
- *   a copy and needs STORAGE usage.
- * @param shape [rows, cols] for f32, or a ValueMeta.
- */
+ *  A Float32Array is copied into a new GPU buffer, converted when the shape is
+ *  f16; the Value's dispose() destroys that buffer. A TypeGPU storage buffer
+ *  or a raw GPUBuffer is used as is, without a copy, so what is written to it
+ *  later is what the Value holds. It stays the caller's to destroy, after the
+ *  last use of the Value: dispose() leaves it alive.
+ *
+ *  A buffer has to come from the root's device, hold the shape's elements in
+ *  its dtype and have STORAGE usage; toArray() also needs COPY_SRC. It may be
+ *  larger than the shape. An f16 shape with an odd element count needs room
+ *  for one more element. Throws INVALID_ARGUMENT for a buffer that does not
+ *  fit, and UNSUPPORTED_DEVICE for one larger than a shader can bind. */
 export function tensor(
   data: Float32Array | GpuBufferRef | GPUBuffer,
   shape: readonly [number, number] | ValueMeta,
@@ -121,12 +128,14 @@ export function tensor(
   // The meta decides the buffer: an f32 buffer under an f16 label would read
   // as garbage in every kernel.
   if (meta.dtype === 'f16') {
-    return materialized(meta, uploadF16(root, f32ArrayToF16Bits(data).data));
+    const buffer = uploadF16(root, f32ArrayToF16Bits(data).data);
+    return materialized(meta, buffer, () => buffer.destroy());
   }
   if (meta.dtype !== 'f32') {
     throw new Error(`tensor: cannot build a '${meta.dtype}' tensor from f32 data`);
   }
-  return materialized(meta, uploadF32(root, data));
+  const buffer = uploadF32(root, data);
+  return materialized(meta, buffer, () => buffer.destroy());
 }
 
 /** A Value over the caller's buffer, once the buffer is known to fit `meta`. */

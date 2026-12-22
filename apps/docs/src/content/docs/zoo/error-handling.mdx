@@ -74,7 +74,7 @@ load the models again.
 | `NOT_INITIALIZED`     | No device yet: `initRunntime(root)` was not called before the `create` call.                                                         |
 | `EXECUTION_FAILED`    | The GPU rejected the work, returned unusable output, or the device was lost during a call.                                           |
 | `INVALID_ARGUMENT`    | A value you passed is wrong: a wrong image byte count, a `topk` of 0, text that is not a string.                                     |
-| `RESOURCE_DISPOSED`   | The model was disposed and cannot run again.                                                                                         |
+| `RESOURCE_DISPOSED`   | The model or Value was disposed and cannot be used again.                                                                            |
 
 `LOAD_FAILED`, `LOAD_ABORTED`, `CHECKPOINT_MISMATCH`, `UNSUPPORTED_DEVICE`
 and `NOT_INITIALIZED` come from the `create` call, the other three from the

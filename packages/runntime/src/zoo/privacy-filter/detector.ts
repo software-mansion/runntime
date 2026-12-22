@@ -48,7 +48,7 @@ export function createLogitsRunner(model: EagerModel): LogitsRunner {
       try {
         return await toArray(out, ex);
       } finally {
-        ex.releaseValues([out]);
+        out.dispose();
         for (const input of Object.values(inputs)) input.buffer.destroy();
         ex.trim();
       }

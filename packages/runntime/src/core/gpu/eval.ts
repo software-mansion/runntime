@@ -44,7 +44,8 @@ import {
 
 export type { Executor, Readback, Releaser };
 
-/** Evaluates pending Values now, on the initRunntime() executor or on `ex`. */
+/** Evaluates pending Values now, on the initRunntime() executor or on `ex`.
+ *  Each target keeps its buffer until its dispose(). */
 export function evalValues(targets: readonly Value[], ex?: Executor): void {
   evalValuesWith(targets, ex ?? defaultExecutor());
 }
@@ -70,8 +71,8 @@ export interface TrimExecutor {
 }
 
 /** The executor gpuExecutor() and initRunntime() return: it evaluates and
- *  reads back Values, frees their buffers, and can capture a frame to replay
- *  it. */
+ *  reads back Values, and can capture a frame to replay it. Its dispose()
+ *  frees every buffer it made, the results' included. */
 export type RunntimeExecutor = Executor &
   Readback &
   Releaser &
@@ -95,7 +96,8 @@ export function defaultExecutor(): RunntimeExecutor {
   return initRunntime(defaultRoot());
 }
 
-/** Read a Value's numbers on the CPU, evaluating it first if still pending. */
+/** Read a Value's numbers on the CPU, evaluating it first if still pending.
+ *  The Value keeps its buffer until its dispose(). */
 export async function toArray(value: Value, ex?: Executor & Readback): Promise<Float32Array> {
   const executor = ex ?? defaultExecutor();
   return 'toArrayFused' in executor
@@ -109,8 +111,10 @@ export type { KernelTiming };
  *  without walking the graph again. Fixed-shape forwards only. */
 export interface CaptureExecutor {
   /** Runs `fn` once, recording every dispatch. The executor is replay-only
-   *  afterwards, until dispose(), which also ends the replays. Keep `targets` — their buffers stay valid across replays — and
-   *  overwrite inputs in place before each replay. */
+   *  afterwards, until dispose(), which also ends the replays. Keep `targets`
+   *  — their buffers stay valid across replays — and overwrite inputs in place
+   *  before each replay. A disposed target cannot be read any more, but the
+   *  replays still run. */
   captureFrame<T>(fn: () => T): {
     targets: T;
     /** Resolves once the recording's own submit has run. That submit waits
@@ -405,18 +409,6 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
           elemFor(srcShape.dtype),
         ),
       );
-    },
-    releaseValues: (values) => {
-      if (frozen) {
-        throw new Error(
-          'releaseValues: captured targets keep their buffers — a replay-only executor never releases',
-        );
-      }
-      for (const v of values) {
-        if (v.state !== 'materialized') continue;
-        pool.release(v.buffer, v.shape);
-        v.markReleased();
-      }
     },
     readback: (buffer, shape) =>
       deferred === undefined

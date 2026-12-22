@@ -30,8 +30,10 @@ export class BufferPool {
     return buffer;
   }
 
+  /** Does nothing for a buffer the pool does not have in use: one released
+   *  already, destroyed by dispose(), or never acquired here. */
   release(buffer: GpuBufferRef, shape: ValueMeta): void {
-    this.inUse.delete(buffer);
+    if (!this.inUse.delete(buffer)) return;
     const k = this.key(shape);
     const bucket = this.free.get(k);
     if (bucket) bucket.push(buffer);
