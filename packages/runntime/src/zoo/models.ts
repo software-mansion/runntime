@@ -8,7 +8,8 @@
  *  `<size>/<precision>/model.safetensors` with `tokenizer.json` at the
  *  root where the model has one. Reverb and versorMT load from their own
  *  repos. Whisper small's DEFAULT needs shader-f16, or a device created
- *  with a higher maxStorageBufferBindingSize. */
+ *  with a higher maxStorageBufferBindingSize. Gemma 4 needs such a device
+ *  always. */
 
 import type { SpeechToTextModel } from './tasks/audio/speechToText.ts';
 import type { TextToSpeechModel } from './tasks/audio/textToSpeech.ts';
@@ -19,6 +20,7 @@ import type { ObjectDetectorModel } from './tasks/cv/objectDetection.ts';
 import type { KeypointDetectorModel } from './tasks/cv/keypointDetection.ts';
 import type { EmbedderModel } from './tasks/multimodal/embedding.ts';
 import type { PrivacyFilterModel } from './tasks/nlp/privacyFilter.ts';
+import type { TextGeneratorModel } from './tasks/nlp/textGeneration.ts';
 import type { TranslationModel } from './tasks/nlp/translation.ts';
 
 const HUB = 'https://huggingface.co/software-mansion';
@@ -96,6 +98,11 @@ const PRIVACY_FILTER_INT8 = {
   modelPath: weights('privacy-filter', 'base', 'int8g128', 'v0.5.0'),
 } satisfies PrivacyFilterModel;
 
+const GEMMA_4_E2B_INT4 = {
+  modelPath: weights('gemma-4', 'e2b', 'int4'),
+  tokenizerPath: tokenizer('gemma-4'),
+} satisfies TextGeneratorModel;
+
 const YOLO26_N = { modelPath: weights('yolo26', 'n', 'f16') } satisfies ObjectDetectorModel;
 const YOLO26_S = { modelPath: weights('yolo26', 's', 'f16') } satisfies ObjectDetectorModel;
 const YOLO26_M = { modelPath: weights('yolo26', 'm', 'f16') } satisfies ObjectDetectorModel;
@@ -165,6 +172,16 @@ export const models = {
     /** OpenAI's privacy-filter: 1.5B parameters, 50M active per token,
      *  the expert weights in int8, in groups of 128. The one hosted format. */
     PRIVACY_FILTER: { DEFAULT: PRIVACY_FILTER_INT8 },
+  },
+  textGeneration: {
+    /** Google's Gemma 4, a chat model. */
+    GEMMA_4: {
+      /** The text model of Gemma 4 E2B. The one hosted format is int4 from
+       *  Google's quantization-aware trained checkpoint, 2.6 GB. Needs a
+       *  device created with a maxStorageBufferBindingSize of 192 MiB or
+       *  more. */
+      E2B: { DEFAULT: GEMMA_4_E2B_INT4, INT4: GEMMA_4_E2B_INT4 },
+    },
   },
   translation: {
     /** versorMT-EU10: German, Greek, English, Spanish, French, Italian,
