@@ -3,9 +3,10 @@ import tseslint from 'typescript-eslint';
 import prettier from 'eslint-config-prettier';
 import globals from 'globals';
 
-/** Globals React Native (Hermes) lacks. `allowedIn` is the one file that may
- *  use the global, behind a check that it exists. */
-const restrictedGlobals = [
+/** Globals and properties React Native (Hermes) lacks: an entry has the
+ *  global's `name`, or the `object` and `property`. `allowedIn` is the one
+ *  file that may use it, behind a check that it exists. */
+const restricted = [
   {
     name: 'Float16Array',
     message:
@@ -18,17 +19,30 @@ const restrictedGlobals = [
       'React Native (Hermes) has no MessageChannel. Check that it exists, as asyncCompile.ts does.',
     allowedIn: 'packages/runntime/src/core/gpu/asyncCompile.ts',
   },
+  {
+    object: 'Intl',
+    property: 'Segmenter',
+    message:
+      'React Native (Hermes) has no Intl.Segmenter. Check that it exists, as chunks.ts does.',
+    allowedIn: 'packages/runntime/src/zoo/versormt/chunks.ts',
+  },
 ];
 
-/** A no-restricted-globals block for `files` that restricts the `restricted` globals. */
-function restrictGlobals(files, restricted) {
+/** A block for `files` that restricts `entries`: globals with
+ *  no-restricted-globals, properties with no-restricted-properties. */
+function restrict(files, entries) {
+  const globalNames = entries
+    .filter((entry) => entry.name)
+    .map(({ name, message }) => ({ name, message }));
+  const properties = entries
+    .filter((entry) => entry.property)
+    .map(({ object, property, message }) => ({ object, property, message }));
+  // 'off' for an empty list: a bare 'error' would keep an earlier block's list.
   return {
     files,
     rules: {
-      'no-restricted-globals': [
-        'error',
-        ...restricted.map(({ name, message }) => ({ name, message })),
-      ],
+      'no-restricted-globals': globalNames.length > 0 ? ['error', ...globalNames] : 'off',
+      'no-restricted-properties': properties.length > 0 ? ['error', ...properties] : 'off',
     },
   };
 }
@@ -60,12 +74,12 @@ export default tseslint.config(
       'prefer-const': ['error', { destructuring: 'all' }],
     },
   },
-  restrictGlobals(['packages/runntime/src/**'], restrictedGlobals),
-  // A later block replaces the rule, so each allowed file lists every global but its own.
-  ...restrictedGlobals.map((allowed) =>
-    restrictGlobals(
+  restrict(['packages/runntime/src/**'], restricted),
+  // A later block replaces the rules, so each allowed file lists every entry but its own.
+  ...restricted.map((allowed) =>
+    restrict(
       [allowed.allowedIn],
-      restrictedGlobals.filter((other) => other !== allowed),
+      restricted.filter((other) => other !== allowed),
     ),
   ),
   prettier, // must be last — disables formatting rules

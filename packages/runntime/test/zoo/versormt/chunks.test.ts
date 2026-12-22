@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { splitSource } from '../../../src/zoo/versormt/chunks.ts';
 
 // One id per word, the word's length, so a chunk shows which words it holds.
@@ -77,4 +77,91 @@ describe('splitSource', () => {
   ])('$name', ({ text, budget, want }) => {
     expect(splitSource(text, 'en', encode, budget)).toEqual(want);
   });
+});
+
+// React Native (Hermes) has an Intl without Segmenter, or no Intl at all.
+describe.each([
+  { name: 'without Intl.Segmenter', intl: {} },
+  { name: 'without Intl', intl: undefined },
+])('splitSource $name', ({ intl }) => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    {
+      name: 'splits paragraphs at line breaks and sentences at . ! ? and …',
+      language: 'en',
+      text: 'Aa bb. Cc!  Dd ee? Ff…\n\nGg hhh.\nIi',
+      want: [
+        { ids: [2, 3], after: ' ' },
+        { ids: [3], after: ' ' },
+        { ids: [2, 3], after: ' ' },
+        { ids: [3], after: '\n\n' },
+        { ids: [2, 4], after: '\n' },
+        { ids: [2], after: '' },
+      ],
+    },
+    {
+      name: 'keeps closing quotes and brackets with their sentence',
+      language: 'de',
+      text: '„Aa.“ (Bb!) »Cc?« ‚Dd.‘ ›Ee.‹ Ff.',
+      want: [
+        { ids: [5], after: ' ' },
+        { ids: [5], after: ' ' },
+        { ids: [5], after: ' ' },
+        { ids: [5], after: ' ' },
+        { ids: [5], after: ' ' },
+        { ids: [3], after: '' },
+      ],
+    },
+    {
+      name: 'does not split at a mark with no whitespace after it',
+      language: 'en',
+      text: 'Pi is 3.14 or a.b. Yes.',
+      want: [
+        { ids: [2, 2, 4, 2, 4], after: ' ' },
+        { ids: [4], after: '' },
+      ],
+    },
+    {
+      name: 'splits Greek at its question mark, ;',
+      language: 'el',
+      text: 'Αα ββ; Γγ\u037e Δδ.',
+      want: [
+        { ids: [2, 3], after: ' ' },
+        { ids: [3], after: ' ' },
+        { ids: [3], after: '' },
+      ],
+    },
+    {
+      name: 'does not split other languages at ;',
+      language: 'en',
+      text: 'Aa; bb.',
+      want: [{ ids: [3, 3], after: '' }],
+    },
+    {
+      name: 'gives no chunk for an empty text',
+      language: 'en',
+      text: '',
+      want: [],
+    },
+  ])('$name', ({ language, text, want }) => {
+    vi.stubGlobal('Intl', intl);
+    expect(splitSource(text, language, encode, 10)).toEqual(want);
+  });
+
+  it.each([
+    { language: 'en', text: 'One two. Three! Four?\n\nFive six. Seven.' },
+    { language: 'de', text: 'Hallo. Wie geht es dir? Gut!' },
+    { language: 'es', text: '¿Qué tal? ¡Bien! Vale.' },
+    { language: 'el', text: 'Τι κάνεις; Καλά. Ναι!' },
+  ])(
+    'gives the chunks Intl.Segmenter gives for plain $language sentences',
+    ({ language, text }) => {
+      const want = splitSource(text, language, encode, 10);
+      vi.stubGlobal('Intl', intl);
+      expect(splitSource(text, language, encode, 10)).toEqual(want);
+    },
+  );
 });
