@@ -18,9 +18,7 @@ import { add, initRunntime, matmul, tensor, toArray } from 'runntime/core';
 import tgpu from 'typegpu';
 
 // 1. Connect the engine to a WebGPU device, once per page.
-const engine = initRunntime(
-  await tgpu.init({ device: { optionalFeatures: ['subgroups', 'shader-f16'] } }),
-);
+initRunntime(await tgpu.init({ device: { optionalFeatures: ['subgroups', 'shader-f16'] } }));
 
 // 2. Upload inputs as [rows, columns] matrices.
 const x = tensor(new Float32Array([1, 2, 3, 4]), [2, 2]);
@@ -31,9 +29,9 @@ const y = add(matmul(x, w), 1);
 console.log(await toArray(y));
 
 // 4. Free the GPU memory.
-engine.releaseValues([y]);
-x.buffer.destroy();
-w.buffer.destroy();
+y.dispose();
+x.dispose();
+w.dispose();
 ```
 
 [Inputs and outputs](/core/inputs-and-outputs/) shows how to use data that is

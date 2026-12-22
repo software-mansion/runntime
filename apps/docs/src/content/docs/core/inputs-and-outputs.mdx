@@ -21,8 +21,8 @@ The work runs when you ask for a result:
 import { initRunntime, matmul, tensor, toArray } from 'runntime/core';
 import tgpu from 'typegpu';
 
-// 1. Set up the engine, once per page. Keep it to free results later.
-const engine = initRunntime(await tgpu.init());
+// 1. Set up the engine, once per page.
+initRunntime(await tgpu.init());
 
 // 2. Upload the inputs.
 const x = tensor(new Float32Array([1, 2, 3, 4]), [2, 2]);
@@ -35,9 +35,9 @@ const y = matmul(x, w).add(1);
 await toArray(y); // Float32Array [3, 2, 5, 4]
 
 // 5. Free the GPU memory.
-engine.releaseValues([y]);
-x.buffer.destroy();
-w.buffer.destroy();
+y.dispose();
+x.dispose();
+w.dispose();
 ```
 
 Many ops also work as methods, so `x.add(1)` is the same as `add(x, 1)`.
@@ -72,7 +72,7 @@ There are then two copies of the data:
   Changes do not reach the GPU. JavaScript frees the array once you stop
   using it.
 - **The GPU buffer** is new, made by `tensor` on each call. It stays in GPU
-  memory until you free it with `value.buffer.destroy()`, also when the
+  memory until you free it with `value.dispose()`, also when the
   `Value` goes out of scope. See [Free the memory](#free-the-memory).
 
 ## From a GPU buffer
@@ -85,7 +85,7 @@ yours to free:
 import { initRunntime, matmul, tensor, toArray } from 'runntime/core';
 import tgpu, { d } from 'typegpu';
 const root = await tgpu.init();
-const engine = initRunntime(root);
+initRunntime(root);
 const w = tensor(new Float32Array([0, 1, 1, 0]), [2, 2]);
 // ---cut---
 // 1. Your buffer, from the same root you passed to initRunntime().
@@ -98,7 +98,7 @@ const x = tensor(buffer, [2, 2]);
 buffer.write([1, 2, 3, 4]);
 const y = matmul(x, w);
 await toArray(y); // Float32Array [2, 1, 4, 3]
-engine.releaseValues([y]);
+y.dispose();
 ```
 
 A result does not follow its inputs. After new data lands in `buffer`, call
@@ -161,7 +161,7 @@ After `evalValues`, `value.buffer` is the result as a TypeGPU buffer, and
 import { evalValues, initRunntime, matmul, tensor } from 'runntime/core';
 import tgpu, { d, type TgpuRenderPipeline } from 'typegpu';
 const root = await tgpu.init();
-const engine = initRunntime(root);
+initRunntime(root);
 const x = tensor(new Float32Array([1, 2, 3, 4]), [2, 2]);
 const w = tensor(new Float32Array([0, 1, 1, 0]), [2, 2]);
 declare const pipeline: TgpuRenderPipeline<d.Vec4f>;
@@ -179,7 +179,7 @@ const bindGroup = root.createBindGroup(layout, { heatmap: root.unwrap(heatmap.bu
 pipeline.with(bindGroup).withColorAttachment({ view }).draw(3);
 
 // 4. Free the result once your pass is submitted.
-engine.releaseValues([heatmap]);
+heatmap.dispose();
 ```
 
 `evalValues` submits its own work and does not wait for the GPU. Work you
@@ -213,25 +213,23 @@ To use `features` again later, run `evalValues([features, output])` instead.
 
 ## Free the memory
 
-JavaScript does not free GPU memory for you. Who made the buffer decides how
-it is freed:
+JavaScript does not free GPU memory for you. Call `value.dispose()` on every
+`Value` you are done with. What happens to the buffer depends on who made it:
 
-| Value                                         | Free it with                     |
-| --------------------------------------------- | -------------------------------- |
-| `tensor()` from a `Float32Array`              | `value.buffer.destroy()`         |
-| `tensor()` from your buffer                   | `destroy()` on your own buffer   |
-| a result you passed to `toArray`/`evalValues` | `engine.releaseValues([result])` |
-| a step on the way to a result                 | nothing, it is freed for you     |
+| Value                                         | What `dispose()` does                                   |
+| --------------------------------------------- | ------------------------------------------------------- |
+| `tensor()` from a `Float32Array`              | destroys the GPU buffer                                 |
+| `tensor()` from your buffer                   | nothing to your buffer, call `destroy()` on it yourself |
+| a result you passed to `toArray`/`evalValues` | gives the buffer back to the engine                     |
 
-- `engine` is what `initRunntime()` returns. If you run values on an
-  executor of your own, `evalValues([y], executor)`, release them on that one.
-- In a loop, release each result, or every call takes more GPU memory.
-- Free an input after the last run that reads it, and a result after the
-  last run or pass that does.
-- A released `Value` throws when you use it. A `GPUBuffer` you took from it
-  does not, but the next run may overwrite it, so drop it too.
-- Pass only results to `releaseValues`, never a `Value` from `tensor()`. The
-  engine reuses the buffers it gets, so it would write over your own.
+A step on the way to a result needs no `dispose()`, it is freed for you.
+
+- In a loop, dispose each result, or every call takes more GPU memory.
+- Dispose an input after the last run that reads it, and a result after the
+  last run or pass that does. You do not have to wait for the GPU to finish.
+- Using a disposed `Value` throws `RESOURCE_DISPOSED`. A `GPUBuffer` you took
+  from a result does not throw, but the next run may overwrite it, so drop it
+  too.
 - Ops do not change their inputs, except `writeRows`, which writes into the
-  buffer of its first one. Its result is that same buffer, so do not pass it
-  to `releaseValues` either.
+  buffer of its first one. Its result is that same buffer: dispose the input
+  to free it, after the last use of both.
