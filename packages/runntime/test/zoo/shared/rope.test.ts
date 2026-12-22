@@ -40,4 +40,13 @@ describe('ropeTables', () => {
       }
     }
   });
+
+  // rotary 0.5 of a head of 8: two of its four pairs, at 1 and 100^-0.25
+  // for theta 100.
+  it('leaves the pairs past the rotary share unturned', () => {
+    const part = ropeTables(6, headDim, 100, 0.5);
+    const angles = [5, 5 * 100 ** -0.25, 0, 0, 5, 5 * 100 ** -0.25, 0, 0];
+    expect(row(part.cos, 5, headDim)).toEqual(angles.map((a) => close(Math.cos(a))));
+    expect(row(part.sin, 5, headDim)).toEqual(angles.map((a) => close(Math.sin(a))));
+  });
 });
