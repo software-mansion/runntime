@@ -18,7 +18,9 @@ import { add, initRunntime, matmul, tensor, toArray } from 'runntime/core';
 import tgpu from 'typegpu';
 
 // 1. Connect the engine to a WebGPU device, once per page.
-initRunntime(await tgpu.init({ device: { optionalFeatures: ['subgroups', 'shader-f16'] } }));
+const engine = initRunntime(
+  await tgpu.init({ device: { optionalFeatures: ['subgroups', 'shader-f16'] } }),
+);
 
 // 2. Upload inputs as [rows, columns] matrices.
 const x = tensor(new Float32Array([1, 2, 3, 4]), [2, 2]);
@@ -27,7 +29,14 @@ const w = tensor(new Float32Array([1, 0, 0, 1]), [2, 2]);
 // 3. Build the graph, then run it and read the result.
 const y = add(matmul(x, w), 1);
 console.log(await toArray(y));
+
+// 4. Free the GPU memory.
+engine.releaseValues([y]);
+x.buffer.destroy();
+w.buffer.destroy();
 ```
+
+[Values](/core/values/) covers inputs, results and GPU buffers in full.
 
 The zoo and core share one engine, so `initRunntime()` from either entry
 point sets up both. The source of every zoo model, in
