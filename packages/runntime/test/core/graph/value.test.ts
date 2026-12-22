@@ -3,8 +3,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { evalValues, type Executor } from '../../../src/core/graph/evalCore.ts';
 import { add, writeRows } from '../../../src/core/graph/ops.ts';
-import { matrix, materialized, type GpuBufferRef } from '../../../src/core/graph/value.ts';
-import { input, materializedInput } from './values.ts';
+import { input, materializedInput, meta, stubValue } from './values.ts';
 
 const DISPOSED = expect.objectContaining({
   code: 'RESOURCE_DISPOSED',
@@ -17,7 +16,7 @@ const ex = {} as Executor;
 describe('Value.dispose', () => {
   it('frees the buffer once', () => {
     const free = vi.fn();
-    const v = materialized(matrix(2, 2), {} as GpuBufferRef, free);
+    const v = stubValue(meta([2, 2]), {}, free);
     v.dispose();
     v.dispose();
     expect(free).toHaveBeenCalledOnce();

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { logitStats } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../../src/core/graph/value.ts';
 import { MAX_WORKGROUPS_PER_DIM } from '../../../../src/core/kernels/common.ts';
 import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../../gpu.ts';
 
@@ -76,14 +76,14 @@ async function checkStats(c: StatsCase, dtype: 'f32' | 'f16') {
         i === 0 ? c.block - 1 : Math.floor(Math.abs(v) * c.block) % c.block,
       )
     : undefined;
-  const shape = { ...matrix(c.rows, c.cols), dtype };
+  const shape = shapeMeta([c.rows, c.cols], dtype);
   const y = logitStats(upload(root, x, shape), {
     blocks: c.blocks,
     block: c.block,
     argmaxCols: c.argmaxCols,
     guide: guide && upload(root, guide, shape),
     guideWeight: c.guideWeight,
-    held: held && upload(root, held, matrix(slots, 1)),
+    held: held && upload(root, held, [slots, 1]),
   });
   expectClose(await toArray(y, ex), logitStatsRef(x, c, guide, held), TOLERANCE);
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it, type TestContext } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { rmsNorm } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../../src/core/graph/value.ts';
 import {
   expectClose,
   gpu,
@@ -91,7 +91,7 @@ async function checkRmsNorm(dev: Awaited<ReturnType<typeof gpu>>, c: Case): Prom
   const weight = round(randomF32(c.weightLen ?? group, 2));
   const residual = c.residual ? round(randomF32(rows * cols, 3)) : undefined;
   const qkv = c.qkv && { ...c.qkv, kWeight: round(randomF32(group, 4)) };
-  const meta = (r: number, n: number) => ({ ...matrix(r, n), dtype });
+  const meta = (r: number, n: number) => shapeMeta([r, n], dtype);
   const got = await toArray(
     rmsNorm(
       upload(dev.root, x, meta(rows, cols)),
@@ -232,7 +232,7 @@ describe('rmsNorm kernel', () => {
     requireFeature(ctx, root, 'shader-f16');
     const x = new Float32Array([300, -300, 300, 1]);
     const w = new Float32Array([1, 1, 1, 1]);
-    const f16 = { ...matrix(1, 4), dtype: 'f16' } as const;
+    const f16 = shapeMeta([1, 4], 'f16');
     const got = await toArray(rmsNorm(upload(root, x, f16), upload(root, w, f16)), ex);
     expectClose(got, rmsNormRef(x, w, 1, 4), TOLERANCE.f16);
   });
@@ -275,7 +275,7 @@ describe('rmsNorm kernel', () => {
   it('refuses an f16 weight on f32 x', (ctx) => {
     requireFeature(ctx, root, 'shader-f16');
     const x = upload(root, new Float32Array(8), [2, 4]);
-    const w = upload(root, new Float32Array(4), { ...matrix(1, 4), dtype: 'f16' });
+    const w = upload(root, new Float32Array(4), [1, 4], 'f16');
     expect(() => rmsNorm(x, w)).toThrow(/weight must be f32 with 4 elems, got \(4,f16\)/);
   });
 

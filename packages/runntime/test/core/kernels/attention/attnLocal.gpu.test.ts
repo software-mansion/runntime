@@ -1,7 +1,6 @@
 import { describe, it } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { localAttention } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
 import { ATTN_LOCAL_MAX_WINDOW } from '../../../../src/core/kernels/attention/attnLocal.ts';
 import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../../gpu.ts';
 
@@ -86,9 +85,9 @@ async function check(c: Case): Promise<void> {
     qScaleSoftplus === undefined ? qScale : qScale.map((v) => qScaleSoftplus * softplus(v));
   const got = await toArray(
     localAttention(
-      upload(root, qkv, { ...matrix(rows, 3 * width), dtype }),
-      upload(root, rel, matrix(window, width)),
-      upload(root, qScale, matrix(1, headDim)),
+      upload(root, qkv, [rows, 3 * width], dtype),
+      upload(root, rel, [window, width]),
+      upload(root, qScale, [1, headDim]),
       { heads, headDim, window, kScale, softcap, qScaleSoftplus },
     ),
     ex,

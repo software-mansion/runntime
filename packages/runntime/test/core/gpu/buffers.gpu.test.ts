@@ -8,10 +8,9 @@ import { tensor } from '../../../src/core/gpu/buffers.ts';
 import { toArray } from '../../../src/core/gpu/eval.ts';
 import { add, toChw, writeRows } from '../../../src/core/graph/ops.ts';
 import {
-  hwc4Meta,
-  matrix,
   type GpuBufferRef,
-  type Value,
+  hwc4Meta,
+  shapeMeta,
   type ValueMeta,
 } from '../../../src/core/graph/value.ts';
 import { buffersSince, gpu, liveBuffers, requireFeature } from '../../gpu.ts';
@@ -20,10 +19,7 @@ const { root } = await gpu();
 
 const { STORAGE, COPY_DST, COPY_SRC, UNIFORM } = GPUBufferUsage;
 
-const f16Matrix = (rows: number, cols: number): ValueMeta => ({
-  ...matrix(rows, cols),
-  dtype: 'f16',
-});
+const f16Matrix = (rows: number, cols: number): ValueMeta => shapeMeta([rows, cols], 'f16');
 
 /** A raw buffer destroyed when the test ends. No COPY_SRC by default, which
  *  only a readback needs. */
@@ -79,7 +75,7 @@ const FITS: FitCase[] = [
 describe('tensor() over a GPU buffer', () => {
   it.for(FITS)('$name: reads the buffer itself, also after a refill', async (c, ctx) => {
     const { make, shape } = c;
-    const meta = 'dtype' in shape ? shape : matrix(shape[0], shape[1]);
+    const meta = shapeMeta(shape);
     if (meta.dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
     const buffer = make();
     const raw = unwrapped(buffer);
@@ -144,13 +140,13 @@ describe('tensor() over a GPU buffer', () => {
     {
       name: 'a raw f32 buffer one element short',
       make: () => rawBuffer(12),
-      shape: matrix(2, 2),
+      shape: shapeMeta([2, 2]),
       message: /holds 12 bytes but the shape needs 16$/,
     },
     {
       name: 'a TypeGPU f32 buffer one element short',
       make: () => f32Buffer(3),
-      shape: matrix(2, 2),
+      shape: shapeMeta([2, 2]),
       message: /holds 12 bytes but the shape needs 16$/,
     },
     {
@@ -186,7 +182,7 @@ describe('tensor() over a GPU buffer', () => {
     {
       name: 'an f16 buffer under an f32 shape',
       make: () => f16Buffer(8),
-      shape: matrix(2, 2),
+      shape: shapeMeta([2, 2]),
       message: /holds arrayOf\(f16, 8\) but the shape is f32/,
     },
     {
@@ -198,13 +194,13 @@ describe('tensor() over a GPU buffer', () => {
     {
       name: 'a u32 buffer',
       make: () => root.createBuffer(d.arrayOf(d.u32, 4)).$usage('storage'),
-      shape: matrix(2, 2),
+      shape: shapeMeta([2, 2]),
       message: /holds arrayOf\(u32, 4\) but the shape is f32/,
     },
     {
       name: 'a raw buffer without STORAGE',
       make: () => rawBuffer(16, UNIFORM | COPY_DST | COPY_SRC),
-      shape: matrix(2, 2),
+      shape: shapeMeta([2, 2]),
       message: /needs STORAGE usage/,
     },
     {
@@ -212,7 +208,7 @@ describe('tensor() over a GPU buffer', () => {
       name: 'a TypeGPU buffer over a raw one without STORAGE',
       make: () =>
         root.createBuffer(d.arrayOf(d.f32, 4), rawBuffer(16, UNIFORM | COPY_DST)).$usage('storage'),
-      shape: matrix(2, 2),
+      shape: shapeMeta([2, 2]),
       message: /needs STORAGE usage/,
     },
     {
@@ -224,13 +220,13 @@ describe('tensor() over a GPU buffer', () => {
     {
       name: 'a shape with no elements',
       make: () => rawBuffer(16),
-      shape: matrix(0, 2),
+      shape: shapeMeta([0, 2]),
       message: /the shape has no elements/,
     },
     {
       name: 'a buffer larger than a shader can bind',
       make: () => rawBuffer(root.device.limits.maxStorageBufferBindingSize + 4),
-      shape: matrix(2, 2),
+      shape: shapeMeta([2, 2]),
       code: 'UNSUPPORTED_DEVICE',
       message: /exceeds this device's maxStorageBufferBindingSize/,
     },
@@ -254,7 +250,7 @@ describe('the shape of a tensor()', () => {
     { shape: [1, 1, 2, 3], expected: { elems: 6, dtype: 'f32', dims: [1, 1, 2, 3] } },
     { shape: [2, 3], dtype: 'f32', expected: { elems: 6, dtype: 'f32', dims: [2, 3] } },
     { shape: [1, 2, 3], dtype: 'f16', expected: { elems: 6, dtype: 'f16', dims: [1, 2, 3] } },
-    { shape: matrix(2, 3), dtype: 'f16', expected: { elems: 6, dtype: 'f16', dims: [2, 3] } },
+    { shape: shapeMeta([2, 3]), dtype: 'f16', expected: { elems: 6, dtype: 'f16', dims: [2, 3] } },
     { shape: f16Matrix(2, 3), expected: { elems: 6, dtype: 'f16', dims: [2, 3] } },
     { shape: f16Matrix(2, 3), dtype: 'f32', expected: { elems: 6, dtype: 'f32', dims: [2, 3] } },
   ])('$shape as $dtype, from an array and a buffer', async ({ shape, dtype, expected }, ctx) => {
@@ -292,18 +288,21 @@ describe('the shape of a tensor()', () => {
 });
 
 describe('dispose() of a tensor()', () => {
-  it.for([matrix(2, 2), f16Matrix(2, 2)])('destroys an uploaded $dtype buffer', (shape, ctx) => {
-    if (shape.dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
-    const before = liveBuffers();
-    const x = tensor(root, new Float32Array(4), shape);
-    expect(buffersSince(before)).toHaveLength(1);
-    x.dispose();
-    expect(buffersSince(before)).toEqual([]);
-  });
+  it.for([shapeMeta([2, 2]), f16Matrix(2, 2)])(
+    'destroys an uploaded $dtype buffer',
+    (shape, ctx) => {
+      if (shape.dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
+      const before = liveBuffers();
+      const x = tensor(root, new Float32Array(4), shape);
+      expect(buffersSince(before)).toHaveLength(1);
+      x.dispose();
+      expect(buffersSince(before)).toEqual([]);
+    },
+  );
 
   it.for(FITS)('leaves the caller’s $name buffer alive, out of the pool', async (c, ctx) => {
     const { make, shape } = c;
-    const meta = 'dtype' in shape ? shape : matrix(shape[0], shape[1]);
+    const meta = shapeMeta(shape);
     if (meta.dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
     const buffer = make();
     const raw = unwrapped(buffer);

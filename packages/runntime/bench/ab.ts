@@ -34,7 +34,7 @@ export interface Version {
   /** `tensor()` on this version's device, freed after the case. */
   upload: (data: Float32Array, meta: ValueMeta) => Value;
   /** Destroys the Value's buffer when the case ends and returns the Value as
-   *  is. For buffers `upload` cannot make (`materialized` + `uploadF16`). */
+   *  is. For packed weights, which `gpuUpload` uploads and `upload` cannot. */
   freeAfterCase: (value: Value) => Value;
   /** Seeded values in [-1, 1). The seed restarts for each version, so A and B
    *  draw the same numbers in the same order. */

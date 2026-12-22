@@ -7,7 +7,6 @@ import {
   ssmScanProject,
   ssmSelectiveScan,
 } from '../../../src/core/graph/ops.ts';
-import { tensor3d } from '../../../src/core/graph/value.ts';
 import { GRID_Y_STRIDE } from '../../../src/core/kernels/common.ts';
 import { expectClose, gpu, randomF32, upload } from '../../gpu.ts';
 
@@ -141,7 +140,7 @@ describe('ssm kernels', () => {
     const xw = randomF32(SSM_DIRS * (s.rank + 2 * SSM_STATE) * s.c, 2);
     const dw = randomF32(SSM_DIRS * s.c * s.rank, 3);
     const out = ssmScanProject(
-      upload(root, x, tensor3d(s.c, s.h, s.w)),
+      upload(root, x, [s.c, s.h, s.w]),
       upload(root, xw, { elems: xw.length, dtype: 'f32' }),
       upload(root, dw, { elems: dw.length, dtype: 'f32' }),
       { rank: s.rank },
@@ -158,7 +157,7 @@ describe('ssm kernels', () => {
     const { a, dSkip, deltaBias } = scanInputs(s);
     const got = await toArray(
       ssmSelectiveScan(
-        upload(root, x, tensor3d(s.c, s.h, s.w)),
+        upload(root, x, [s.c, s.h, s.w]),
         upload(root, proj, [scanRows(s.c), p]),
         upload(root, a, { elems: a.length, dtype: 'f32' }),
         upload(root, dSkip, { elems: dSkip.length, dtype: 'f32' }),
@@ -195,7 +194,7 @@ describe('ssm kernels', () => {
     const deltaBias = new Float32Array(SSM_DIRS * s.c).fill(bias);
     const got = await toArray(
       ssmSelectiveScan(
-        upload(root, x, tensor3d(s.c, s.h, s.w)),
+        upload(root, x, [s.c, s.h, s.w]),
         upload(root, proj, [scanRows(s.c), p]),
         upload(root, a, { elems: a.length, dtype: 'f32' }),
         upload(root, dSkip, { elems: dSkip.length, dtype: 'f32' }),
@@ -213,7 +212,7 @@ describe('ssm kernels', () => {
     const xw = randomF32(SSM_DIRS * (s.rank + 2 * SSM_STATE) * s.c, 2).map((v) => 0.5 * v);
     const dw = randomF32(SSM_DIRS * s.c * s.rank, 3);
     const { a, dSkip, deltaBias } = scanInputs(s);
-    const xv = upload(root, x, tensor3d(s.c, s.h, s.w));
+    const xv = upload(root, x, [s.c, s.h, s.w]);
     const proj = ssmScanProject(xv, flatOf(xw), flatOf(dw), { rank: s.rank });
     const scanned = ssmSelectiveScan(xv, proj, flatOf(a), flatOf(dSkip), flatOf(deltaBias));
     const got = await toArray(ssmScanMerge(scanned, s), ex);
@@ -230,7 +229,7 @@ describe('ssm kernels', () => {
     const xw = randomF32(SSM_DIRS * (s.rank + 2 * SSM_STATE), 2);
     const dw = randomF32(SSM_DIRS, 3);
     const got = await toArray(
-      ssmScanProject(upload(root, x, tensor3d(1, s.h, s.w)), flatOf(xw), flatOf(dw), s),
+      ssmScanProject(upload(root, x, [1, s.h, s.w]), flatOf(xw), flatOf(dw), s),
       ex,
     );
     expectClose(got.subarray(0, scanRows(1) * p), projectRef(x, xw, dw, s), TOLERANCE);
@@ -255,7 +254,7 @@ describe('ssm kernels', () => {
     const xw = randomF32(SSM_DIRS * (s.rank + 2 * SSM_STATE) * s.c, 2);
     const dw = randomF32(SSM_DIRS * s.c * s.rank, 3);
     const got = await toArray(
-      ssmScanProject(upload(root, x, tensor3d(s.c, s.h, s.w)), flatOf(xw), flatOf(dw), s),
+      ssmScanProject(upload(root, x, [s.c, s.h, s.w]), flatOf(xw), flatOf(dw), s),
       ex,
     );
     expectClose(
@@ -269,13 +268,13 @@ describe('ssm kernels', () => {
   });
 
   it('rejects an empty input with an INVALID_ARGUMENT', () => {
-    expect(() => upload(root, new Float32Array(0), tensor3d(0, 2, 2))).toThrow(
+    expect(() => upload(root, new Float32Array(0), [0, 2, 2])).toThrow(
       expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
     );
   });
 
   it('ssmScanProject refuses weights of the wrong size', () => {
-    const x = upload(root, new Float32Array(2 * 4), tensor3d(2, 2, 2));
+    const x = upload(root, new Float32Array(2 * 4), [2, 2, 2]);
     const dw = flatOf(new Float32Array(SSM_DIRS * 2));
     expect(() => ssmScanProject(x, flatOf(new Float32Array(10)), dw, { rank: 1 })).toThrow(
       /xw must be f32 with 136 elems, got 10/,
@@ -289,7 +288,7 @@ describe('ssm kernels', () => {
   });
 
   it('ssmSelectiveScan refuses a projection too short for the scan', () => {
-    const x = upload(root, new Float32Array(2 * 4), tensor3d(2, 2, 2));
+    const x = upload(root, new Float32Array(2 * 4), [2, 2, 2]);
     expect(() =>
       ssmSelectiveScan(
         x,

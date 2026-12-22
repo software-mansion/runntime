@@ -6,15 +6,7 @@
  *  learned table, and every token is token type 0. Module fields are named
  *  like the checkpoint (BertModel), so `LayerNorm` is capitalized. */
 
-import {
-  add,
-  materialized,
-  matrix,
-  nn,
-  slice,
-  uploadF32,
-  type Value,
-} from '../../core/internal.ts';
+import { add, nn, slice, tensor, type Value } from '../../core/internal.ts';
 import { MINILM_L6, type MinilmConfig } from './config.ts';
 
 /** Rows of BertModel's token-type table; MiniLM reads row 0 only. */
@@ -198,7 +190,7 @@ export class MinilmModel extends nn.Module<
         }
         start += len;
       }
-      segments = materialized(matrix(ids.length, 2), uploadF32(segs));
+      segments = tensor(segs, [ids.length, 2]);
       // The longest sentence, not the pack length, drives the key split.
       maxSegment = Math.max(...lengths);
     }

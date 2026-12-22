@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { evalValues, toArray } from '../../../../src/core/gpu/eval.ts';
 import { argmaxDot } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../../src/core/graph/value.ts';
 import { ARGMAX_SPLIT } from '../../../../src/core/kernels/matmul/argmaxDot.ts';
 import { gpu, randomF32, requireFeature, roundF16, upload } from '../../../gpu.ts';
 import { quantWeight, randomQuantWeight } from './quantW.ts';
@@ -24,7 +24,7 @@ function planted(rows: number, cols: number, winner: number, dtype: 'f32' | 'f16
 
 async function checkArgmax(rows: number, cols: number, winner: number, dtype: 'f32' | 'f16') {
   const { w, x } = planted(rows, cols, winner, dtype);
-  const meta = (r: number) => ({ ...matrix(r, cols), dtype });
+  const meta = (r: number) => shapeMeta([r, cols], dtype);
   const got = await toArray(argmaxDot(upload(root, w, meta(rows)), upload(root, x, meta(1))), ex);
   expect(Array.from(got)).toEqual([winner]);
 }
@@ -99,7 +99,7 @@ describe('argmaxDot kernel', () => {
     for (let j = 0; j < cols; j++) w[c.second * cols + j] = Math.sign(x[j]!) / 2;
     const bias = new Float32Array(c.rows);
     bias[c.at] = c.by;
-    const meta = (r: number) => ({ ...matrix(r, cols), dtype: c.dtype });
+    const meta = (r: number) => shapeMeta([r, cols], c.dtype);
     const got = await toArray(
       argmaxDot(
         upload(root, w, meta(c.rows)),
@@ -150,7 +150,7 @@ describe('argmaxDot kernel', () => {
   it('refuses x in another dtype than w', (ctx) => {
     requireFeature(ctx, root, 'shader-f16');
     const w = upload(root, new Float32Array(12), [3, 4]);
-    const x = upload(root, new Float32Array(4), { ...matrix(1, 4), dtype: 'f16' });
+    const x = upload(root, new Float32Array(4), [1, 4], 'f16');
     expect(() => argmaxDot(w, x)).toThrow(/w dtype f32 must match x's f16/);
   });
 });

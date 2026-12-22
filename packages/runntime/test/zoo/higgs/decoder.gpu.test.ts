@@ -3,7 +3,6 @@
  *  dequantized floats in torch's layout. */
 import { describe, it, onTestFinished } from 'vitest';
 import { toArray } from '../../../src/core/gpu/eval.ts';
-import { matrix } from '../../../src/core/graph/value.ts';
 import {
   bufferSource,
   fromSafetensors,
@@ -69,16 +68,21 @@ describe('HiggsDecoder from a quantized checkpoint', () => {
   )('$dtype int$bits matches the decoder loaded with the dequantized floats', async (c, ctx) => {
     if (c.dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
     const { file, dequantized } = quantize(checkpoint(QUANT_CFG, SPREAD).sd, c.bits);
-    const codes = codesFor(QUANT_CFG);
-    const got = await decode(
-      await loaded(
-        await fromSafetensors(bufferSource(file), { chunkBytes: 0 }),
-        QUANT_CFG,
-        c.dtype,
-      ),
-      codes,
-    );
-    const want = await decode(await loaded(dequantized, QUANT_CFG, c.dtype), codes);
+    const run = async (sd: LazyStateDict | Sd) => {
+      const dec = new HiggsDecoder(QUANT_CFG);
+      if (c.dtype === 'f16') dec.half(root);
+      onTestFinished(() => dec.dispose());
+      await dec.loadStateDict(sd, { root });
+      const frames = 16;
+      const codes = Int32Array.from(
+        { length: QUANT_CFG.codebooks * frames },
+        (_, i) => (i * 3) % QUANT_CFG.codebookSize,
+      );
+      const x = upload(root, dec.latents(codes, frames), [frames, QUANT_CFG.latent], c.dtype);
+      return toArray(dec.forward(x), ex);
+    };
+    const got = await run(await fromSafetensors(bufferSource(file), { chunkBytes: 0 }));
+    const want = await run(dequantized);
     // Both sum in f32 in another order; f16 rounds every layer's output.
     const tol = c.dtype === 'f16' ? 2e-3 : 1e-5;
     expectClose(got, want, { atol: tol * peakOf(want), rtol: tol });

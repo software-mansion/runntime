@@ -6,9 +6,8 @@ import {
   defaultRoot,
   evalValues,
   gpuExecutor,
-  materialized,
   resizeBilinear2d,
-  tensor3d,
+  tensor,
   toChw,
   toHwc4,
   uploadF32,
@@ -95,7 +94,7 @@ export async function createEstimator(
     const record = (h: number, w: number): Frame => {
       const ex = gpuExecutor(root);
       const buffer = uploadF32(root, new Float32Array(3 * h * w));
-      const input = materialized(tensor3d(3, h, w), buffer);
+      const input = tensor(root, buffer, [3, h, w]);
       const cap = ex.captureFrame(() => {
         const fitted =
           h === size && w === size

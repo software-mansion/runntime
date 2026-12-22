@@ -14,7 +14,6 @@ import {
   cat,
   gatherRowsFrom,
   matmul,
-  matrix,
   mul,
   nn,
   rmsNorm,
@@ -188,7 +187,7 @@ class PatchEmbedder extends nn.Module<[Value, Value, Value], Value> {
   constructor({ hidden, patch, positions }: EmbeddingGemma2VisionConfig) {
     super();
     this.input_proj = new nn.Linear(3 * patch * patch, hidden, { bias: false });
-    this.position_embedding_table = new nn.Parameter(matrix(2 * positions, hidden));
+    this.position_embedding_table = new nn.Parameter([2 * positions, hidden]);
   }
   forward(patches: Value, xs: Value, ys: Value): Value {
     const table = this.position_embedding_table.value;

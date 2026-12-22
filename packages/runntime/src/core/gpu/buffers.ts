@@ -4,7 +4,7 @@ import type { F16Buffer, F32Buffer, U32Buffer } from '../kernels/common.ts';
 import {
   elemBytes,
   type GpuBufferRef,
-  materialized,
+  newValue,
   shapeMeta,
   type Value,
   type ValueMeta,
@@ -140,7 +140,7 @@ export function tensor(...args: unknown[]): Value {
 
 /** A Value over an uploaded buffer, which its dispose() destroys. */
 export function uploadedValue(root: TgpuRoot, shape: ValueMeta, buffer: GpuBufferRef): Value {
-  return materialized(shape, buffer, () =>
+  return newValue(shape, buffer, undefined, () =>
     afterWaitingSubmits(root.device, () => buffer.destroy()),
   );
 }
@@ -180,13 +180,12 @@ function wrapBuffer(root: TgpuRoot, data: GpuBufferRef | GPUBuffer, meta: ValueM
     throw invalid(`the buffer holds ${raw.size} bytes, make its size a multiple of 4`);
   }
   checkBindable(root, raw.size, 'tensor');
-  if (typed) return materialized(meta, data);
-  return materialized(
-    meta,
+  if (typed) return newValue(meta, data, undefined, undefined);
+  const buffer =
     dtype === 'f16'
       ? (root.createBuffer(d.arrayOf(d.f16, count), raw).$usage('storage') as F16Buffer)
-      : root.createBuffer(d.arrayOf(d.f32, count), raw).$usage('storage'),
-  );
+      : root.createBuffer(d.arrayOf(d.f32, count), raw).$usage('storage');
+  return newValue(meta, buffer, undefined, undefined);
 }
 
 /** Rounded up to even, so the byte size stays a multiple of 4;

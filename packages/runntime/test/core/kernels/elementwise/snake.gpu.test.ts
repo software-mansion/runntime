@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { snake } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../../src/core/graph/value.ts';
 import { GRID_Y_STRIDE } from '../../../../src/core/kernels/common.ts';
 import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../../gpu.ts';
 
@@ -30,8 +30,8 @@ async function checkSnake(rows: number, c: number, dtype: 'f32' | 'f16') {
     ab[i] = alpha[i]!;
     ab[c + i] = 1 / (alpha[i]! + 1e-9);
   }
-  const y = snake(upload(root, x, { ...matrix(rows, c), dtype }), upload(root, ab, [2, c]));
-  expect(y.shape).toEqual({ ...matrix(rows, c), dtype });
+  const y = snake(upload(root, x, [rows, c], dtype), upload(root, ab, [2, c]));
+  expect(y.shape).toEqual(shapeMeta([rows, c], dtype));
   expectClose(await toArray(y, ex), snakeRef(x, alpha), TOLERANCE[dtype]);
 }
 

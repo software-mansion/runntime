@@ -53,17 +53,6 @@ export function shapeMeta(shape: readonly number[] | ValueMeta, dtype?: 'f32' | 
   return { elems: shape.reduce((a, b) => a * b, 1), dtype: dtype ?? 'f32', dims: [...shape] };
 }
 
-/** Build a row-major f32 matrix shape. */
-export function matrix(rows: number, cols: number): ValueMeta {
-  return { elems: rows * cols, dtype: 'f32', dims: [rows, cols] };
-}
-
-/** Build a row-major f32 [C, H, W] shape. */
-export function tensor3d(c: number, h: number, w: number): ValueMeta {
-  const chw = c * h * w;
-  return { elems: chw, dtype: 'f32', dims: [c, h, w] };
-}
-
 /** The storage buffer behind a materialized Value. */
 export type GpuBufferRef = F32Buffer | F16Buffer | U32Buffer;
 
@@ -151,8 +140,9 @@ export interface PendingOp {
   readonly attrs?: readonly number[];
 }
 
-/** Calls Value's private constructor, for materialized() and pending() below. */
-let newValue: (
+/** Calls Value's private constructor, for pending() below and for tensor(),
+ *  which users call to make a Value over a buffer. */
+export let newValue: (
   shape: ValueMeta,
   buffer: GpuBufferRef | undefined,
   op: PendingOp | undefined,
@@ -256,13 +246,6 @@ export interface Value {
   mean(): Value;
   rsqrt(): Value;
   topk(k: number): Value;
-}
-
-/** A Value over a buffer that already holds its data. Checks nothing.
- *  `free` is what dispose() runs to free the buffer; without it the buffer
- *  stays the caller's. */
-export function materialized(shape: ValueMeta, buffer: GpuBufferRef, free?: () => void): Value {
-  return newValue(shape, buffer, undefined, free);
 }
 
 /** A Value that `op` computes from `inputs` once it is evaluated. */

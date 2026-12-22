@@ -6,9 +6,8 @@ import {
   defaultRoot,
   evalValues,
   gpuExecutor,
-  materialized,
   RunntimeError,
-  tensor3d,
+  tensor,
   uploadF32,
   warmUp,
   withAsyncCompile,
@@ -73,7 +72,7 @@ export async function createClassifier(
   };
   try {
     await model.loadStateDict(sd, { onProgress: opts.onProgress });
-    const input = materialized(tensor3d(3, size, size), buffer);
+    const input = tensor(root, buffer, [3, size, size]);
     const record = () =>
       ex.captureFrame(() => {
         const logits = model.forward(input);

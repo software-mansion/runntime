@@ -11,8 +11,6 @@ import {
   evalValues,
   gpuExecutor,
   logitStats,
-  materialized,
-  matrix,
   RunntimeError,
   tensor,
   toArray,
@@ -167,7 +165,7 @@ export function createReverbSpeaker(
           dtype: act,
           dims: [L, kvHeads * headDim],
         };
-        const v = materialized(shape, createStorageFor(root, shape));
+        const v = tensor(root, createStorageFor(root, shape), shape);
         owned.push(v);
         return v;
       };

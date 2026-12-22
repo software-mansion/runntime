@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { layerNorm, toChw, toHwc4 } from '../../../../src/core/graph/ops.ts';
-import { matrix, tensor3d } from '../../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../../src/core/graph/value.ts';
 import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../../gpu.ts';
 
 const { root, ex } = await gpu();
@@ -53,7 +53,7 @@ async function checkLayerNorm(
   const x = round(randomF32(rows * cols, 1).map((v) => v + offset));
   const weight = round(randomF32(cols, 2));
   const b = bias ? round(randomF32(cols, 3)) : undefined;
-  const meta = (r: number, n: number) => ({ ...matrix(r, n), dtype });
+  const meta = (r: number, n: number) => shapeMeta([r, n], dtype);
   const got = await toArray(
     layerNorm(
       upload(root, x, meta(rows, cols)),
@@ -113,10 +113,9 @@ describe('layerNorm kernel', () => {
     const chw = round(randomF32(channels * pixels, 1));
     const weight = round(randomF32(channels, 2));
     const bias = c.bias ? round(randomF32(channels, 3)) : undefined;
-    const vector = (data: Float32Array) =>
-      upload(root, data, { ...matrix(1, channels), dtype: c.dtype });
+    const vector = (data: Float32Array) => upload(root, data, [1, channels], c.dtype);
     const y = layerNorm(
-      toHwc4(upload(root, chw, tensor3d(channels, h, w)), c.dtype),
+      toHwc4(upload(root, chw, [channels, h, w]), c.dtype),
       vector(weight),
       1e-5,
       bias && vector(bias),
@@ -186,7 +185,7 @@ describe('layerNorm kernel', () => {
   it('refuses an f16 weight on f32 x', (ctx) => {
     requireFeature(ctx, root, 'shader-f16');
     const x = upload(root, new Float32Array(8), [2, 4]);
-    const w = upload(root, new Float32Array(4), { ...matrix(1, 4), dtype: 'f16' });
+    const w = upload(root, new Float32Array(4), [1, 4], 'f16');
     expect(() => layerNorm(x, w)).toThrow(/weight must be f32 \[N\] = 4 elems, got \(4,f16\)/);
   });
 });

@@ -6,9 +6,8 @@ import {
   defaultRoot,
   evalValues,
   gpuExecutor,
-  materialized,
   RunntimeError,
-  tensor3d,
+  tensor,
   uploadF32,
   warmUp,
   withAsyncCompile,
@@ -128,7 +127,7 @@ export async function createDetector(
   };
   try {
     await model.loadStateDict(sd, { onProgress: opts.onProgress });
-    const input = materialized(tensor3d(3, size, size), buffer);
+    const input = tensor(root, buffer, [3, size, size]);
     // Targets are the three levels, then the prototypes for segment.
     const record = () =>
       ex.captureFrame(() => {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { swigluChunk } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../../src/core/graph/value.ts';
 import { GRID_Y_STRIDE } from '../../../../src/core/kernels/common.ts';
 import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../../gpu.ts';
 
@@ -39,8 +39,8 @@ async function checkSwigluChunk(
 ) {
   const scaled = randomF32(rows * 2 * half, 1).map((v) => scale * v);
   const x = dtype === 'f16' ? roundF16(scaled) : scaled;
-  const y = swigluChunk(upload(root, x, { ...matrix(rows, 2 * half), dtype }), { gateFirst });
-  expect(y.shape).toEqual({ ...matrix(rows, half), dtype });
+  const y = swigluChunk(upload(root, x, [rows, 2 * half], dtype), { gateFirst });
+  expect(y.shape).toEqual(shapeMeta([rows, half], dtype));
   expectClose(await toArray(y, ex), swigluChunkRef(x, rows, half, gateFirst), TOLERANCE[dtype]);
 }
 

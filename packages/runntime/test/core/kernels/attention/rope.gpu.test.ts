@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { rope } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
 import { GRID_Y_STRIDE } from '../../../../src/core/kernels/common.ts';
 import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../../gpu.ts';
 
@@ -102,7 +101,7 @@ async function checkRope(
   const { cos, sin } = ropeTables(layout, rows, headDim, rotaryDim, ropesPerHead ?? 1);
   const got = await toArray(
     rope(
-      upload(root, x, { ...matrix(rows, cols), dtype }),
+      upload(root, x, [rows, cols], dtype),
       upload(root, cos, [rows, headDim]),
       upload(root, sin, [rows, headDim]),
       { headDim, layout, ropesPerHead, srcStart, width },

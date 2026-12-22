@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { mean } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
 import { GRID_Y_STRIDE } from '../../../../src/core/kernels/common.ts';
 import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../../gpu.ts';
 
@@ -32,7 +31,7 @@ describe('mean kernel', () => {
   )('$dtype $name: [$rows, $cols]', async ({ dtype, rows, cols }, ctx) => {
     if (dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
     const x = dtype === 'f16' ? roundF16(randomF32(rows * cols, 1)) : randomF32(rows * cols, 1);
-    const got = await toArray(mean(upload(root, x, { ...matrix(rows, cols), dtype })), ex);
+    const got = await toArray(mean(upload(root, x, [rows, cols], dtype)), ex);
     // f32: a sequential sum of `cols` values. f16 output adds 2^-11 relative.
     const tol = dtype === 'f16' ? { atol: 1e-3, rtol: 1e-3 } : { atol: 1e-6, rtol: 1e-5 };
     expectClose(got, meanRef(x, rows, cols), tol);

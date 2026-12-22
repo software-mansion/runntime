@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { evalValues, toArray, type Executor } from '../../../src/core/graph/evalCore.ts';
 import { add, cat, conv2d, mul, sigmoid, tanh, writeRows } from '../../../src/core/graph/ops.ts';
-import { materialized, type GpuBufferRef, type Value } from '../../../src/core/graph/value.ts';
-import { materializedHwc4Input, materializedInput } from './values.ts';
+import { type GpuBufferRef, type Value } from '../../../src/core/graph/value.ts';
+import { materializedHwc4Input, materializedInput, stubValue } from './values.ts';
 
 /** An executor that hands out stub buffers and logs every call, one line each:
  *  `a → #0` for a dispatch, `release #0`, `copy #0 → #1 @144`, `submit`.
@@ -153,10 +153,7 @@ const MAP4 = 6 * 6 * 4;
 /** A 1×1 conv of `x` to `cOut` channels, with a stub packed weight. */
 function conv(x: Value, cOut: number): Value {
   const cIn = x.shape.dims![0]!;
-  const weight = materialized(
-    { elems: cOut * cIn, dtype: 'f16', dims: [cOut, cIn], layout: 'hwc4' },
-    {} as GpuBufferRef,
-  );
+  const weight = stubValue({ elems: cOut * cIn, dtype: 'f16', dims: [cOut, cIn], layout: 'hwc4' });
   return conv2d(x, weight, undefined, { kernelSize: 1, stride: 1, padding: 0, groups: 1 });
 }
 

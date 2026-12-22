@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { astype } from '../../../../src/core/graph/ops.ts';
-import { hwc4Meta, matrix } from '../../../../src/core/graph/value.ts';
+import { hwc4Meta, shapeMeta } from '../../../../src/core/graph/value.ts';
 import { GRID_Y_STRIDE } from '../../../../src/core/kernels/common.ts';
 import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../../gpu.ts';
 
@@ -18,10 +18,10 @@ describe('cast kernel', () => {
     requireFeature(ctx, root, 'shader-f16');
     const x = randomF32(rows * cols, 1).map((v) => 100 * v);
     const half = astype(upload(root, x, [rows, cols]), 'f16');
-    expect(half.shape).toEqual({ ...matrix(rows, cols), dtype: 'f16' });
+    expect(half.shape).toEqual(shapeMeta([rows, cols], 'f16'));
     expectClose(await toArray(half, ex), roundF16(x), { atol: 0, rtol: 0 });
     const back = astype(half, 'f32');
-    expect(back.shape).toEqual(matrix(rows, cols));
+    expect(back.shape).toEqual(shapeMeta([rows, cols]));
     expectClose(await toArray(back, ex), roundF16(x), { atol: 0, rtol: 0 });
   });
 
@@ -47,7 +47,7 @@ describe('cast kernel', () => {
 
   it.for(['f32', 'f16'] as const)('%s to itself returns the input, no dispatch', (dtype, ctx) => {
     if (dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
-    const x = upload(root, new Float32Array(4), { ...matrix(2, 2), dtype });
+    const x = upload(root, new Float32Array(4), [2, 2], dtype);
     expect(astype(x, dtype)).toBe(x);
   });
 

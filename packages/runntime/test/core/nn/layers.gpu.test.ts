@@ -1,7 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { toArray } from '../../../src/core/gpu/eval.ts';
 import type { SlotAct } from '../../../src/core/graph/ops.ts';
-import { matrix } from '../../../src/core/graph/value.ts';
 import {
   Conv1d,
   ConvTranspose1d,
@@ -89,8 +88,8 @@ async function checkQuantizedLinear(c: Case, bits: 4 | 8, dtype: 'f32' | 'f16') 
   expect(layer.weight.shape.dtype).toBe(float ? dtype : 'quantW');
   expect(warned()).toEqual(float ? [expect.stringMatching(LOADED_AS_FLOAT)] : []);
 
-  const x = upload(root, xs, { ...matrix(m, inF), dtype });
-  const call = c.addend ? { addend: upload(root, addend, { ...matrix(m, outF), dtype }) } : {};
+  const x = upload(root, xs, [m, inF], dtype);
+  const call = c.addend ? { addend: upload(root, addend, [m, outF], dtype) } : {};
   const got = await toArray(layer.forward(x, call), ex);
 
   const dequant = Float32Array.from(ints, (q, i) => q * scales[Math.floor(i / groupSize)]!);
@@ -435,7 +434,7 @@ async function checkFusedLinear(
         ],
   );
 
-  const x = upload(root, xs, { ...matrix(m, inF), dtype });
+  const x = upload(root, xs, [m, inF], dtype);
   const got = await toArray(model.fused.forward(x), ex);
 
   // A float weight in an f16 model is stored rounded to f16.
@@ -603,7 +602,7 @@ async function checkRoutedLinear(
         ],
   );
 
-  const x = upload(root, xs, { ...matrix(m, inF), dtype });
+  const x = upload(root, xs, [m, inF], dtype);
   const idx = upload(root, Float32Array.from(pick), [m, 1]);
   const got = await toArray(model.routed.forward(x, idx), ex);
 
@@ -756,7 +755,7 @@ async function checkQuantizedConv(c: ConvCase, bits: 4 | 8, dtype: 'f32' | 'f16'
     onTestFinished(() => layer.dispose());
     await layer.loadStateDict(sd, { root });
     if (quantized) expect(layer.weight.shape.dtype).toBe(c.float ? dtype : 'quantW');
-    return toArray(layer.forward(upload(root, xs, { ...matrix(tIn, cIn), dtype })), ex);
+    return toArray(layer.forward(upload(root, xs, [tIn, cIn], dtype)), ex);
   };
   const file = quantFile(bits, groupSize, {
     weight: { ints, scales: [...scales], shape: [rows, cols] },

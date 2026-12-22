@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { matmul, type MatmulOpts } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../../src/core/graph/value.ts';
 import { MAX_WORKGROUPS_PER_DIM } from '../../../../src/core/kernels/common.ts';
 import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../../gpu.ts';
 import { ACTIVATION_REF, EPILOGUES, type Epilogue } from './checkMatmul.ts';
@@ -25,7 +25,7 @@ interface Case extends Epilogue {
 async function checkQuantMatmul(c: Case) {
   const { m, k, n, bits, groupSize, dtype = 'f32', experts = 1, expert = 0 } = c;
   const round = dtype === 'f16' ? roundF16 : (v: Float32Array) => v;
-  const meta = (rows: number, cols: number) => ({ ...matrix(rows, cols), dtype });
+  const meta = (rows: number, cols: number) => shapeMeta([rows, cols], dtype);
   const weight = randomQuantWeight(root, { experts, k, n, bits, groupSize }, 2);
   const a = round(randomF32(m * k, 1));
   const bias = c.bias ? round(randomF32(n, 3)) : undefined;
@@ -240,7 +240,7 @@ describe('matmulQuantW kernel', () => {
   it('refuses an f16 input on one expert', (ctx) => {
     requireFeature(ctx, root, 'shader-f16');
     const weight = randomQuantWeight(root, fused, 2);
-    const a = upload(root, new Float32Array(16), { ...matrix(2, 8), dtype: 'f16' });
+    const a = upload(root, new Float32Array(16), [2, 8], 'f16');
     const scales = upload(root, weight.scales, [4, 8]);
     expect(() => matmul(a, weight.w, { scales, bits: 8, groupSize: 4 })).toThrow(
       /an f16 input or an epilogue on a quantW weight needs the whole weight/,

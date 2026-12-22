@@ -24,7 +24,7 @@ import {
   slice,
   snake,
 } from '../graph/ops.ts';
-import { matrix, type Value } from '../graph/value.ts';
+import type { Value } from '../graph/value.ts';
 import { matmulQuantTiledEligible } from '../kernels/matmul/matmulQuantTiled.ts';
 import {
   convToTapMajor,
@@ -71,7 +71,7 @@ export class Embedding extends Module<[readonly number[] | Value], Value> {
             dtype: 'f32', // FIXME: this is heresy, the underlying data can be other type and this is just so that the loader counts bytes properly
             dims: [numEmbeddings, embeddingDim],
           })
-        : new Parameter(matrix(numEmbeddings, embeddingDim));
+        : new Parameter([numEmbeddings, embeddingDim]);
   }
   override transformStateDict(sd: LazyStateDict, prefix: string): void {
     const name = prefix ? `${prefix}.weight` : 'weight';
@@ -244,7 +244,7 @@ export class Linear extends Module {
     opts: { bias?: boolean; activation?: SlotAct } = {},
   ) {
     super();
-    this.weight = new Parameter(matrix(inFeatures, outFeatures));
+    this.weight = new Parameter([inFeatures, outFeatures]);
     this.activation = opts.activation;
     this.bias =
       opts.bias === false
@@ -522,8 +522,8 @@ export class RoutedLinear extends Module<[Value, Value], Value> {
     }
     for (const part of parts) FUSED_INTO.set(part, this);
     const { inFeatures, outFeatures } = first;
-    this._weight = new Parameter(matrix(parts.length * inFeatures, outFeatures));
-    this._bias = new Parameter(matrix(parts.length, outFeatures));
+    this._weight = new Parameter([parts.length * inFeatures, outFeatures]);
+    this._bias = new Parameter([parts.length, outFeatures]);
   }
   override *storageParameters(prefix = ''): Generator<readonly [string, Parameter]> {
     for (const [name, p] of [
@@ -688,7 +688,7 @@ export class Conv1d extends Module {
       }
     }
     const rows = kernelSize * (inChannels / this.groups);
-    this.weight = new Parameter(matrix(rows, outChannels));
+    this.weight = new Parameter([rows, outChannels]);
     this.bias =
       opts.bias === false
         ? undefined
@@ -878,7 +878,7 @@ export class ConvTranspose1d extends Module {
     this.stride = stride;
     this.padding = padding;
     this.outputPadding = outputPadding;
-    this.weight = new Parameter(matrix(this.taps * inChannels, stride * outChannels));
+    this.weight = new Parameter([this.taps * inChannels, stride * outChannels]);
     this.bias =
       opts.bias === false
         ? undefined

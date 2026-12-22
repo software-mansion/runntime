@@ -33,7 +33,7 @@ import {
   tensor,
   transpose,
   writeRows,
-  materialized,
+  type LazyStateDict,
   type Value,
 } from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
@@ -419,8 +419,9 @@ export class VersorMT extends nn.Module {
 
 /** The buffer of a materialized `cache` seen as [rows, cols]. */
 function materializedRows(cache: Value, rows: number, cols: number): Value {
-  return materialized(
-    { elems: rows * cols, dtype: cache.shape.dtype, dims: [rows, cols] },
-    cache.buffer,
-  );
+  return tensor(cache.buffer, {
+    elems: rows * cols,
+    dtype: cache.shape.dtype,
+    dims: [rows, cols],
+  });
 }

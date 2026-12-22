@@ -282,12 +282,9 @@ function convTranspose2d(name: string, cIn: number, cOut: number, hw: number): A
       const x = version.upload(version.rand(cIn * hw * hw), chw(cIn, hw, hw, 'f16'));
       const bits = version.lib.f32ArrayToF16Bits(version.rand(cIn * cOut * k * k)).data;
       const w = version.freeAfterCase(
-        version.lib.materialized(
+        version.lib.gpuUpload(version.root)(
+          version.lib.permuteConvTransposeF16(bits, cIn, cOut, k),
           { elems: cOut * k * k * cIn, dtype: 'f16', dims: [cOut * k * k, cIn] },
-          version.lib.uploadF16(
-            version.root,
-            version.lib.permuteConvTransposeF16(bits, cIn, cOut, k),
-          ),
         ),
       );
       const bias = version.upload(version.rand(cOut), { elems: cOut, dtype: 'f16', dims: [cOut] });

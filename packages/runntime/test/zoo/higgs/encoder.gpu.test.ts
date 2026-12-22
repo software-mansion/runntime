@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
 import { toArray } from '../../../src/core/gpu/eval.ts';
-import { matrix } from '../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../src/core/graph/value.ts';
 import {
   bufferSource,
   fromSafetensors,
@@ -66,7 +66,7 @@ describe('HiggsEncoder on the GPU', () => {
       }
     }
     const y = enc.semantic_model.encoder.pos_conv_embed.forward(upload(root, x, [t, hidden]));
-    expect(y.shape).toEqual(matrix(t, hidden));
+    expect(y.shape).toEqual(shapeMeta([t, hidden]));
     expectClose(await toArray(y, ex), want, { atol: 1e-5, rtol: 1e-4 });
   });
 
@@ -131,7 +131,7 @@ describe('HiggsEncoder on the GPU', () => {
       residual = residual.map((v, i) => v - quantized[i]!);
     }
     const y = enc.quantizer.forward(upload(root, x, [t, hidden]));
-    expect(y.shape).toEqual(matrix(t, codebooks));
+    expect(y.shape).toEqual(shapeMeta([t, codebooks]));
     expect(Int32Array.from(await toArray(y, ex))).toEqual(want);
   });
 });

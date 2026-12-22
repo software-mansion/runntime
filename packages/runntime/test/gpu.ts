@@ -99,8 +99,9 @@ export function upload(
   root: TgpuRoot,
   data: Float32Array,
   shape: readonly number[] | ValueMeta,
+  dtype?: 'f32' | 'f16',
 ): Value {
-  const value = tensor(root, data, shape);
+  const value = tensor(root, data, shape, dtype);
   onTestFinished(() => value.dispose());
   return value;
 }

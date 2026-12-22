@@ -29,8 +29,7 @@ import {
   tanh,
   writeRows,
 } from '../../../src/core/graph/ops.ts';
-import { matrix, type Value } from '../../../src/core/graph/value.ts';
-import { ATTN_DECODE_CHUNK } from '../../../src/core/kernels/attention/attnDecode.ts';
+import { type Value } from '../../../src/core/graph/value.ts';
 import type { F32Buffer } from '../../../src/core/kernels/common.ts';
 import {
   buffersSince,
@@ -306,7 +305,7 @@ function ref(x: Float32Array, rows: number): Float64Array {
 
 /** (x · a) · b on the GPU. x · a is a pooled intermediate. */
 function forward(x: Value): Value {
-  return matmul(matmul(x, upload(root, a, matrix(K, K))), upload(root, b, matrix(K, K)));
+  return matmul(matmul(x, upload(root, a, [K, K])), upload(root, b, [K, K]));
 }
 
 function freshExecutor() {
@@ -326,7 +325,7 @@ describe('gpuExecutor trim', () => {
     const ex = freshExecutor();
     for (const [i, rows] of lengths.entries()) {
       const x = randomF32(rows * K, 10 + i);
-      const got = await toArray(forward(upload(root, x, matrix(rows, K))), ex);
+      const got = await toArray(forward(upload(root, x, [rows, K])), ex);
       ex.trim();
       expectClose(got, ref(x, rows));
     }
@@ -335,7 +334,7 @@ describe('gpuExecutor trim', () => {
   it('does nothing once captured, so the replay keeps its buffers', async () => {
     const ex = freshExecutor();
     const rows = 4;
-    const x = upload(root, randomF32(rows * K, 20), matrix(rows, K));
+    const x = upload(root, randomF32(rows * K, 20), [rows, K]);
     const { targets: y, replay } = ex.captureFrame(() => {
       const y = forward(x);
       evalValues([y], ex);
@@ -418,9 +417,9 @@ describe('gpuExecutor after an eval that throws', () => {
     const ex = freshExecutor();
     const rows = 4;
     const data = randomF32(rows * K, 30);
-    const x = upload(root, data, matrix(rows, K));
-    const weights = [upload(root, a, matrix(K, K)), upload(root, b, matrix(K, K))] as const;
-    const wide = upload(root, randomF32(K * 4 * K, 31), matrix(K, 4 * K));
+    const x = upload(root, data, [rows, K]);
+    const weights = [upload(root, a, [K, K]), upload(root, b, [K, K])] as const;
+    const wide = upload(root, randomF32(K * 4 * K, 31), [K, 4 * K]);
     const run = async () => {
       const y = matmul(matmul(x, weights[0]), weights[1]);
       const got = await toArray(y, ex);
@@ -438,7 +437,7 @@ describe('gpuExecutor after an eval that throws', () => {
     });
     Object.defineProperty(root.device, 'limits', { value: limits, configurable: true });
     onTestFinished(() => void Reflect.deleteProperty(root.device, 'limits'));
-    const input = tensor(root, data, matrix(rows, K));
+    const input = tensor(root, data, [rows, K]);
     expect(() => evalValues([matmul(matmul(input, weights[0]), wide)], ex)).toThrow(
       'maxStorageBufferBindingSize',
     );

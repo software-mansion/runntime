@@ -52,7 +52,7 @@ export {
 export { classScore, classScoreList, createSoftmaxTopK } from './kernels/reduce/softmaxTopK.ts';
 // --- Eager runtime ---
 import './graph/methods.ts'; // attaches the torch-style method forms to Value
-export { Value, c4of, elemBytes, hwc4Meta, materialized, matrix, tensor3d } from './graph/value.ts';
+export { Value, c4of, elemBytes, hwc4Meta } from './graph/value.ts';
 export type { EagerDtype, GpuBufferRef, ValueMeta } from './graph/value.ts';
 export {
   type ConvAct,

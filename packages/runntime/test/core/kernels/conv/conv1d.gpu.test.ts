@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { conv1d, type SlotAct } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../../src/core/graph/value.ts';
 import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../../gpu.ts';
 import { ACTIVATION_REF } from '../matmul/checkMatmul.ts';
 import { randomQuantWeight, type ScaleIndex } from '../matmul/quantW.ts';
@@ -48,7 +48,7 @@ async function checkConv1d(c: Case, dtype: 'f32' | 'f16') {
   const x = round(randomF32(c.tIn * c.cIn, 1));
   const w = round(randomF32(c.kernelSize * c.cIn * c.cOut, 2));
   const bias = c.bias ? round(randomF32(c.cOut, 3)) : undefined;
-  const meta = (rows: number, cols: number) => ({ ...matrix(rows, cols), dtype });
+  const meta = (rows: number, cols: number) => shapeMeta([rows, cols], dtype);
   const got = await toArray(
     conv1d(
       upload(root, x, meta(c.tIn, c.cIn)),
@@ -110,7 +110,7 @@ function convScaleIndex(c: QuantCase): ScaleIndex {
 async function checkQuantConv1d(c: QuantCase, dtype: 'f32' | 'f16') {
   const { cIn, cOut, kernelSize, bits, groupSize } = c;
   const round = dtype === 'f16' ? roundF16 : (v: Float32Array) => v;
-  const meta = (rows: number, cols: number) => ({ ...matrix(rows, cols), dtype });
+  const meta = (rows: number, cols: number) => shapeMeta([rows, cols], dtype);
   const k = kernelSize * cIn;
   const scaleIndex = convScaleIndex(c);
   const weight = randomQuantWeight(
@@ -569,7 +569,7 @@ describe('conv1d kernel', () => {
   it('refuses a weight in another dtype', (ctx) => {
     requireFeature(ctx, root, 'shader-f16');
     const x = upload(root, new Float32Array(10), [5, 2]);
-    const w = upload(root, new Float32Array(24), { ...matrix(6, 4), dtype: 'f16' });
+    const w = upload(root, new Float32Array(24), [6, 4], 'f16');
     expect(() => conv1d(x, w, base)).toThrow(/weight dtype f16 must match the input's f32/);
   });
 });

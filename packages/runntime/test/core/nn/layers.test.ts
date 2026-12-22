@@ -1,12 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ACT_CODE } from '../../../src/core/graph/ops/shared.ts';
-import {
-  materialized,
-  pending,
-  type GpuBufferRef,
-  type ValueMeta,
-} from '../../../src/core/graph/value.ts';
+import { pending, type ValueMeta } from '../../../src/core/graph/value.ts';
 import {
   BatchNorm2d,
   Conv1d,
@@ -35,7 +30,7 @@ import {
 } from '../../../src/core/weights/safetensors.ts';
 import { scaleWeight } from '../../../src/core/weights/transforms.ts';
 import { chunksFetched, onceInFileOrder, zeroCheckpoint } from '../../zoo/chunkedLoad.ts';
-import { hwc4Input, input, meta } from '../graph/values.ts';
+import { hwc4Input, input, meta, stubValue } from '../graph/values.ts';
 import {
   checkpoint,
   contents,
@@ -1061,7 +1056,7 @@ describe('FusedLinear', () => {
     const stored = [...model.storageParameters()].map(([, p]) => p);
     const destroys = stored.map((p) => {
       const destroy = vi.fn();
-      p.bind(materialized(p.shape, { destroy } as unknown as GpuBufferRef));
+      p.bind(stubValue(p.shape, { destroy }));
       return destroy;
     });
     expect(() => model.half()).toThrow(/'fused.weight' is already loaded/);

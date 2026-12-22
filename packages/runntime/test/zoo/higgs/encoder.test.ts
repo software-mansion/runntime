@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { matrix, pending, type ValueMeta } from '../../../src/core/graph/value.ts';
+import { pending, shapeMeta, type ValueMeta } from '../../../src/core/graph/value.ts';
 import { Conv1d, FusedLinear, Linear } from '../../../src/core/nn/layers.ts';
 import {
   bufferSource,
@@ -215,7 +215,7 @@ describe('HiggsEncoder', () => {
     await enc.loadStateDict(checkpoint(), {
       upload: (_data, shape: ValueMeta) => pending(shape, 'reshape', []),
     });
-    const input = (n: number) => pending(matrix(n, 1), 'reshape', []);
+    const input = (n: number) => pending(shapeMeta([n, 1]), 'reshape', []);
     expect(() => enc.forward(input(9), input(semantic))).toThrow(
       expect.objectContaining({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(error) }),
     );

@@ -6,13 +6,7 @@ import { RunntimeError } from '../error.ts';
 import type { Executor, Readback } from '../graph/evalCore.ts';
 import { maybeDefaultRoot, supportsF16 } from '../gpu/context.ts';
 import { toArray } from '../gpu/eval.ts';
-import {
-  materialized,
-  shapeMeta,
-  type EagerDtype,
-  type ValueMeta,
-  type Value,
-} from '../graph/value.ts';
+import { shapeMeta, type EagerDtype, type ValueMeta, type Value } from '../graph/value.ts';
 import {
   fromSafetensors,
   memoryStateDict,
@@ -357,5 +351,3 @@ export async function run(
 ): Promise<Float32Array> {
   return toArray(model.forward(x), ex);
 }
-
-export { materialized };

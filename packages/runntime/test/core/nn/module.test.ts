@@ -1,6 +1,6 @@
 import type { TgpuRoot } from 'typegpu';
 import { describe, expect, it, vi } from 'vitest';
-import { materialized, type GpuBufferRef, type Value } from '../../../src/core/graph/value.ts';
+import type { Value } from '../../../src/core/graph/value.ts';
 import {
   Buffer,
   CpuParameter,
@@ -8,7 +8,7 @@ import {
   ModuleList,
   Parameter,
 } from '../../../src/core/nn/module.ts';
-import { input, meta } from '../graph/values.ts';
+import { input, meta, stubValue } from '../graph/values.ts';
 
 const param = (n = 4) => new Parameter(meta([n]));
 
@@ -16,7 +16,7 @@ const param = (n = 4) => new Parameter(meta([n]));
 function uploaded(n = 4) {
   const destroy = vi.fn();
   // Only destroy() is ever called on a parameter's buffer outside a dispatch.
-  const value = materialized(meta([n]), { destroy } as unknown as GpuBufferRef);
+  const value = stubValue(meta([n]), { destroy });
   return { value, destroy };
 }
 

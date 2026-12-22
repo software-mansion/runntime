@@ -5,8 +5,7 @@
 import {
   evalValues,
   gpuExecutor,
-  materialized,
-  tensor3d,
+  tensor,
   uploadF32,
   type Value,
 } from '../../../src/core/internal.ts';
@@ -53,7 +52,7 @@ async function run(
   const executor = gpuExecutor(root);
   const pixels = uploadF32(root, input);
   try {
-    const outputs = forward(materialized(tensor3d(3, size, size), pixels));
+    const outputs = forward(tensor(root, pixels, [3, size, size]));
     const values = executor.readbackManyOnSubmit(outputs);
     evalValues(outputs, executor);
     return await values;

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { topk } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
 import { GRID_Y_STRIDE } from '../../../../src/core/kernels/common.ts';
 import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../../gpu.ts';
 
@@ -47,7 +46,7 @@ describe('topkSelect kernel', () => {
     // sorts, so ties come out the same.
     const scaled = randomF32(rows * cols, 1).map((v) => 4 * v);
     const x = dtype === 'f16' ? roundF16(scaled) : scaled;
-    const got = await toArray(topk(upload(root, x, { ...matrix(rows, cols), dtype }), K), ex);
+    const got = await toArray(topk(upload(root, x, [rows, cols], dtype), K), ex);
     expectClose(got, topkRef(x, rows, cols), { atol: 1e-7, rtol: 1e-5 });
   });
 
