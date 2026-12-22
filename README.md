@@ -24,13 +24,14 @@ It ships as one package, `runntime`, with two entry points:
 
 ## Supported models
 
-The zoo package currently supports 23 models across 10 tasks, each loaded with one function call.
+The zoo package currently supports 24 models across 11 tasks, each loaded with one function call.
 
 | Task                  | Factory                   | Models                                                             |
 | --------------------- | ------------------------- | ------------------------------------------------------------------ |
 | Embedding             | `createEmbedder`          | EmbeddingGemma 2, all-MiniLM-L6-v2                                 |
 | Privacy filter        | `createPrivacyFilter`     | OpenAI privacy-filter (int8)                                       |
 | Translation           | `createTranslation`       | versorMT-EU10                                                      |
+| Text generation       | `createTextGenerator`     | Gemma 4 E2B                                                        |
 | Speech to text        | `createSpeechToText`      | Moonshine tiny / base, streaming tiny, Whisper tiny / base / small |
 | Text to speech        | `createTextToSpeech`      | Reverb-TTS                                                         |
 | Object detection      | `createObjectDetector`    | YOLO26 n / s / m                                                   |
