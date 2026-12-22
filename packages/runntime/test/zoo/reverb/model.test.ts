@@ -6,6 +6,7 @@ import { ReverbModel } from '../../../src/zoo/reverb/model.ts';
 import { input, materializedInput } from '../../core/graph/values.ts';
 import { attentionScales, standInWeights } from '../attentionScales.ts';
 import { chunksFetched, onceInFileOrder, zeroCheckpoint } from '../chunkedLoad.ts';
+import { nodeReading } from '../graphNodes.ts';
 import { ropeLayouts } from '../ropeLayouts.ts';
 import { stackedParts } from '../stackedParts.ts';
 
@@ -84,9 +85,9 @@ describe('ReverbModel', () => {
 
 describe('ReverbModel attention', () => {
   /** The output of every layer for 6 rows. */
-  const forward = () => {
+  const forward = (model = standInWeights(new ReverbModel(cfg))) => {
     const t = 6;
-    return standInWeights(new ReverbModel(cfg)).forward(input([t, hidden]), {
+    return model.forward(input([t, hidden]), {
       cos: input([t, d]),
       sin: input([t, d]),
       cache: layers.map(() => ({
@@ -107,5 +108,18 @@ describe('ReverbModel attention', () => {
     expect(ropeLayouts(forward())).toEqual(
       Array(2 * cfg.layers).fill({ layout: 'half', ropesPerHead: 1 }),
     );
+  });
+
+  // HF's Qwen3 norms each q head by q_norm and each k head by k_norm.
+  it('norms q heads by q_norm and k heads by k_norm', () => {
+    const model = standInWeights(new ReverbModel(cfg));
+    const out = forward(model);
+    for (const { self_attn } of model.llm.layers.items) {
+      const node = nodeReading('rmsNorm', self_attn.q_norm.weight.value, 1, out);
+      expect(node.inputs.at(-1)).toBe(self_attn.k_norm.weight.value);
+      // attrs: group, scale, normScale, qHeads, kvHeads.
+      expect(node.attrs).toEqual([d, 1, 1, cfg.heads, kvHeads]);
+      expect(node.scalar).toBe(cfg.eps);
+    }
   });
 });
