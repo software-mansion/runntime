@@ -284,23 +284,18 @@ export class VersorMT extends nn.Module {
   /** The embeddings uploaded, head_extra written over their rows emptyRows,
    *  then transposed into a buffer of the model's own. */
   private async buildOutTable(root: TgpuRoot): Promise<Value> {
-    const { vocabSize: v, embeddingDim: e, emptyRows } = this.cfg;
+    const { vocabSize: v, embeddingDim: e } = this.cfg;
     const embeddings = this.embeddings.data;
     if (!(embeddings instanceof Float32Array)) {
       throw checkpointMismatch('VersorMT', 'embeddings are bf16, the model reads f16 or f32');
     }
-    const extra = this.head_extra.value;
-    const { dtype } = extra.shape;
+    const { dtype } = this.head_extra.value.shape;
     const shape = { elems: e * v, dtype, dims: [e, v] };
     const table = materialized(shape, createStorageFor(root, shape));
     const rows = tensor(root, embeddings, { elems: v * e, dtype, dims: [v, e] });
     const ex = gpuExecutor(root);
     try {
-      evalValues(
-        emptyRows.map((r, i) => writeRows(rows, slice(extra, 0, i, i + 1), r)),
-        ex,
-      );
-      evalValues([writeRows(table, transpose(rows), 0)], ex);
+      for (const writes of this.outTableWrites(rows, table)) evalValues(writes, ex);
       // Resolves once both submits have run: they read rows.
       await ex.readback(table.buffer, { elems: 2, dtype, dims: [1, 2] });
     } catch (err) {
@@ -311,6 +306,17 @@ export class VersorMT extends nn.Module {
       ex.dispose();
     }
     return table;
+  }
+
+  /** The writes that fill `table` from `rows`, the uploaded embeddings:
+   *  head_extra over the rows emptyRows, then the transpose. Each list needs
+   *  its own submit, since the transpose reads what the first list wrote. */
+  outTableWrites(rows: Value, table: Value): Value[][] {
+    const extra = this.head_extra.value;
+    return [
+      this.cfg.emptyRows.map((r, i) => writeRows(rows, slice(extra, 0, i, i + 1), r)),
+      [writeRows(table, transpose(rows), 0)],
+    ];
   }
 
   /** Frees the output table with the parameters. */
