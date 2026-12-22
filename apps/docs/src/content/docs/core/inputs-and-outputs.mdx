@@ -45,18 +45,18 @@ Many ops also work as methods, so `x.add(1)` is the same as `add(x, 1)`.
 ## From CPU data
 
 `tensor(data, shape)` copies a `Float32Array`, stored row by row, to the GPU. The shape
-is `[rows, columns]`, or one of these for anything else:
+is an array with the size of each dimension:
 
 ```ts twoslash
-import { matrix, tensor, tensor3d } from 'runntime/core';
+import { tensor } from 'runntime/core';
 declare const pixels: Float32Array;
 declare const numbers: Float32Array;
 // ---cut---
 // An image: channels, height, width.
-const image = tensor(pixels, tensor3d(3, 224, 224));
+const image = tensor(pixels, [3, 224, 224]);
 
 // Half precision, half the GPU memory. You still pass a Float32Array.
-const half = tensor(numbers, { ...matrix(128, 384), dtype: 'f16' });
+const half = tensor(numbers, [128, 384], 'f16');
 
 half.shape.dims; // [128, 384]
 half.shape.dtype; // 'f16'
@@ -111,7 +111,7 @@ The buffer must:
 - come from the device the engine runs on;
 - have `STORAGE` usage, and `COPY_SRC` if you read it with `toArray` directly;
 - hold the numbers row by row from byte 0, with no padding, in the `dtype`
-  of the shape. `[rows, columns]` means `f32`;
+  you pass as the last argument, `f32` by default;
 - be at least as large as the shape, in a multiple of 4 bytes. An `f16`
   buffer with an odd count needs room for one more number.
 
