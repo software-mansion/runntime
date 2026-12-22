@@ -190,7 +190,7 @@ export default defineConfig({
                 {
                   label: 'Guides',
                   items: [
-                    { label: 'Values', slug: 'core/values' },
+                    { label: 'Inputs and outputs', slug: 'core/inputs-and-outputs' },
                     { label: 'Exporting weights', slug: 'core/exporting-weights' },
                   ],
                 },
