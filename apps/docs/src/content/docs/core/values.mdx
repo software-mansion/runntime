@@ -44,7 +44,7 @@ Many ops also work as methods, so `x.add(1)` is the same as `add(x, 1)`.
 
 ## From CPU data
 
-`tensor(data, shape)` uploads a `Float32Array`, stored row by row. The shape
+`tensor(data, shape)` copies a `Float32Array`, stored row by row, to the GPU. The shape
 is `[rows, columns]`, or one of these for anything else:
 
 ```ts twoslash
@@ -67,11 +67,12 @@ data must have as many numbers as the shape, or `tensor` throws.
 
 ## From a GPU buffer
 
-When the data is already on the GPU, like the output of your own shader,
-`Value.materialized(shape, buffer)` uses the buffer as is, without a copy:
+When the data is already on the GPU, like the output of your own shader, pass
+the buffer to `tensor` instead. It is used as is, without a copy, and stays
+yours to free:
 
 ```ts twoslash
-import { initRunntime, matmul, matrix, tensor, toArray, Value } from 'runntime/core';
+import { initRunntime, matmul, tensor, toArray } from 'runntime/core';
 import tgpu, { d } from 'typegpu';
 const root = await tgpu.init();
 const engine = initRunntime(root);
@@ -81,7 +82,7 @@ const w = tensor(new Float32Array([0, 1, 1, 0]), [2, 2]);
 const buffer = root.createBuffer(d.arrayOf(d.f32, 4)).$usage('storage');
 
 // 2. Wrap it once.
-const x = Value.materialized(matrix(2, 2), buffer);
+const x = tensor(buffer, [2, 2]);
 
 // 3. Each frame: fill the buffer, here from the CPU, then build and run the work.
 buffer.write([1, 2, 3, 4]);
@@ -93,28 +94,21 @@ engine.releaseValues([y]);
 A result does not follow its inputs. After new data lands in `buffer`, call
 the ops again to get a new `y`.
 
-For a raw `GPUBuffer`, wrap it with TypeGPU first:
-
-```ts twoslash
-import { matrix, Value } from 'runntime/core';
-import tgpu, { d } from 'typegpu';
-const root = await tgpu.init();
-declare const gpuBuffer: GPUBuffer;
-// ---cut---
-const buffer = root.createBuffer(d.arrayOf(d.f32, 4), gpuBuffer).$usage('storage');
-const x = Value.materialized(matrix(2, 2), buffer);
-```
+A raw `GPUBuffer` works the same way: `tensor(gpuBuffer, [2, 2])`.
 
 The buffer must:
 
 - come from the device the engine runs on;
-- have `STORAGE` usage, and `COPY_SRC` to read it with `toArray`;
+- have `STORAGE` usage, and `COPY_SRC` if you read it with `toArray` directly;
 - hold the numbers row by row from byte 0, with no padding, in the `dtype`
-  of the shape. An `f16` buffer with an odd count needs room for one more
-  number.
+  of the shape. `[rows, columns]` means `f32`;
+- be at least as large as the shape, in a multiple of 4 bytes. An `f16`
+  buffer with an odd count needs room for one more number.
 
-The shape is not checked against the buffer, so a wrong one gives wrong
-numbers instead of an error.
+`tensor` throws `INVALID_ARGUMENT` when the size, the `STORAGE` usage or the
+type of a TypeGPU buffer is wrong. It cannot check the device, the order of
+the numbers or the type in a raw `GPUBuffer`. A missing `COPY_SRC` does not
+throw either: `toArray` returns wrong numbers.
 
 ## Read a result on the CPU
 
@@ -125,8 +119,8 @@ not run the work again.
 Image ops like `conv2d` keep images in a layout of their own. Convert the
 result with `toChw(value, 'f32')` before you read it or use its buffer.
 
-To read several results, run them together first, so the work they share
-runs once:
+To read several results that share work, run them together first. Reading
+one frees the steps it was built from, so reading the next would throw:
 
 ```ts twoslash
 import { evalValues, matmul, softmax, tensor, toArray } from 'runntime/core';
@@ -214,8 +208,8 @@ it is freed:
 
 | Value                                         | Free it with                     |
 | --------------------------------------------- | -------------------------------- |
-| from `tensor()`                               | `value.buffer.destroy()`         |
-| from `Value.materialized()`                   | `destroy()` on your own buffer   |
+| `tensor()` from a `Float32Array`              | `value.buffer.destroy()`         |
+| `tensor()` from your buffer                   | `destroy()` on your own buffer   |
 | a result you passed to `toArray`/`evalValues` | `engine.releaseValues([result])` |
 | a step on the way to a result                 | nothing, it is freed for you     |
 
@@ -226,5 +220,8 @@ it is freed:
   last run or pass that does.
 - A released `Value` throws when you use it. A `GPUBuffer` you took from it
   does not, but the next run may overwrite it, so drop it too.
-- Pass only results to `releaseValues`. The engine reuses the buffers it
-  gets, so it would write over your own.
+- Pass only results to `releaseValues`, never a `Value` from `tensor()`. The
+  engine reuses the buffers it gets, so it would write over your own.
+- Ops do not change their inputs, except `writeRows`, which writes into the
+  buffer of its first one. Its result is that same buffer, so do not pass it
+  to `releaseValues` either.
