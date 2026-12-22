@@ -289,6 +289,17 @@ function freshExecutor() {
   return ex;
 }
 
+/** One call of `rows` rows on `ex`, its input freed and its output back in
+ *  the pool. */
+async function call(ex: RunntimeExecutor, weight: Value, rows: number): Promise<void> {
+  const x = tensor(root, randomF32(rows * K, rows), matrix(rows, K));
+  try {
+    await run(ex, matmul(matmul(x, weight), weight));
+  } finally {
+    x.buffer.destroy();
+  }
+}
+
 describe('gpuExecutor trim', () => {
   // Each call trims after it, the way a model with varying input lengths
   // runs. A length unused by the previous call has had its buffers destroyed.
@@ -326,6 +337,42 @@ describe('gpuExecutor trim', () => {
     replay();
     expect(await root.device.popErrorScope()).toBeNull();
     expectClose(await got, ref(next, rows));
+  });
+});
+
+describe('gpuExecutor dims uniforms', () => {
+  it('frees the dims uniforms of every length on dispose', async () => {
+    const weight = upload(root, a, matrix(K, K));
+    // A throwaway executor first: the root keeps the pipelines and one
+    // readback staging buffer, grown to the largest read.
+    const first = gpuExecutor(root);
+    await call(first, weight, 37);
+    first.dispose();
+
+    const before = liveBuffers();
+    const ex = gpuExecutor(root);
+    for (const rows of [29, 31, 37]) await call(ex, weight, rows);
+    ex.dispose();
+    expect(buffersSince(before)).toEqual([]);
+  });
+
+  it('leaves another executor its own through a trim and a dispose', async () => {
+    const other = freshExecutor();
+    const x = randomF32(41 * K, 41);
+    const run41 = async (ex: RunntimeExecutor) => {
+      expectClose(await toArray(forward(upload(root, x, matrix(41, K))), ex), ref(x, 41));
+    };
+    await run41(other);
+
+    const ex = gpuExecutor(root);
+    const weight = upload(root, a, matrix(K, K));
+    for (const rows of [41, 43, 43]) {
+      await call(ex, weight, rows);
+      ex.trim();
+    }
+    await run41(other);
+    ex.dispose();
+    await run41(other);
   });
 });
 

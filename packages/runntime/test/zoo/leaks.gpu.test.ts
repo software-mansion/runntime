@@ -340,12 +340,17 @@ describe.for(CASES)('$name', ({ build, needs, leftOnDispose = [], leftPerCall = 
 
 it('Privacy Filter keeps the buffers of the last length only', async () => {
   const { root } = await gpu();
-  // By size: every call swaps its uploads for ones like them.
-  const liveSizes = () => [...liveBuffers()].map((b) => b.size).sort((x, y) => x - y);
-  // A throwaway run of every length first: the device keeps the dims
-  // uniforms of each for good.
+  // By size: every call swaps its uploads for ones like them. Without the
+  // dims uniforms, which the runner keeps of every length until dispose.
+  const liveSizes = () =>
+    [...liveBuffers()]
+      .filter((b) => (b.usage & GPUBufferUsage.UNIFORM) === 0)
+      .map((b) => b.size)
+      .sort((x, y) => x - y);
+  // A throwaway run of the longest length first: the root keeps one readback
+  // staging buffer, grown to the largest read.
   const throwaway = tinyPrivacyFilter(root);
-  for (const length of [5, 9, 17]) await throwaway.call(length);
+  await throwaway.call(17);
   throwaway.dispose();
 
   const runner = tinyPrivacyFilter(root);

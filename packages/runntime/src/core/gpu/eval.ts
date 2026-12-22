@@ -13,6 +13,7 @@ import {
 } from '../kernels/common.ts';
 import { checkBindable, createStorageFor, readbackShape, readbackShapes } from './buffers.ts';
 import { BufferPool } from './bufferPool.ts';
+import { uniformOwner } from './dispatchCache.ts';
 import { elemFor } from '../kernels/elem.ts';
 import {
   type DispatchExtras,
@@ -65,7 +66,10 @@ export interface TrimExecutor {
   /** Destroys the free pooled buffers of every size no eval has used since
    *  the last trim. A model whose input length varies calls it after each
    *  call, or its pool keeps a set of buffers for every length it has seen.
-   *  Does nothing once captured: the replay owns the pool's buffers. */
+   *  An executor with more dims uniforms than its limit also destroys the
+   *  ones its last call did not ask for. Does nothing once captured, where
+   *  the replay owns the pool's buffers, or while a submit waits for its
+   *  pipelines. */
   trim(): void;
 }
 
@@ -162,6 +166,8 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
   };
   /** Memo key to the handles a dispatch encoded. */
   const handleCache = new Map<string, KernelHandle[]>();
+  /** The dims uniforms the handles of this executor bind. */
+  const uniforms = uniformOwner();
   /** Dummies and scratches, destroyed with the executor. A replaced scratch
    *  stays here: memoized handles may still bind it. */
   const owned: { destroy(): void }[] = [];
@@ -323,7 +329,7 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
       return pool.acquire(shape);
     },
     releaseOutput: (buffer, shape) => pool.release(buffer, shape),
-    // Forgets every handle, dummy and scratch it destroys, so a later
+    // Forgets every handle, uniform, dummy and scratch it destroys, so a later
     // dispatch makes fresh ones instead of binding a destroyed buffer. A
     // captured executor can eval and capture again; its old replays throw.
     dispose: () => {
@@ -332,13 +338,22 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
       pool.dispose();
       for (const b of owned.splice(0)) b.destroy();
       handleCache.clear();
+      uniforms.destroy();
       scratches.clear();
       dummyF32 = undefined;
       dummyF16 = undefined;
     },
     trim: () => {
-      // Memoized handles bind the destroyed buffers.
-      if (!frozen && pool.trim()) handleCache.clear();
+      // A submit waiting for its pipelines binds what a trim would destroy.
+      if (frozen || deferred !== undefined) return;
+      uniforms.sweep();
+      // Memoized handles bind the destroyed buffers, and the uniforms a
+      // full owner is to drop. The next call takes back the uniforms it
+      // still asks for.
+      if (pool.trim() || uniforms.full()) {
+        handleCache.clear();
+        uniforms.retire();
+      }
     },
     /** Queues one node's kernel handles. Nothing runs until submit(). */
     dispatch: (node, inputs, out, extras) => {
@@ -353,7 +368,9 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
         handles.push(...cached);
         return;
       }
-      const encoded = spec.encode({ node, attrs, cfg, pipeline, inputs, out, extras, ctx });
+      const encoded = uniforms.owning(() =>
+        spec.encode({ node, attrs, cfg, pipeline, inputs, out, extras, ctx }),
+      );
       handles.push(...encoded);
       if (key !== undefined) handleCache.set(key, encoded);
     },
@@ -380,29 +397,33 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
         const [, h, w] = srcShape.dims! as number[];
         const pElems = h! * w!;
         handles.push(
-          copyChHwc4Handle(
-            root,
-            pipelineFor(root, concatChannelsHwc4Spec, 'f16', undefined),
-            {
-              pElems,
-              srcC4: srcShape.elems / (4 * pElems),
-              dstC4: dstShape.elems / (4 * pElems),
-              srcOffB: 0,
-              dstOffB: dstBase / (4 * pElems),
-              nB: srcShape.elems / (4 * pElems),
-            },
-            { x: narrow(src, 'f16'), out: narrow(dst, 'f16') },
+          uniforms.owning(() =>
+            copyChHwc4Handle(
+              root,
+              pipelineFor(root, concatChannelsHwc4Spec, 'f16', undefined),
+              {
+                pElems,
+                srcC4: srcShape.elems / (4 * pElems),
+                dstC4: dstShape.elems / (4 * pElems),
+                srcOffB: 0,
+                dstOffB: dstBase / (4 * pElems),
+                nB: srcShape.elems / (4 * pElems),
+              },
+              { x: narrow(src, 'f16'), out: narrow(dst, 'f16') },
+            ),
           ),
         );
         return;
       }
       handles.push(
-        sliceRowsHandle(
-          root,
-          pipelineFor(root, reshapeSpec, srcShape.dtype, undefined),
-          { total: srcShape.elems, cols: srcShape.elems, start: 0, outBase: dstBase },
-          { x: narrowFloat(src, srcShape.dtype), out: narrowFloat(dst, srcShape.dtype) },
-          elemFor(srcShape.dtype),
+        uniforms.owning(() =>
+          sliceRowsHandle(
+            root,
+            pipelineFor(root, reshapeSpec, srcShape.dtype, undefined),
+            { total: srcShape.elems, cols: srcShape.elems, start: 0, outBase: dstBase },
+            { x: narrowFloat(src, srcShape.dtype), out: narrowFloat(dst, srcShape.dtype) },
+            elemFor(srcShape.dtype),
+          ),
         ),
       );
     },
