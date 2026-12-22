@@ -192,7 +192,8 @@ export class Value {
    *  of a `tensor(Float32Array)` is destroyed, and a result's goes back to
    *  the executor that computed it. A buffer you passed to `tensor()` stays
    *  yours to destroy. A `writeRows` result shares the buffer of its `dst`,
-   *  which stays usable.
+   *  which stays usable. An eval or toArray() started before this still
+   *  runs to its end, awaited or not.
    *
    *  Every later use of the Value throws RESOURCE_DISPOSED. A second call does
    *  nothing. */

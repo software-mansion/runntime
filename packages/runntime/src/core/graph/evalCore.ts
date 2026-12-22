@@ -18,6 +18,10 @@ export interface DispatchExtras {
 export interface Executor {
   acquireOutput(shape: ValueMeta): GpuBufferRef;
   releaseOutput(buffer: GpuBufferRef, shape: ValueMeta): void;
+  /** releaseOutput() for a target's dispose(), when a submit that has not run
+   *  yet may still read the buffer. An executor without it uses
+   *  releaseOutput(). */
+  releaseTarget?(buffer: GpuBufferRef, shape: ValueMeta): void;
   dispatch(
     node: Value,
     inputs: readonly GpuBufferRef[],
@@ -214,7 +218,10 @@ export function evalValues(targets: readonly Value[], ex: Executor): void {
   const setOutput = (v: Value, buf: GpuBufferRef): void =>
     v.setMaterialized(
       buf,
-      ownedElsewhere.has(v) ? undefined : () => ex.releaseOutput(buf, v.shape),
+      ownedElsewhere.has(v)
+        ? undefined
+        : () =>
+            ex.releaseTarget ? ex.releaseTarget(buf, v.shape) : ex.releaseOutput(buf, v.shape),
     );
 
   const dispatchNode = (v: Value, i: number): void => {

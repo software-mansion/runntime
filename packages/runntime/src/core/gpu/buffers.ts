@@ -11,6 +11,7 @@ import {
 } from '../graph/value.ts';
 import { f16ToF32, f32ArrayToF16Bits } from '../weights/convert.ts';
 import { RunntimeError } from '../error.ts';
+import { afterWaitingSubmits } from './asyncCompile.ts';
 import { defaultRoot } from './context.ts';
 
 /** Raw upload and readback utilities. Uploads go through `queue.writeBuffer`
@@ -128,14 +129,19 @@ export function tensor(
   // The meta decides the buffer: an f32 buffer under an f16 label would read
   // as garbage in every kernel.
   if (meta.dtype === 'f16') {
-    const buffer = uploadF16(root, f32ArrayToF16Bits(data).data);
-    return materialized(meta, buffer, () => buffer.destroy());
+    return uploadedValue(root, meta, uploadF16(root, f32ArrayToF16Bits(data).data));
   }
   if (meta.dtype !== 'f32') {
     throw new Error(`tensor: cannot build a '${meta.dtype}' tensor from f32 data`);
   }
-  const buffer = uploadF32(root, data);
-  return materialized(meta, buffer, () => buffer.destroy());
+  return uploadedValue(root, meta, uploadF32(root, data));
+}
+
+/** A Value over an uploaded buffer, which its dispose() destroys. */
+export function uploadedValue(root: TgpuRoot, shape: ValueMeta, buffer: GpuBufferRef): Value {
+  return materialized(shape, buffer, () =>
+    afterWaitingSubmits(root.device, () => buffer.destroy()),
+  );
 }
 
 /** A Value over the caller's buffer, once the buffer is known to fit `meta`. */

@@ -13,6 +13,8 @@ interface Pipeline {
 let enabled = true;
 /** Warm-ups running on each device. */
 const warmUps = new WeakMap<GPUDevice, number>();
+/** Submits waiting for compilePipelines() on each device. */
+const waitingSubmits = new WeakMap<GPUDevice, Set<Promise<void>>>();
 /** Pipelines compilePipelines() has compiled. */
 const compiled = new WeakSet<object>();
 /** Pipelines compilePipelines() is compiling. */
@@ -55,6 +57,25 @@ export function needsAsyncCompile(
 ): boolean {
   if ((warmUps.get(device) ?? 0) > 0) return handles.some((h) => !compiled.has(h.pipeline));
   return compiling.size > 0 && handles.some((h) => compiling.has(h.pipeline));
+}
+
+/** Makes afterWaitingSubmits() wait for `submit`, which settles once the
+ *  submit has run or failed. */
+export function trackWaitingSubmit(device: GPUDevice, submit: Promise<void>): void {
+  const submits = waitingSubmits.get(device) ?? new Set();
+  waitingSubmits.set(device, submits);
+  submits.add(submit);
+  const settle = () => submits.delete(submit);
+  submit.then(settle, settle);
+}
+
+/** Runs `free` once every submit now waiting on `device`, of any executor,
+ *  has run: one of them may use the buffer it frees. Runs it at once when
+ *  none waits. */
+export function afterWaitingSubmits(device: GPUDevice, free: () => void): void {
+  const submits = waitingSubmits.get(device);
+  if (submits === undefined || submits.size === 0) free();
+  else void Promise.allSettled(submits).then(free);
 }
 
 async function compile(pipeline: Pipeline): Promise<void> {

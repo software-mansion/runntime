@@ -569,6 +569,43 @@ describe('gpuExecutor in a warm-up', () => {
     expect(blocking).not.toHaveBeenCalled();
   });
 
+  // Each disposes a Value while the submit that uses it still waits for
+  // matmul to compile.
+  it('reads a result disposed right after toArray()', async () => {
+    const { device, ex, a, b } = await freshDevice();
+    await withAsyncCompile(device, async () => {
+      const y = matmul(a, b);
+      const got = toArray(y, ex);
+      y.dispose();
+      expectClose(await got, PRODUCT);
+    });
+  });
+
+  it('destroys a disposed tensor() input once the eval that reads it has run', async () => {
+    const { root, device, ex, a, b } = await freshDevice();
+    const buffer = root.unwrap(a.buffer);
+    await withAsyncCompile(device, async () => {
+      const y = matmul(a, b);
+      evalValues([y], ex);
+      a.dispose();
+      expect(liveBuffers()).toContain(buffer);
+      expectClose(await toArray(y, ex), PRODUCT);
+    });
+    expect(liveBuffers()).not.toContain(buffer);
+  });
+
+  it('keeps a disposed result for the eval of another executor that reads it', async () => {
+    const { root, device, ex, a, b } = await freshDevice();
+    const other = gpuExecutor(root);
+    const x = mul(a, 1);
+    evalValues([x], ex);
+    const got = withAsyncCompile(device, () => toArray(matmul(x, b), other));
+    x.dispose();
+    // Runs at once, and must not write into the buffer of x.
+    evalValues([mul(a, 0)], ex);
+    expectClose(await got, PRODUCT);
+  });
+
   it('rejects with EXECUTION_FAILED when a pipeline does not compile, then runs again', async () => {
     const { device, ex, a, b, async } = await freshDevice();
     async.mockRejectedValueOnce(new Error('bad shader'));

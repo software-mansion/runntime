@@ -161,8 +161,9 @@ async function measure(
     const yB = callB();
     const outA = await readOut(libA as Lib, yA, gpu.executors[0]);
     const outB = await readOut(libB, yB, gpu.executors[1]);
-    gpu.executors[0].releaseOutput(yA.buffer, yA.shape);
-    gpu.executors[1].releaseOutput(yB.buffer, yB.shape);
+    // An hwc4 output was an intermediate of readOut()'s eval, which released it.
+    if (yA.state === 'materialized') gpu.executors[0].releaseOutput(yA.buffer, yA.shape);
+    if (yB.state === 'materialized') gpu.executors[1].releaseOutput(yB.buffer, yB.shape);
     const outBytes = yB.shape.elems * (yB.shape.dtype === 'f16' ? 2 : 4);
 
     // Apple GPUs idle at a low clock and ramp up only under sustained load,

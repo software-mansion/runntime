@@ -25,8 +25,13 @@ import {
 import type { GpuPerfSink, GpuSubmitTiming } from './perf.ts';
 import { encodePass } from './encode.ts';
 import { encodeTimed, type KernelTiming, profileHandles } from './timing.ts';
-import { type PendingReadback, ReadbackQueue } from './readbackQueue.ts';
-import { compilePipelines, needsAsyncCompile } from './asyncCompile.ts';
+import { type ReadyReadback, ReadbackQueue } from './readbackQueue.ts';
+import {
+  afterWaitingSubmits,
+  compilePipelines,
+  needsAsyncCompile,
+  trackWaitingSubmit,
+} from './asyncCompile.ts';
 import type { GpuBufferRef, Value } from '../graph/value.ts';
 import { defaultRoot, executorPerRoot, setDefaultRoot } from './context.ts';
 import { copyChHwc4Handle } from '../kernels/conv/hwc4.ts';
@@ -210,7 +215,7 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
    *  deferred submit has run. A failure rejects the readback queued for it. */
   const submitWhenCompiled = (
     batch: readonly KernelHandle[],
-    submit: (rb: PendingReadback | undefined) => void,
+    submit: (rb: ReadyReadback | undefined) => void,
   ): void => {
     const rb = readbacks.take();
     const earlier = deferred;
@@ -225,12 +230,13 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
     };
     const tail = run();
     deferred = tail;
+    trackWaitingSubmit(root.device, tail);
     const settle = () => {
       if (deferred === tail) deferred = undefined;
     };
     tail.then(settle, settle);
   };
-  const submitBatch = (batch: readonly KernelHandle[], rb?: PendingReadback): void => {
+  const submitBatch = (batch: readonly KernelHandle[], rb?: ReadyReadback): void => {
     let readTiming: (() => Promise<GpuSubmitTiming>) | undefined;
     readbacks.submit((encoder) => {
       if (perf !== undefined && canTime) {
@@ -303,7 +309,7 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
         ready: deferred ?? Promise.resolve(),
         replay: () => {
           live();
-          const submit = (rb?: PendingReadback) =>
+          const submit = (rb?: ReadyReadback) =>
             readbacks.submit((encoder) => encodePass(encoder, recorded), rb);
           if (mustDefer(recorded)) submitWhenCompiled(recorded, submit);
           else submit();
@@ -327,6 +333,10 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
       return pool.acquire(shape);
     },
     releaseOutput: (buffer, shape) => pool.release(buffer, shape),
+    // Another executor's waiting submit may read the buffer, and a submit of
+    // this one that runs before it would write into the reused buffer.
+    releaseTarget: (buffer, shape) =>
+      afterWaitingSubmits(root.device, () => pool.release(buffer, shape)),
     // Forgets every handle, dummy and scratch it destroys, so a later
     // dispatch makes fresh ones instead of binding a destroyed buffer. A
     // captured executor can eval and capture again; its old replays throw.
