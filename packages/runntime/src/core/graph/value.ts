@@ -39,6 +39,20 @@ export function hwc4Meta(c: number, h: number, w: number, dtype: 'f32' | 'f16' =
   return { elems: h * w * c4of(c) * 4, dtype, dims: [c, h, w], layout: 'hwc4' };
 }
 
+/** The ValueMeta of a shape argument: its dims, row-major and f32 unless
+ *  `dtype` says otherwise, or a ValueMeta with its dtype replaced by `dtype`. */
+export function shapeMeta(shape: readonly number[] | ValueMeta, dtype?: 'f32' | 'f16'): ValueMeta {
+  if ('dtype' in shape) return dtype ? { ...shape, dtype } : shape;
+  // Two negative dims, or fractions, can multiply to the right element count.
+  if (shape.length === 0 || shape.some((n) => !Number.isInteger(n) || n < 0)) {
+    throw new RunntimeError(
+      'INVALID_ARGUMENT',
+      `the shape [${shape.join(', ')}] has to be a list of whole numbers, like [2, 3]`,
+    );
+  }
+  return { elems: shape.reduce((a, b) => a * b, 1), dtype: dtype ?? 'f32', dims: [...shape] };
+}
+
 /** Build a row-major f32 matrix shape. */
 export function matrix(rows: number, cols: number): ValueMeta {
   return { elems: rows * cols, dtype: 'f32', dims: [rows, cols] };

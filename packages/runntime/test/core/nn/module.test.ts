@@ -118,6 +118,16 @@ describe('Module walks', () => {
   });
 });
 
+describe('the shape of a Parameter and a Buffer', () => {
+  it('is the dims for f32, or a ValueMeta', () => {
+    const expected = { elems: 6, dtype: 'f32', dims: [2, 3] };
+    expect(new Parameter([2, 3]).shape).toEqual(expected);
+    expect(new CpuParameter([2, 3]).shape).toEqual(expected);
+    expect(new Buffer(new Float32Array(6), [2, 3]).shape).toEqual(expected);
+    expect(new Parameter(meta([2, 3], 'f16')).shape).toEqual({ ...expected, dtype: 'f16' });
+  });
+});
+
 describe('Parameter', () => {
   it('throws on .value until bound, naming itself', () => {
     const model = new Attention();

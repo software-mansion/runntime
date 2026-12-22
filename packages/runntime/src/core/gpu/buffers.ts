@@ -5,6 +5,7 @@ import {
   elemBytes,
   type GpuBufferRef,
   materialized,
+  shapeMeta,
   type Value,
   type ValueMeta,
 } from '../graph/value.ts';
@@ -112,7 +113,7 @@ export function tensor(...args: unknown[]): Value {
     readonly number[] | ValueMeta,
     ('f32' | 'f16')?,
   ];
-  const meta = tensorMeta(shape, dtype);
+  const meta = shapeMeta(shape, dtype);
   if (!('length' in data)) return wrapBuffer(root, data, meta);
   // Every kernel indexes by the shape, so a count mismatch is a Value whose
   // meta lies about its own buffer.
@@ -135,19 +136,6 @@ export function tensor(...args: unknown[]): Value {
     throw new Error(`tensor: cannot build a '${meta.dtype}' tensor from f32 data`);
   }
   return uploadedValue(root, meta, uploadF32(root, data));
-}
-
-/** The ValueMeta of a tensor() call's `shape` and `dtype`. */
-function tensorMeta(shape: readonly number[] | ValueMeta, dtype?: 'f32' | 'f16'): ValueMeta {
-  if ('dtype' in shape) return dtype ? { ...shape, dtype } : shape;
-  // Two negative dims, or fractions, can multiply to the right element count.
-  if (shape.length === 0 || shape.some((n) => !Number.isInteger(n) || n < 0)) {
-    throw new RunntimeError(
-      'INVALID_ARGUMENT',
-      `tensor: the shape [${shape.join(', ')}] has to be a list of whole numbers, like [2, 3]`,
-    );
-  }
-  return { elems: shape.reduce((a, b) => a * b, 1), dtype: dtype ?? 'f32', dims: [...shape] };
 }
 
 /** A Value over an uploaded buffer, which its dispose() destroys. */

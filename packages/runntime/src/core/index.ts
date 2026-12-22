@@ -4,7 +4,7 @@
 
 // --- Values ---
 import './graph/methods.ts'; // attaches the torch-style method forms to Value
-export { Value, hwc4Meta, matrix, tensor3d } from './graph/value.ts';
+export { Value, hwc4Meta } from './graph/value.ts';
 export type { EagerDtype, ValueMeta } from './graph/value.ts';
 export { tensor } from './gpu/buffers.ts';
 
