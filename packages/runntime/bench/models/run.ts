@@ -1,7 +1,6 @@
 /** The loop of a model benchmark: one engine loaded at a time, one untimed
  *  pass over the inputs, then the timed ones. Pure, so the Node unit tests
  *  cover it. */
-import { messageOf } from '../../src/zoo/errors.ts';
 import {
   benchResultProblems,
   type BenchComparison,
@@ -212,7 +211,8 @@ export async function benchRow<In, Out>(
     // The two fields alone: a result file takes no other.
     return { row: { ...rowName(adapter), values, check: { what, passed } } };
   } catch (error) {
-    const reason = `failed: ${messageOf(error).split('\n')[0]}`;
+    const message = error instanceof Error ? error.message : String(error);
+    const reason = `failed: ${message.split('\n')[0]}`;
     return { row: { ...rowName(adapter), notMeasured: reason }, error };
   }
 }
