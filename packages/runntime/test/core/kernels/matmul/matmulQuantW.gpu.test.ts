@@ -65,7 +65,8 @@ describe('matmulQuantW kernel', () => {
   // whatever m, and any call with K not a multiple of 8. Other calls take
   // matmulQuantTiled. K and groupSize are multiples of 4, N of 4 for int8 and
   // of 8 for int4. A workgroup serves 4 rows × 8 four-column units, with K
-  // split across 16 lanes.
+  // split across 16 slices. One row of a whole int4 weight with 16 scale
+  // groups or more takes the kernel's one-row variant.
   // f16 needs a whole weight with K % 8 == 0, which the op checks.
   const both = ['f32', 'f16'] as const;
   const f32 = ['f32'] as const;
@@ -78,7 +79,9 @@ describe('matmulQuantW kernel', () => {
       { name: 'one 8-row tile', m: 1, k: 8, n: 8, groupSize: 4, dtypes: both },
       { name: 'groups of 8, a partial row block', m: 5, k: 64, n: 24, groupSize: 8, dtypes: both },
       { name: 'a partial block of units', m: 8, k: 96, n: 40, groupSize: 32, dtypes: both },
+      // matmulQuantW: two rows of 20 scale groups
       { name: 'a wide row', m: 2, k: 640, n: 640, groupSize: 32, dtypes: both },
+      // int4: matmulQuantW one row, 32 scale groups; int8: matmulQuantW
       { name: 'an LLM decode row', m: 1, k: 2048, n: 2048, groupSize: 64, dtypes: both },
       // matmulQuantW: one below 48·1024 outputs; the tiled suite has the first above
       {
@@ -126,6 +129,34 @@ describe('matmulQuantW kernel', () => {
     if (dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
     await checkQuantMatmul({ m: 5, k: 64, n: 40, bits, groupSize: 16, dtype, ...epilogue });
   });
+
+  // matmulQuantW one row: m = 1, int4, whole weight, 16 scale groups or more
+  // along K. A slice takes whole groups.
+  it.for((['f32', 'f16'] as const).flatMap((dtype) => EPILOGUES.map((e) => ({ dtype, ...e }))))(
+    '$dtype int4 with $name on one row',
+    async ({ dtype, epilogue }, ctx) => {
+      if (dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
+      // 17 scale groups: one slice takes two.
+      await checkQuantMatmul({ m: 1, k: 544, n: 40, bits: 4, groupSize: 32, dtype, ...epilogue });
+    },
+  );
+
+  it.for([
+    // matmulQuantW one row: a group per slice, then one slice with two
+    { name: '16 scale groups', k: 128, n: 72, groupSize: 8 },
+    { name: '17 scale groups', k: 136, n: 72, groupSize: 8 },
+    { name: 'one partial workgroup', k: 128, n: 8, groupSize: 8 },
+    { name: 'groups of one tile', k: 2048, n: 16, groupSize: 4 },
+    { name: '16 groups of 64 tiles', k: 4096, n: 2048, groupSize: 256 },
+    { name: 'a weight past 2^24 values', k: 4096, n: 8192, groupSize: 32 },
+    // matmulQuantW: one group short of the one-row kernel
+    { name: '15 scale groups', k: 120, n: 72, groupSize: 8 },
+  ])('int4 one row with $name', (c) => checkQuantMatmul({ m: 1, bits: 4, ...c }));
+
+  // matmulQuantW: one expert of a fused weight, also at m = 1
+  it.for([0, 1])('int4 one row of expert %i of 2', (expert) =>
+    checkQuantMatmul({ m: 1, k: 256, n: 16, bits: 4, groupSize: 8, experts: 2, expert }),
+  );
 
   // matmulQuantW: baseRow and scaleBase read one expert of a fused [E·K, N] weight.
   it.for(([8, 4] as const).flatMap((bits) => [0, 1, 2].map((expert) => ({ bits, expert }))))(
