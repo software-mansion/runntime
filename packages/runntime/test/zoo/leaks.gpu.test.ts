@@ -9,6 +9,8 @@ import { tensor } from '../../src/core/gpu/buffers.ts';
 import { gpuExecutor } from '../../src/core/gpu/eval.ts';
 import { encodeAudio } from '../../src/zoo/embeddinggemma2/audioEncoder.ts';
 import { EmbeddingGemma2AudioModel } from '../../src/zoo/embeddinggemma2/audioModel.ts';
+import { createGemma4Generator } from '../../src/zoo/gemma4/generator.ts';
+import { Gemma4Model } from '../../src/zoo/gemma4/model.ts';
 import { REVERB } from '../../src/zoo/reverb/config.ts';
 import { ReverbModel } from '../../src/zoo/reverb/model.ts';
 import { createReverbSpeaker, type Voice } from '../../src/zoo/reverb/speaker.ts';
@@ -26,6 +28,7 @@ import { createTranslator } from '../../src/zoo/versormt/translator.ts';
 import { EagerModel as PrivacyFilterModel } from '../../src/zoo/privacy-filter/model.ts';
 import { buffersSince, gpu, liveBuffers, randomF32, repeated, requireFeature } from '../gpu.ts';
 import { AUDIO as TINY_EMBEDDINGGEMMA2_AUDIO } from './embeddinggemma2/towerCheckpoints.ts';
+import { TINY as TINY_GEMMA4 } from './gemma4/tiny.ts';
 import { CFG as HIGGS_ENCODER_CFG } from './higgs/encoderCheckpoint.ts';
 import { loadRandomWeights } from './randomWeights.ts';
 
@@ -306,6 +309,31 @@ const CASES: LeakCase[] = [
       };
     },
   },
+  {
+    // A prompt longer than the sliding window, then two steps on the context
+    // the generator keeps between calls.
+    name: 'Gemma 4',
+    build(root) {
+      const model = new Gemma4Model(TINY_GEMMA4);
+      loadRandomWeights(model, root);
+      const { hidden, layers, pleDim } = TINY_GEMMA4;
+      const tables = {
+        embed: (id: number) => randomF32(hidden, id + 1),
+        perLayer: (id: number) => randomF32(layers * pleDim, id + 1),
+      };
+      const generator = createGemma4Generator(model, tables, root);
+      return {
+        async call() {
+          const first = await generator.start([2, 5, 9, 8, 7, 6, 5, 4, 3, 2, 1, 10], 2);
+          return generator.next(await generator.next(first));
+        },
+        dispose: () => {
+          generator.dispose();
+          model.dispose();
+        },
+      };
+    },
+  },
 ];
 
 describe.for(CASES)('$name', ({ build, needs, leftOnDispose = [], leftPerCall = [] }) => {
@@ -359,6 +387,59 @@ it('Privacy Filter keeps the buffers of the last length only', async () => {
   } finally {
     runner.dispose();
   }
+});
+
+it('Gemma 4 keeps the buffers of the last prompt length and one context', async () => {
+  const { root } = await gpu();
+  const build = () => {
+    const model = new Gemma4Model(TINY_GEMMA4);
+    loadRandomWeights(model, root);
+    const { hidden, layers, pleDim } = TINY_GEMMA4;
+    const generator = createGemma4Generator(
+      model,
+      {
+        embed: (id) => randomF32(hidden, id + 1),
+        perLayer: (id) => randomF32(layers * pleDim, id + 1),
+      },
+      root,
+    );
+    return {
+      /** A prompt of `length` tokens and two steps, as the runner makes them. */
+      async call(length: number) {
+        const ids = Array.from({ length }, (_, i) => i + 2);
+        await generator.next(await generator.next(await generator.start(ids, 2)));
+        generator.trim();
+      },
+      dispose() {
+        generator.dispose();
+        model.dispose();
+      },
+    };
+  };
+  // Without the dims uniforms: every position has its own.
+  const liveSizes = () =>
+    [...liveBuffers()]
+      .filter((b) => (b.usage & GPUBufferUsage.UNIFORM) === 0)
+      .map((b) => b.size)
+      .sort((x, y) => x - y);
+  const leftSince = (before: ReadonlySet<GPUBuffer>) =>
+    [...liveBuffers()].filter((b) => !before.has(b) && (b.usage & GPUBufferUsage.UNIFORM) === 0);
+  // A throwaway run first: pipelines and the readback staging buffer belong
+  // to the root.
+  const throwaway = build();
+  await throwaway.call(30);
+  throwaway.dispose();
+
+  const before = liveBuffers();
+  const runner = build();
+  // The longer prompt makes a context of its own size, which the shorter
+  // ones after it keep.
+  for (const length of [12, 30, 12, 12]) await runner.call(length);
+  const oneLength = liveSizes();
+  for (const length of [20, 30, 12, 12]) await runner.call(length);
+  expect(liveSizes()).toEqual(oneLength);
+  runner.dispose();
+  expect(leftSince(before)).toEqual([]);
 });
 
 it('versorMT frees a failed translation', async () => {
