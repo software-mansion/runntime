@@ -1,4 +1,4 @@
-import { d } from 'typegpu';
+import { d, isBuffer, isUsableAsStorage } from 'typegpu';
 import type { TgpuRoot } from 'typegpu';
 import type { F16Buffer, F32Buffer, U32Buffer } from '../kernels/common.ts';
 import {
@@ -78,25 +78,34 @@ export function uploadF32(a: TgpuRoot | Float32Array, b?: Float32Array): F32Buff
   return buf;
 }
 
-/** Makes a materialized f32 Value from CPU data — the way to get model input
- *  onto the device. */
-export function tensor(data: Float32Array, shape: readonly [number, number] | ValueMeta): Value;
+/**
+ * Makes a Value from a Float32Array or a GPU buffer.
+ *
+ * @param data A Float32Array is copied to the GPU. A GPU buffer is used without
+ *   a copy and needs STORAGE usage.
+ * @param shape [rows, cols] for f32, or a ValueMeta.
+ */
 export function tensor(
-  root: TgpuRoot,
-  data: Float32Array,
+  data: Float32Array | GpuBufferRef | GPUBuffer,
   shape: readonly [number, number] | ValueMeta,
 ): Value;
 export function tensor(
-  a: TgpuRoot | Float32Array,
-  b: Float32Array | readonly [number, number] | ValueMeta,
+  root: TgpuRoot,
+  data: Float32Array | GpuBufferRef | GPUBuffer,
+  shape: readonly [number, number] | ValueMeta,
+): Value;
+export function tensor(
+  a: TgpuRoot | Float32Array | GpuBufferRef | GPUBuffer,
+  b: Float32Array | GpuBufferRef | GPUBuffer | readonly [number, number] | ValueMeta,
   c?: readonly [number, number] | ValueMeta,
 ): Value {
   const [root, data, shape] = isRoot(a)
-    ? [a, b as Float32Array, c!]
+    ? [a, b as Float32Array | GpuBufferRef | GPUBuffer, c!]
     : [defaultRoot(), a, b as readonly [number, number] | ValueMeta];
   const meta = Array.isArray(shape)
     ? matrix(shape[0] as number, shape[1] as number)
     : (shape as ValueMeta);
+  if (!('length' in data)) return wrapBuffer(root, data, meta);
   // Every kernel indexes by the shape, so a count mismatch is a Value whose
   // meta lies about its own buffer.
   if (data.length !== meta.elems) {
@@ -118,6 +127,50 @@ export function tensor(
     throw new Error(`tensor: cannot build a '${meta.dtype}' tensor from f32 data`);
   }
   return materialized(meta, uploadF32(root, data));
+}
+
+/** A Value over the caller's buffer, once the buffer is known to fit `meta`. */
+function wrapBuffer(root: TgpuRoot, data: GpuBufferRef | GPUBuffer, meta: ValueMeta): Value {
+  const { dtype, elems } = meta;
+  const invalid = (message: string) => new RunntimeError('INVALID_ARGUMENT', `tensor: ${message}`);
+  if (elems === 0) throw invalid('the shape has no elements');
+  if (dtype === 'quantW') {
+    throw invalid("cannot build a 'quantW' tensor from a buffer, use an f32 or f16 shape");
+  }
+  const typed = isBuffer(data);
+  // Optional: from JavaScript the buffer may hold something other than an array.
+  if (typed && data.dataType.elementType?.type !== dtype) {
+    throw invalid(
+      `the buffer holds ${data.dataType} but the shape is ${dtype}, ` +
+        `pass an array of ${dtype} or a shape whose dtype matches the buffer`,
+    );
+  }
+  const raw = typed ? root.unwrap(data) : data;
+  if (!(raw.usage & GPUBufferUsage.STORAGE) || (typed && !isUsableAsStorage(data))) {
+    throw invalid(
+      "the buffer needs STORAGE usage, add GPUBufferUsage.STORAGE or TypeGPU's $usage('storage')",
+    );
+  }
+  const count = dtype === 'f16' ? evenElems(elems) : elems;
+  const bytes = count * elemBytes(dtype);
+  if (raw.size < bytes) {
+    throw invalid(
+      `the buffer holds ${raw.size} bytes but the shape needs ${bytes}` +
+        (count > elems ? ` (${elems} f16 elements and one of padding)` : ''),
+    );
+  }
+  // Kernels bind the whole buffer, and WebGPU binds only multiples of 4 bytes.
+  if (raw.size % 4 !== 0) {
+    throw invalid(`the buffer holds ${raw.size} bytes, make its size a multiple of 4`);
+  }
+  checkBindable(root, raw.size, 'tensor');
+  if (typed) return materialized(meta, data);
+  return materialized(
+    meta,
+    dtype === 'f16'
+      ? (root.createBuffer(d.arrayOf(d.f16, count), raw).$usage('storage') as F16Buffer)
+      : root.createBuffer(d.arrayOf(d.f32, count), raw).$usage('storage'),
+  );
 }
 
 /** Rounded up to even, so the byte size stays a multiple of 4;
@@ -298,6 +351,19 @@ export function shapeSpan(shape: ValueMeta): {
   };
 }
 
+/** Unwraps a buffer to read back. Without COPY_SRC the copy fails and the read
+ *  returns stale numbers. */
+export function readableBuffer(root: TgpuRoot, buffer: GpuBufferRef): GPUBuffer {
+  const raw = root.unwrap(buffer);
+  if (!(raw.usage & GPUBufferUsage.COPY_SRC)) {
+    throw new RunntimeError(
+      'INVALID_ARGUMENT',
+      'toArray: the buffer needs COPY_SRC usage to be read, add GPUBufferUsage.COPY_SRC',
+    );
+  }
+  return raw;
+}
+
 /** Copies one materialized buffer back as f32s, with its own submit. */
 export function readbackShape(
   root: TgpuRoot,
@@ -315,7 +381,7 @@ export function readbackShapes(
   return readbackManySpans(
     root,
     items.map(({ buffer, shape }) => ({
-      buffer: root.unwrap(buffer),
+      buffer: readableBuffer(root, buffer),
       ...shapeSpan(shape),
     })),
   );

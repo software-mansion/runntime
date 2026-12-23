@@ -136,6 +136,13 @@ export interface PendingOp {
   readonly attrs?: readonly number[];
 }
 
+/** Calls Value's private constructor, for materialized() and pending() below. */
+let newValue: (
+  shape: ValueMeta,
+  buffer: GpuBufferRef | undefined,
+  op: PendingOp | undefined,
+) => Value;
+
 /** A tensor as the eager API sees it, and one node of a lazy DAG. Calling ops
  *  only links nodes; reading a result evaluates everything it depends on in one
  *  submit. */
@@ -187,18 +194,8 @@ export class Value {
     this._released = reason;
   }
 
-  static materialized(shape: ValueMeta, buffer: GpuBufferRef): Value {
-    return new Value(shape, buffer, undefined);
-  }
-
-  static pending(
-    shape: ValueMeta,
-    op: OpName,
-    inputs: readonly Value[],
-    scalar?: number,
-    attrs?: readonly number[],
-  ): Value {
-    return new Value(shape, undefined, { op, inputs, scalar, attrs });
+  static {
+    newValue = (shape, buffer, op) => new Value(shape, buffer, op);
   }
 }
 
@@ -228,5 +225,18 @@ export interface Value {
   topk(k: number): Value;
 }
 
-export const materialized = Value.materialized;
-export const pending = Value.pending;
+/** A Value over a buffer that already holds its data. Checks nothing. */
+export function materialized(shape: ValueMeta, buffer: GpuBufferRef): Value {
+  return newValue(shape, buffer, undefined);
+}
+
+/** A Value that `op` computes from `inputs` once it is evaluated. */
+export function pending(
+  shape: ValueMeta,
+  op: OpName,
+  inputs: readonly Value[],
+  scalar?: number,
+  attrs?: readonly number[],
+): Value {
+  return newValue(shape, undefined, { op, inputs, scalar, attrs });
+}
