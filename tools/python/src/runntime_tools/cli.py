@@ -44,6 +44,8 @@ class Options:
     drop: Sequence[str] = ()
     float16: bool = False
     """Store the tensors that stay float as F16."""
+    full_range: bool = False
+    """Let the ints take the lowest value of their range too."""
 
 
 def skip_reason(name: str, tensor: Tensor, options: Options) -> str | None:
@@ -98,7 +100,7 @@ def quantize_checkpoint(source: Path, destination: Path, options: Options) -> li
             continue
         # The format stores a weight as rows: dim 0 by everything else.
         weight = to_float32(tensor).reshape(tensor.shape[0], -1)
-        quantized = quantize(weight, options.bits, options.group_size)
+        quantized = quantize(weight, options.bits, options.group_size, full_range=options.full_range)
         if options.bits == 8:
             tensors[name] = from_array("I8", quantized.ints)
         else:
@@ -160,6 +162,11 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="tensor names to leave out of the output, repeatable",
     )
     command.add_argument("--f16", action="store_true", help="store the tensors that stay float as F16")
+    command.add_argument(
+        "--full-range",
+        action="store_true",
+        help="use the lowest int too (-8 for int4, -128 for int8), for a checkpoint trained on that grid",
+    )
     return parser.parse_args(argv)
 
 
@@ -172,6 +179,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         exclude=args.exclude or DEFAULT_EXCLUDE,
         drop=args.drop,
         float16=args.f16,
+        full_range=args.full_range,
     )
     try:
         report = quantize_checkpoint(args.source, args.destination, options)
