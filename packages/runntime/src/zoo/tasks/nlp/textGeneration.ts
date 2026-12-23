@@ -62,7 +62,8 @@ export interface TextGenerator {
    *  messages in a row, a `maxNewTokens` that is no positive integer, an
    *  `onToken` that is no function, a conversation of more tokens than the
    *  device takes in one buffer, or more tokens with `maxNewTokens` than the
-   *  model's context or the device holds. */
+   *  model's context or the device holds. An error `onToken` throws ends
+   *  the answer, and the call rejects with that error, not wrapped. */
   generate(input: string | readonly ChatMessage[], options?: GenerateOptions): Promise<string>;
   /** Frees the weights and every GPU buffer the runner holds. */
   dispose(): void;
@@ -75,6 +76,13 @@ const EMBED = 'model.language_model.embed_tokens.weight';
 const PER_LAYER = 'model.language_model.embed_tokens_per_layer.weight';
 /** The roles a message may have. */
 const ROLES: readonly string[] = ['system', 'user', 'assistant'];
+
+/** What `onToken` threw, kept apart from an error of the run. */
+class CallbackError extends Error {
+  constructor(override readonly cause: unknown) {
+    super('onToken threw');
+  }
+}
 
 const invalid = (why: string) => new RunntimeError('INVALID_ARGUMENT', `generate: ${why}`);
 
@@ -186,8 +194,10 @@ export async function loadTextGenerator(
       embed = { ...embed, packed: () => packed, scales: () => scales };
       sd.tensors.set(EMBED, embed);
     }
+    const embedRows = await tableRows(embed);
+    throwIfAborted(opts.signal);
     const tables = {
-      embed: await tableRows(embed),
+      embed: embedRows,
       perLayer: await tableRows(perLayer, Math.sqrt(cfg.pleDim)),
     };
 
@@ -243,7 +253,12 @@ export async function loadTextGenerator(
       let text = '';
       const emit = (piece: string) => {
         text += piece;
-        if (piece !== '') onToken?.(piece);
+        if (piece === '' || !onToken) return;
+        try {
+          onToken(piece);
+        } catch (cause) {
+          throw new CallbackError(cause);
+        }
       };
       try {
         // The last token of the answer is not fed back.
@@ -292,7 +307,10 @@ export async function loadTextGenerator(
         }
         const job = queue.then(() => run(ids, maxNewTokens, options ?? {}));
         queue = job.catch(() => undefined);
-        return job.catch(rethrowRunError);
+        return job.catch((err: unknown) => {
+          if (err instanceof CallbackError) throw err.cause;
+          return rethrowRunError(err);
+        });
       },
       dispose() {
         disposed = true;

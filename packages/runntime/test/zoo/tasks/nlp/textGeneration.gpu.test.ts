@@ -4,6 +4,7 @@
  *  argument checks, streaming, overlapping calls and dispose. */
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { bufferSource } from '../../../../src/core/internal.ts';
+import { DEFAULT_CHUNK_BYTES } from '../../../../src/core/weights/safetensors.ts';
 import { Gemma4Model } from '../../../../src/zoo/gemma4/model.ts';
 import {
   loadTextGenerator,
@@ -125,6 +126,23 @@ describe('loadTextGenerator', () => {
     expect(text.length).toBeLessThan(whole.length);
   });
 
+  it('rejects with the error onToken throws, and answers the next call', async () => {
+    const runner = await generator();
+    const whole = await runner.generate('Hi', { maxNewTokens: 8 });
+    const thrown = new Error('from the app');
+    let calls = 0;
+    const call = runner.generate('Hi', {
+      maxNewTokens: 8,
+      onToken: () => {
+        calls++;
+        throw thrown;
+      },
+    });
+    await expect(call).rejects.toBe(thrown);
+    expect(calls).toBe(1);
+    expect(await runner.generate('Hi', { maxNewTokens: 8 })).toBe(whole);
+  });
+
   it('gives no text when the signal is aborted before the call', async () => {
     const runner = await generator();
     const options = { maxNewTokens: 4, signal: AbortSignal.abort() };
@@ -232,6 +250,31 @@ describe('loadTextGenerator', () => {
     const table = TINY.vocab * TINY.layers * TINY.pleDim;
     expect([...totals]).toEqual([4 * (values + table)]);
     expect(last).toBe(4 * (values + table));
+  });
+
+  it('reads no per-layer table after an abort during the read of the other', async () => {
+    // The per-layer table is the file's first 20 MiB and a read fetches a
+    // window of 8 MiB: the embedding table's read begins past the first
+    // window, and only the per-layer table needs that one.
+    const cfg = { ...TINY, pleDim: 1024 };
+    const source = tinyCheckpoint(cfg);
+    const controller = new AbortController();
+    let firstWindowReads = 0;
+    const modelPath = {
+      read(begin: number, end: number) {
+        if (begin < DEFAULT_CHUNK_BYTES) firstWindowReads++;
+        else controller.abort();
+        return source.read(begin, end);
+      },
+    };
+    const load = loadTextGenerator(
+      cfg,
+      { modelPath, tokenizerPath: jsonUrl(tinyTokenizerJson(TINY.vocab, false)), dtype: 'f32' },
+      { warmUp: false, signal: controller.signal },
+    );
+    await expect(load).rejects.toMatchObject({ code: 'LOAD_ABORTED' });
+    // The two reads of the header.
+    expect(firstWindowReads).toBe(2);
   });
 
   // A file that is only a header: the check comes before any tensor is read.
