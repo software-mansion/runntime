@@ -189,7 +189,10 @@ export default defineConfig({
                 { label: 'Getting started', slug: 'core/getting-started' },
                 {
                   label: 'Guides',
-                  items: [{ label: 'Exporting weights', slug: 'core/exporting-weights' }],
+                  items: [
+                    { label: 'Inputs and outputs', slug: 'core/inputs-and-outputs' },
+                    { label: 'Exporting weights', slug: 'core/exporting-weights' },
+                  ],
                 },
               ],
             },

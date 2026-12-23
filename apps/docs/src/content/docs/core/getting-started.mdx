@@ -27,7 +27,15 @@ const w = tensor(new Float32Array([1, 0, 0, 1]), [2, 2]);
 // 3. Build the graph, then run it and read the result.
 const y = add(matmul(x, w), 1);
 console.log(await toArray(y));
+
+// 4. Free the GPU memory.
+y.dispose();
+x.dispose();
+w.dispose();
 ```
+
+[Inputs and outputs](/core/inputs-and-outputs/) shows how to use data that is
+already on the GPU, read results and free memory.
 
 The zoo and core share one engine, so `initRunntime()` from either entry
 point sets up both. The source of every zoo model, in
