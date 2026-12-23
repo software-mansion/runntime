@@ -1,0 +1,204 @@
+---
+title: Text generation
+description: Generate text with a large language model (LLM).
+---
+
+Text generation runs a large language model (LLM): you send a question or
+a whole conversation and the answer comes back piece by piece, as it is
+written. It powers chat assistants, summaries, rewriting and answering
+questions.
+
+`createTextGenerator` runs Google's
+[Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it), with text in
+and text out.
+
+:::note[Model license]
+The Gemma 4 weights have their own license. Read it on their
+[Hugging Face page](https://huggingface.co/google/gemma-4-E2B-it)
+before you ship them.
+:::
+
+## Quick start
+
+```ts twoslash
+import { createTextGenerator, initRunntime, models } from 'runntime/zoo';
+import tgpu from 'typegpu';
+
+// 1. Set up the engine with room for the model's largest weight.
+initRunntime(
+  await tgpu.init({
+    device: {
+      optionalFeatures: ['subgroups', 'shader-f16'],
+      requiredLimits: { maxStorageBufferBindingSize: 2 ** 28 },
+    },
+  }),
+);
+
+// 2. Load the model once. The weights download from the Hugging Face Hub.
+const generator = await createTextGenerator(models.textGeneration.GEMMA_4.E2B.DEFAULT);
+
+// 3. Ask a question. The answer arrives piece by piece.
+const answer = await generator.generate('What is the capital of France?', {
+  onToken: (piece) => console.log(piece),
+});
+console.log(answer);
+// 'The capital of France is **Paris**.'
+
+// 4. Free the GPU memory when done.
+generator.dispose();
+```
+
+This model needs a higher device limit than the others in the zoo: set
+`maxStorageBufferBindingSize` as in step 1. Without it the load throws
+`UNSUPPORTED_DEVICE`. The rest of the setup is in
+[Getting started](/zoo/getting-started/).
+
+The weights are 2.6 GB, so pass a cache in the
+[loading options](#loading-options) to download them once. A loaded model
+takes 1.5 GB of RAM and 1.3 GB of GPU memory.
+
+## Methods
+
+```ts
+function createTextGenerator(
+  model?: TextGeneratorModel,
+  options?: LoadOptions,
+): Promise<TextGenerator>;
+
+interface TextGenerator {
+  generate(input: string | readonly ChatMessage[], options?: GenerateOptions): Promise<string>;
+  dispose(): void;
+}
+
+interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
+interface GenerateOptions {
+  readonly maxNewTokens?: number;
+  readonly onToken?: (text: string) => void;
+  readonly signal?: AbortSignal;
+}
+```
+
+- `generate(input, options)` returns the model's answer. `input` is a
+  text, taken as one user message, or the whole conversation: an optional
+  `system` message first, then `user` and `assistant` turns, the last one
+  normally the user's. The model keeps nothing between calls, so pass the
+  earlier turns again.
+- `dispose()` frees the GPU memory.
+
+The options of `generate`:
+
+- **maxNewTokens** - the most tokens the answer has. Default: 256.
+- **onToken** - called with each piece of the answer as it is generated.
+  The pieces together are the returned text.
+- **signal** - an `AbortSignal`. Abort it to stop the answer after the
+  token being generated. The call resolves with the text so far, an empty
+  one for a signal aborted before it.
+
+The answer is the most likely token at every step, so the same input gives
+the same answer. It ends at the model's end of turn or after
+`maxNewTokens`.
+
+Example of a conversation:
+
+```ts twoslash
+import { createTextGenerator } from 'runntime/zoo';
+const generator = await createTextGenerator();
+// ---cut---
+const answer = await generator.generate([
+  { role: 'system', content: 'You answer in one sentence.' },
+  { role: 'user', content: 'Give me a name for a cat.' },
+  { role: 'assistant', content: 'Mruczek.' },
+  { role: 'user', content: 'And one for a dog?' },
+]);
+```
+
+`generate` throws `INVALID_ARGUMENT` for an empty text, list or message, a
+role outside the three, a `system` message that is not the first, two
+`assistant` messages in a row, a `maxNewTokens` that is not a positive
+integer or an `onToken` that is not a function. Calls made at the same time
+run one after another.
+
+With the quick start's limit the input can be up to 14979 tokens in `f16`,
+or 7489 in `f32`. A longer one throws `INVALID_ARGUMENT`, and so does an
+input that with `maxNewTokens` is past the model's context of 131072
+tokens. To raise the input limit, request a higher
+`maxStorageBufferBindingSize` and `maxBufferSize`.
+
+## Options
+
+The first argument is the model config, a plain object with the fields
+below. Every field is optional: a missing one comes from
+`models.textGeneration.GEMMA_4.E2B.DEFAULT`.
+
+```ts
+interface TextGeneratorModel {
+  readonly modelPath?: ModelPath;
+  readonly tokenizerPath?: string;
+  readonly dtype?: 'f32' | 'f16';
+}
+
+type ModelPath = string | RangeSource; // a URL, or bytes you already have
+```
+
+- **modelPath** - the weights, a `model.safetensors` file in int4.
+- **tokenizerPath** - the `tokenizer.json`.
+- **dtype** - `f16` runs the activations in half precision, for less
+  memory traffic, and needs a device with `shader-f16`. `f32` runs
+  everywhere. Defaults to `f16` where the device has it.
+
+## Loading options
+
+The second argument controls the download and the warm-up run. Every field is optional.
+
+```ts
+interface LoadOptions {
+  cache?: WeightCache;
+  cacheId?: string;
+  onProgress?: (name: string, doneBytes: number, totalBytes: number) => void;
+  onBytes?: (chunkBytes: number) => void;
+  signal?: AbortSignal;
+  warmUp?: boolean;
+}
+```
+
+By default `create` runs the model once on a short input before it returns,
+so the kernels compile during the load and a GPU error fails the load.
+With `warmUp: false` it skips that run and returns sooner. The first call
+then pays the compile time, and a GPU error comes from that call as
+`EXECUTION_FAILED`.
+
+Example:
+
+```ts twoslash
+import { createOpfsCache, createTextGenerator, models } from 'runntime/zoo';
+
+const generator = await createTextGenerator(models.textGeneration.GEMMA_4.E2B.DEFAULT, {
+  cache: await createOpfsCache('my-app'),
+  onBytes: (chunkBytes) => console.log(`${chunkBytes} more bytes`),
+});
+```
+
+- **cache** - keeps the downloaded weights in the browser, so the next
+  visit loads them without the network. `createOpfsCache(name)` is the
+  built-in one.
+- **onBytes** - called with the size of each chunk fetched from the
+  network. Use it for a download progress bar.
+- **onProgress** - called while the weights upload to the GPU, with the
+  tensor name, bytes done and bytes total.
+- **signal** - an `AbortSignal`. Abort it to stop the load between steps.
+  A step already running, like the download or the GPU upload, finishes
+  first.
+
+## Supported models
+
+| Model                                                       | Config                              | Parameters | Weights      |
+| ----------------------------------------------------------- | ----------------------------------- | ---------- | ------------ |
+| [Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it) | `models.textGeneration.GEMMA_4.E2B` | 4.6B       | int4, 2.6 GB |
+
+The weights are the same model in 4 bits: the int4 file is made from
+[Google's quantization-aware trained checkpoint](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-unquantized),
+Gemma 4 E2B trained to keep its answers on 4-bit weights.
