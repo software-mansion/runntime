@@ -188,15 +188,10 @@ export class Value {
     return this._buffer;
   }
 
-  /** Ends the Value and frees its buffer if the library made it: the buffer
-   *  of a `tensor(Float32Array)` is destroyed, and a result's goes back to
-   *  the executor that computed it. A buffer you passed to `tensor()` stays
-   *  yours to destroy. A `writeRows` result shares the buffer of its `dst`,
-   *  which stays usable. An eval or toArray() started before this still
-   *  runs to its end, awaited or not.
-   *
-   *  Every later use of the Value throws RESOURCE_DISPOSED. A second call does
-   *  nothing. */
+  /**
+   * Frees the buffer, unless it is one you passed to tensor(). Using the Value
+   * afterwards throws RESOURCE_DISPOSED.
+   */
   dispose(): void {
     if (this._released !== undefined) return;
     const free = this._free;
