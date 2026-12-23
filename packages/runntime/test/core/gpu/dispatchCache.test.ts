@@ -1,6 +1,11 @@
 import type { TgpuRoot } from 'typegpu';
 import { describe, expect, it } from 'vitest';
-import { cachedBindGroup } from '../../../src/core/gpu/dispatchCache.ts';
+import {
+  cachedBindGroup,
+  cachedUniform,
+  UNIFORM_LIMIT,
+  uniformOwner,
+} from '../../../src/core/gpu/dispatchCache.ts';
 
 /** A root whose createBindGroup returns a new object and counts the calls. */
 function stubRoot() {
@@ -13,6 +18,21 @@ function stubRoot() {
     },
   } as unknown as TgpuRoot;
   return { root, made };
+}
+
+/** A root whose createBuffer returns a new buffer and counts the live ones. */
+function bufferRoot() {
+  const live = new Set<object>();
+  const root = {
+    createBuffer: () => ({
+      $usage() {
+        const buf = { destroy: () => live.delete(buf) };
+        live.add(buf);
+        return buf;
+      },
+    }),
+  } as unknown as TgpuRoot;
+  return { root, live };
 }
 
 const layoutA = {};
@@ -83,5 +103,97 @@ describe('cachedBindGroup', () => {
     const one = cachedBindGroup(r1.root, layoutA, { a: x });
     expect(cachedBindGroup(r2.root, layoutA, { a: x })).not.toBe(one);
     expect(cachedBindGroup(r1.root, layoutA, { a: x })).toBe(one);
+  });
+});
+
+describe('cachedUniform', () => {
+  const schema = {};
+
+  it('gives the same buffer for the same schema and values', () => {
+    const { root } = bufferRoot();
+    const one = cachedUniform(root, schema, { rows: 3, cols: 4 });
+    expect(cachedUniform(root, schema, { rows: 3, cols: 4 })).toBe(one);
+    expect(cachedUniform(root, schema, { rows: 3, cols: 5 })).not.toBe(one);
+    expect(cachedUniform(root, {}, { rows: 3, cols: 4 })).not.toBe(one);
+  });
+
+  it("keeps an owner's uniforms apart from the root's and from another owner's", () => {
+    const { root } = bufferRoot();
+    const ofRoot = cachedUniform(root, schema, 7);
+    const first = uniformOwner();
+    const second = uniformOwner();
+    const ofFirst = first.owning(() => cachedUniform(root, schema, 7));
+    expect(ofFirst).not.toBe(ofRoot);
+    expect(first.owning(() => cachedUniform(root, schema, 7))).toBe(ofFirst);
+    expect(second.owning(() => cachedUniform(root, schema, 7))).not.toBe(ofFirst);
+    expect(cachedUniform(root, schema, 7)).toBe(ofRoot);
+  });
+
+  it("destroys an owner's uniforms and no other", () => {
+    const { root, live } = bufferRoot();
+    const ofRoot = cachedUniform(root, schema, 7);
+    const other = uniformOwner();
+    const ofOther = other.owning(() => cachedUniform(root, schema, 7));
+    const owner = uniformOwner();
+    const owned = owner.owning(() => cachedUniform(root, schema, 7));
+    owner.owning(() => cachedUniform(root, schema, 8));
+    owner.destroy();
+    expect([...live]).toEqual([ofRoot, ofOther]);
+    // A destroyed one is made again.
+    expect(owner.owning(() => cachedUniform(root, schema, 7))).not.toBe(owned);
+  });
+
+  it('keeps every uniform through a retire and a sweep while under the limit', () => {
+    const { root, live } = bufferRoot();
+    const owner = uniformOwner();
+    const asked = owner.owning(() => cachedUniform(root, schema, 7));
+    const left = owner.owning(() => cachedUniform(root, schema, 8));
+    owner.retire();
+    owner.sweep();
+    expect([...live]).toEqual([asked, left]);
+    expect(owner.owning(() => cachedUniform(root, schema, 8))).toBe(left);
+    expect(owner.full()).toBe(false);
+  });
+
+  it('past the limit, sweeps the retired uniforms no encode asked for again', () => {
+    const { root, live } = bufferRoot();
+    const owner = uniformOwner();
+    const made = owner.owning(() =>
+      Array.from({ length: UNIFORM_LIMIT + 1 }, (_, value) => cachedUniform(root, schema, value)),
+    );
+    expect(owner.full()).toBe(true);
+    owner.retire();
+    const asked = owner.owning(() => [3, 5].map((value) => cachedUniform(root, schema, value)));
+    expect(asked).toEqual([made[3], made[5]]);
+    owner.sweep();
+    expect([...live]).toEqual(asked);
+    expect(owner.full()).toBe(false);
+    // A swept one is made again.
+    expect(owner.owning(() => cachedUniform(root, schema, 4))).not.toBe(made[4]);
+  });
+
+  it('past the limit, keeps the uniforms it has not retired', () => {
+    const { root, live } = bufferRoot();
+    const owner = uniformOwner();
+    owner.owning(() => {
+      for (let value = 0; value <= UNIFORM_LIMIT; value++) cachedUniform(root, schema, value);
+    });
+    owner.sweep();
+    expect(live.size).toBe(UNIFORM_LIMIT + 1);
+    owner.destroy();
+    expect(live.size).toBe(0);
+  });
+
+  it('gives a uniform asked for after an encode that throws to the root', () => {
+    const { root, live } = bufferRoot();
+    const owner = uniformOwner();
+    expect(() =>
+      owner.owning(() => {
+        throw new Error('encode failed');
+      }),
+    ).toThrow('encode failed');
+    cachedUniform(root, schema, 7);
+    owner.destroy();
+    expect(live.size).toBe(1);
   });
 });
