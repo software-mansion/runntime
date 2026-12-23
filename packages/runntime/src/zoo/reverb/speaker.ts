@@ -303,7 +303,7 @@ export function createReverbSpeaker(
         return await toArray(y, codecEx);
       } finally {
         y?.dispose();
-        x.buffer.destroy();
+        for (const id of ids) id.dispose();
         codecEx.trim();
       }
     },

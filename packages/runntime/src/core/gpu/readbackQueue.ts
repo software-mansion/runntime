@@ -4,7 +4,7 @@
 
 import type { TgpuRoot } from 'typegpu';
 import type { GpuBufferRef, Value, ValueMeta } from '../graph/value.ts';
-import { leaseStaging, shapeSpan } from './buffers.ts';
+import { leaseStaging, readableBuffer, shapeSpan } from './buffers.ts';
 
 interface PendingReadback {
   values: readonly Value[];
@@ -83,23 +83,17 @@ export class ReadbackQueue {
     const spans: (ReturnType<typeof shapeSpan> & { buffer: GPUBuffer })[] = [];
     let total = 0;
     try {
-      for (const { shape } of rb.items) {
-        const span = shapeSpan(shape);
+      for (const { buffer, shape } of rb.items) {
+        const span = { buffer: readableBuffer(this.root, buffer), ...shapeSpan(shape) };
         spans.push(span);
         total += span.bytes;
       }
       lease = leaseStaging(this.root, total);
       let offset = 0;
-      rb.items.forEach(({ buffer }, i) => {
-        encoder.copyBufferToBuffer(
-          this.root.unwrap(buffer),
-          0,
-          lease.staging,
-          offset,
-          spans[i]!.bytes,
-        );
-        offset += spans[i]!.bytes;
-      });
+      for (const { buffer, bytes } of spans) {
+        encoder.copyBufferToBuffer(buffer, 0, lease.staging, offset, bytes);
+        offset += bytes;
+      }
     } catch (err) {
       rb.reject(err);
       return undefined;
