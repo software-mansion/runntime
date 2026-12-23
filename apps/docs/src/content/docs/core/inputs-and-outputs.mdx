@@ -117,8 +117,8 @@ The buffer must:
 
 `tensor` throws `INVALID_ARGUMENT` when the size, the `STORAGE` usage or the
 type of a TypeGPU buffer is wrong. It cannot check the device, the order of
-the numbers or the type in a raw `GPUBuffer`. A missing `COPY_SRC` does not
-throw either: `toArray` returns wrong numbers.
+the numbers or the type in a raw `GPUBuffer`. `toArray` throws the same error
+when `COPY_SRC` is missing.
 
 ## Read a result on the CPU
 
