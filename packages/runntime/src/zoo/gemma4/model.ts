@@ -8,8 +8,9 @@
  *
  *  The first layers compute keys and values. The last `kvSharedLayers` have
  *  no key or value projection: each reads the keys and values of the last
- *  sliding or full layer before them. Nothing after that layer reads an
- *  earlier position of them, so they run on the last row alone.
+ *  sliding or full layer before them, on the last row alone: the next
+ *  token comes from that row. So does the last layer with keys and values
+ *  of its own, once it has made them for every row.
  *
  *  Module fields are named like the checkpoint: everything sits under
  *  `model.language_model`. */
@@ -72,6 +73,8 @@ interface Pass {
   /** The rope rows of the forward's rows, and of its last row. */
   rope: RopeRows;
   lastRope: RopeRows;
+  /** The last row of a value that holds the forward's rows. */
+  lastRow(v: Value): Value;
   shared: Partial<Record<LayerType, KeysValues>>;
 }
 
@@ -115,6 +118,8 @@ class OwnAttention extends nn.Module {
 
 /** Attention of a layer that reads shared keys and values. */
 class SharedAttention extends nn.Module {
+  /** A checkpoint may hold keys and values the layer never computes. */
+  override readonly ignoredTensors = [/^(k_proj|v_proj|k_norm)\./];
   readonly q_proj: nn.Linear;
   readonly q_norm: nn.RMSNorm;
   readonly o_proj: nn.Linear;
@@ -168,7 +173,8 @@ class Layer extends nn.Module<[Value, Value, Pass], Value> {
   }
 
   /** x is every row for a layer with its own keys and values, the last row
-   *  alone for a shared one. */
+   *  alone for a shared one. The output is the last row alone from the last
+   *  layer with its own on. */
   override forward(x: Value, perLayer: Value, pass: Pass): Value {
     const { heads, eps, slidingWindow } = this.cfg;
     const { headDim: d } = this.cfg.attention[this.type];
@@ -207,7 +213,22 @@ class Layer extends nn.Module<[Value, Value, Pass], Value> {
         k: writeRows(cache.k, roped(heads * d, d), start),
         v: writeRows(cache.v, slice(n, 1, (heads + 1) * d, (heads + 2) * d), start),
       };
-      a = attend(roped(0, heads * d), kv);
+      if (this.index === firstSharedLayer(this.cfg) - 1) {
+        // The keys and values take every row. No layer reads another row of
+        // the output than the last.
+        const last = pass.lastRope[this.type];
+        const q = rope(pass.lastRow(n), last.cos, last.sin, {
+          headDim: d,
+          layout: 'half',
+          srcStart: 0,
+          width: heads * d,
+        });
+        a = attend(q, kv);
+        x = pass.lastRow(x);
+        perLayer = pass.lastRow(perLayer);
+      } else {
+        a = attend(roped(0, heads * d), kv);
+      }
       if (this.index === kvSource(this.cfg, this.type)) pass.shared[this.type] = kv;
     } else {
       // The layer of this kind that fills it runs before every shared one.
@@ -350,16 +371,13 @@ export class Gemma4Model extends nn.Module<[Gemma4Inputs, Gemma4Context], Value>
     };
     const rope = ropeFrom(start);
     const lastRope = rows === 1 ? rope : ropeFrom(last);
-    const pass: Pass = { start, last, context, rope, lastRope, shared: {} };
     const lastRow = (v: Value) => (rows === 1 ? v : slice(v, 0, rows - 1, rows));
+    const pass: Pass = { start, last, context, rope, lastRope, lastRow, shared: {} };
     const first = firstSharedLayer(cfg);
     let x = x0;
     let per = perLayer;
     lm.layers.items.forEach((layer, i) => {
-      if (i === first) {
-        x = lastRow(x);
-        per = lastRow(perLayer);
-      }
+      if (i === first) per = lastRow(perLayer);
       x = layer.forward(x, slice(per, 1, i * pd, (i + 1) * pd), pass);
     });
     return lm.norm.forward(x);

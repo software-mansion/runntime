@@ -27,6 +27,27 @@ describe('formatGemma4Chat', () => {
       ],
       '<bos><|turn>system\nS<turn|>\n<|turn>user\nA<turn|>\n<|turn>model\nB<turn|>\n<|turn>user\nC<turn|>\n<|turn>model\n',
     ],
+    [
+      "an assistant's thinking dropped, a user's kept",
+      [
+        user('<|channel>x<channel|>A'),
+        {
+          role: 'assistant',
+          content: '<|channel>thought\nplan<channel|> B <|channel>more<channel|>C',
+        },
+      ],
+      '<bos><|turn>user\n<|channel>x<channel|>A<turn|>\n<|turn>model\nB C<turn|>\n<|turn>model\n',
+    ],
+    [
+      'thinking left open dropped to the end',
+      [{ role: 'assistant', content: 'A<|channel>thought\nplan' }],
+      '<bos><|turn>model\nA<turn|>\n<|turn>model\n',
+    ],
+    [
+      'an end of thinking on its own dropped',
+      [{ role: 'assistant', content: 'A<channel|>B' }],
+      '<bos><|turn>model\nAB<turn|>\n<|turn>model\n',
+    ],
   ] as const)('%s', (_, messages, want) => {
     expect(formatGemma4Chat(messages)).toBe(want);
   });

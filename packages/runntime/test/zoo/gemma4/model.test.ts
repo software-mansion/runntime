@@ -1,8 +1,10 @@
 /** The graph Gemma 4 builds for a prompt and for a step, on stand-in weights
  *  with no GPU, and how it loads its checkpoint: E2B's real head sizes pass
  *  every op's checks, and the tiny model shows what each layer attends. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { pending } from '../../../src/core/graph/value.ts';
 import { WINDOW_INF } from '../../../src/core/graph/ops/shared.ts';
+import { bufferSource, fromSafetensors } from '../../../src/core/weights/safetensors.ts';
 import {
   firstSharedLayer,
   GEMMA4_E2B,
@@ -88,6 +90,31 @@ describe('Gemma4Model checkpoint', () => {
     ]);
     expect(await stackedParts(new Gemma4Model(TINY), file())).toEqual(Object.fromEntries(own));
   });
+
+  // google/gemma-4-E2B-it holds k_proj, v_proj and k_norm for the shared
+  // layers too, and the per-layer table.
+  it('loads a checkpoint with keys and values for the shared layers strict, without a warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const lm = 'model.language_model';
+    const extra: Record<string, number[]> = {
+      [`${lm}.embed_tokens_per_layer.weight`]: [TINY.vocab, TINY.layers * TINY.pleDim],
+    };
+    for (let i = firstSharedLayer(TINY); i < TINY.layers; i++) {
+      const { headDim } = TINY.attention[TINY.layerTypes[i]!];
+      const at = `${lm}.layers.${i}.self_attn`;
+      extra[`${at}.k_proj.weight`] = [headDim, TINY.hidden];
+      extra[`${at}.v_proj.weight`] = [headDim, TINY.hidden];
+      extra[`${at}.k_norm.weight`] = [headDim];
+    }
+    const model = new Gemma4Model(TINY);
+    const sd = await fromSafetensors(bufferSource(zeroCheckpoint(model, [], extra)));
+    await model.loadStateDict(sd, {
+      upload: (_data, shape) => pending(shape, 'reshape', []),
+      strict: true,
+    });
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
 });
 
 describe('Gemma4Model attention', () => {
@@ -120,8 +147,8 @@ describe('Gemma4Model attention', () => {
     }
   });
 
-  // A layer with its own keys and values attends from every new row, a
-  // shared one from the last row alone.
+  // A layer with its own keys and values attends from every new row. The
+  // last of them and every shared one attend from the last row alone.
   it('puts each query at its position in the context', () => {
     const { prompt, step } = forward();
     const offsets = (hidden: typeof prompt) =>
@@ -130,8 +157,8 @@ describe('Gemma4Model attention', () => {
         .sort();
     const shared = TINY.kvSharedLayers;
     expect(offsets(prompt)).toEqual([
-      ...Array(TINY.layers - shared).fill(0),
-      ...Array(shared).fill(PROMPT - 1),
+      ...Array(TINY.layers - shared - 1).fill(0),
+      ...Array(shared + 1).fill(PROMPT - 1),
     ]);
     expect(offsets(step)).toEqual(Array(TINY.layers).fill(PROMPT));
   });

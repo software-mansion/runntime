@@ -37,13 +37,24 @@ const isBpeTokenizerJson = (json: unknown): json is object =>
   'type' in json.model &&
   json.model.type === 'BPE';
 
+/** An earlier answer without its thinking, as the template's strip_thinking
+ *  leaves it: each `<|channel>` to the next `<channel|>` is dropped, and so
+ *  is a `<channel|>` on its own. */
+const withoutThinking = (text: string): string =>
+  text
+    .split('<channel|>')
+    .map((part) => part.split('<|channel>')[0]!)
+    .join('');
+
 /** A conversation as the model's chat template writes it with thinking off,
- *  ending in an open model turn. Each content is trimmed. A leading system
- *  message is the system turn. */
+ *  ending in an open model turn. Each content is trimmed, an assistant's
+ *  after its thinking is dropped. A leading system message is the system
+ *  turn. */
 export function formatGemma4Chat(messages: readonly Gemma4Message[]): string {
   let out = '<bos>';
   for (const { role, content } of messages) {
-    out += `<|turn>${role === 'assistant' ? 'model' : role}\n${content.trim()}<turn|>\n`;
+    const text = role === 'assistant' ? withoutThinking(content) : content;
+    out += `<|turn>${role === 'assistant' ? 'model' : role}\n${text.trim()}<turn|>\n`;
   }
   return `${out}<|turn>model\n`;
 }
