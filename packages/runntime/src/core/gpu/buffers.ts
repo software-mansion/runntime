@@ -81,10 +81,9 @@ export function uploadF32(a: TgpuRoot | Float32Array, b?: Float32Array): F32Buff
 /**
  * Makes a Value from a Float32Array or a GPU buffer.
  *
- * @param data A Float32Array is copied to the GPU. A buffer is used as is and
- *   stays yours to destroy.
+ * @param data A Float32Array is copied to the GPU. A GPU buffer is used without
+ *   a copy and needs STORAGE usage.
  * @param shape [rows, cols] for f32, or a ValueMeta.
- * @throws RunntimeError `INVALID_ARGUMENT` when a buffer does not fit the shape.
  */
 export function tensor(
   data: Float32Array | GpuBufferRef | GPUBuffer,
