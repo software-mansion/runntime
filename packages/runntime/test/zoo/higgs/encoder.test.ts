@@ -18,7 +18,6 @@ import { attentionScales, standInWeights } from '../attentionScales.ts';
 
 const POS = 'semantic_model.encoder.pos_conv_embed';
 const ATTN = 'semantic_model.encoder.layers.0.attention';
-const BOOK = 'quantizer.quantizers.1.codebook';
 
 const read = (sd: ReturnType<typeof memoryStateDict>, name: string) => sd.tensors.get(name)!.f32();
 
@@ -139,30 +138,6 @@ describe('HiggsEncoder', () => {
     );
     expect(await stackedParts(new HiggsEncoder(CFG), memoryStateDict(checkpoint()))).toEqual(
       Object.fromEntries(layers.map((path) => [path, ['q_proj', 'k_proj', 'v_proj']])),
-    );
-  });
-
-  it('scores each codebook row as 2·row·x − |row|² and drops the training state', async () => {
-    const raw = checkpoint();
-    const sd = memoryStateDict(raw);
-    new HiggsEncoder(CFG).quantizer.quantizers.items[1]!.codebook.transformStateDict(sd, BOOK);
-    const e = raw[`${BOOK}.embed`]!.data;
-    const dim = CFG.codebookDim;
-    expectClose(
-      await read(sd, `${BOOK}.score.weight`),
-      Array.from(e, (x) => 2 * x),
-      {
-        atol: 0,
-        rtol: 0,
-      },
-    );
-    const sq = Array.from(
-      { length: CFG.codebookSize },
-      (_, i) => -e.subarray(i * dim, (i + 1) * dim).reduce((s, x) => s + x * x, 0),
-    );
-    expectClose(await read(sd, `${BOOK}.score.bias`), sq, { atol: 1e-6, rtol: 1e-6 });
-    expect([...sd.tensors.keys()].filter((n) => n.startsWith(BOOK)).sort()).toEqual(
-      [`${BOOK}.embed`, `${BOOK}.score.bias`, `${BOOK}.score.weight`].sort(),
     );
   });
 

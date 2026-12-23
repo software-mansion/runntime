@@ -1285,11 +1285,43 @@ describe('Conv1d and ConvTranspose1d with a quantized weight', () => {
     },
   );
 
+  it('loads a ConvTranspose1d weight stored as its equivalent conv as its dequantized floats', async () => {
+    // in 4, out 8, kernel 4, stride 2: the equivalent conv's [out, in·kernel]
+    // with ints −32 … 95 and one scale per row o, (o + 1) / 4
+    const [cIn, cOut, kernel, s, taps] = [4, 8, 4, 2, 2];
+    const cols = cIn * kernel;
+    const ints = Array.from({ length: cOut * cols }, (_, i) => i - 32);
+    const scales = Array.from({ length: cOut }, (_, o) => (o + 1) / 4);
+    const layer = new ConvTranspose1d(cIn, cOut, kernel, { stride: s, bias: false });
+    const sd = await quantCheckpoint(8, cols, {
+      weight: { ints, scales, shape: [cOut, cols] },
+    });
+    layer.transformStateDict(sd, '');
+    expect(shapes(layer)).toEqual({ weight: meta([taps * cIn, s * cOut]) });
+    expect(sd.quantizedAsFloat).toBeUndefined();
+    // torch's [c, o, kk] is the equivalent conv's [o, c·kernel + kernel − 1 − kk];
+    // row i·in + c, column r·out + o holds kernel position (taps − 1 − i)·s + r
+    const want = Array.from({ length: taps * cIn * s * cOut }, (_, j) => {
+      const [row, col] = [Math.floor(j / (s * cOut)), j % (s * cOut)];
+      const [i, c, r, o] = [Math.floor(row / cIn), row % cIn, Math.floor(col / cOut), col % cOut];
+      const kk = (taps - 1 - i) * s + r;
+      return ints[o * cols + c * kernel + kernel - 1 - kk]! * scales[o]!;
+    });
+    expect([...(await sd.tensors.get('weight')!.f32())]).toEqual(want);
+  });
+
+  it('reads a ConvTranspose1d weight with in equal to out in torch layout', async () => {
+    const layer = new ConvTranspose1d(8, 8, 4, { stride: 2 });
+    const sd = await quantCheckpoint(8, 8, { weight: zeros(8, 32, 4) });
+    layer.transformStateDict(sd, '');
+    expect(shapes(layer).weight).toEqual({ elems: 64, dtype: 'quantW', dims: [16, 16] });
+  });
+
   it.each([
     {
-      name: 'a ConvTranspose1d weight in Conv1d layout',
+      name: 'a ConvTranspose1d weight of another shape',
       layer: () => new ConvTranspose1d(16, 8, 4, { stride: 2 }),
-      file: () => quantCheckpoint(8, 8, { weight: zeros(8, 64, 8) }),
+      file: () => quantCheckpoint(8, 8, { weight: zeros(8, 32, 4) }),
       error: /expected \[in, out·kernel\] = \[16, 32\]/,
     },
     {

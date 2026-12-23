@@ -25,6 +25,7 @@ export function createHiggsEncodeCore(root: TgpuRoot, encoder: HiggsEncoder): Hi
 
     async encode(samples) {
       const { acoustic, semantic, frames } = encoder.inputs(samples);
+      await encoder.computeScores(root, ex);
       let a: Value | undefined;
       let s: Value | undefined;
       let rows: Value | undefined;
