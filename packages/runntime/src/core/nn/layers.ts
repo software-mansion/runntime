@@ -5,6 +5,7 @@ import { groupNorm, linear } from '../graph/compose.ts';
 import {
   type ConvAct,
   type SlotAct,
+  argmaxDot,
   conv1d,
   conv2d,
   conv2dPads,
@@ -12,6 +13,7 @@ import {
   gatherRows,
   gatherRowsFrom,
   layerNorm,
+  logitStats,
   matmul,
   matmulGather,
   prelu,
@@ -208,6 +210,10 @@ const quantLinearFits = (inFeatures: number, outFeatures: number, t: QuantTensor
   matmulQuantTiledEligible(inFeatures, outFeatures, t.groupSize) &&
   outFeatures % (32 / t.bits) === 0;
 
+/** Fewest scale groups along the input for Linear.argmax to run argmaxDot on
+ *  the quantized weight. Below it the matmul and logitStats are faster. */
+const ARGMAX_QUANT_MIN_GROUPS = 4;
+
 /** y = x @ weight + bias. weight is stored [in, out]; torch checkpoints
  *  transpose once at load.
  *
@@ -312,6 +318,34 @@ export class Linear extends Module {
       addend: call.addend,
       activation: this.activation,
     });
+  }
+  /** The index of the highest output for one row x [1, in], as f32 [1, 1],
+   *  the lowest on a tie. Throws INVALID_ARGUMENT on a layer with a bias or
+   *  an activation, and on more than one row. */
+  argmax(x: Value): Value {
+    if (this.bias || this.activation) {
+      throw new RunntimeError(
+        'INVALID_ARGUMENT',
+        'Linear: argmax needs a layer with no bias and no activation',
+      );
+    }
+    const rows = x.shape.dims?.[0];
+    if (rows !== 1) {
+      throw new RunntimeError('INVALID_ARGUMENT', `Linear: argmax takes a single row, got ${rows}`);
+    }
+    if (
+      this.weightScale &&
+      this.quantization &&
+      this.inFeatures / this.quantization.groupSize >= ARGMAX_QUANT_MIN_GROUPS
+    ) {
+      return argmaxDot(this.weight.value, x, undefined, {
+        scales: this.weightScale.value,
+        ...this.quantization,
+      });
+    }
+    const n = this.outFeatures;
+    const stats = logitStats(this.forward(x), { blocks: 1, block: n, argmaxCols: n });
+    return slice(stats, 1, 0, 1);
   }
 }
 
@@ -777,6 +811,22 @@ export class Conv1d extends Module {
   }
 }
 
+/** A transposed conv's weight quantized as its equivalent conv, [out,
+ *  in·kernel] with the kernel reversed, as its dequantized floats in torch's
+ *  [in, out, kernel]. */
+function fromEquivalentConv(t: QuantTensor, cIn: number, cOut: number, k: number): LazyTensor {
+  return derive([cIn, cOut, k], [dequantize(t)], ([src]) => {
+    const out = new Float32Array(src.length);
+    for (let o = 0; o < cOut; o++) {
+      for (let c = 0; c < cIn; c++) {
+        for (let j = 0; j < k; j++)
+          out[(c * cOut + o) * k + j] = src[(o * cIn + c) * k + k - 1 - j]!;
+      }
+    }
+    return out;
+  });
+}
+
 /** Transposed 1D convolution over time-major [T, inChannels], like torch's
  *  ConvTranspose1d, for kernelSize a multiple of stride.
  *
@@ -788,7 +838,13 @@ export class Conv1d extends Module {
  *  A quantized checkpoint weight is torch's [in, out·kernel], one scale per
  *  group of values along each row. It loads as quantW words with its f32
  *  scales as stored in `weightScale`. A transposed conv the quantized matmul
- *  cannot run loads a quantized weight as its dequantized floats. */
+ *  cannot run loads a quantized weight as its dequantized floats.
+ *
+ *  A quantized weight may also be stored as the equivalent conv's, [out,
+ *  in·kernel] with the kernel reversed: out[o, c·kernel + j] is torch's
+ *  [c, o, kernel − 1 − j]. It loads as its dequantized floats. The shape tells
+ *  the two layouts apart, so with in equal to out the weight is read as
+ *  torch's. */
 export class ConvTranspose1d extends Module {
   readonly weight: Parameter;
   readonly bias?: Parameter;
@@ -836,6 +892,9 @@ export class ConvTranspose1d extends Module {
     const at = (n: string) => (prefix ? `${prefix}.${n}` : n);
     const { inChannels: cIn, outChannels: cOut, kernelSize: k, taps, stride: s } = this;
     let w = sd.tensors.get(at('weight'));
+    if (w?.kind === 'quant' && cIn !== cOut && w.shape.join() === `${cOut},${cIn * k}`) {
+      w = fromEquivalentConv(w, cIn, cOut, k);
+    }
     if (w?.kind === 'quant') {
       checkQuantConvShape('ConvTranspose1d', at('weight'), w, {
         rows: cIn,

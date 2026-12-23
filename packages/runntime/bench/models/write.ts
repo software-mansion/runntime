@@ -2,13 +2,14 @@
  *  the command that writes its result file for the page. */
 import {
   existsSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import type { BrowserCommand } from 'vitest/node';
 import {
   benchResultProblems,
@@ -85,6 +86,10 @@ export interface BenchRun {
   /** The paths of this machine a result file must not carry, each with the
    *  name that stands for it. */
   hide: Record<string, string>;
+  /** The directory the result goes to in place of the benchmark's own, in a
+   *  run of `bench:ab model`. `commit` stays the checkout's there, on the
+   *  side that measures the base too. */
+  out?: string;
 }
 
 /** The local day of `time` as `YYYY-MM-DD`. */
@@ -190,6 +195,9 @@ function keptFor(
  *  no source file next to it changed since. Otherwise nothing is written,
  *  and why is returned.
  *
+ *  With `run.out` the file goes to that directory and holds the rows that
+ *  ran and no others: the file next to the benchmark is not read or written.
+ *
  *  Throws as `benchFile` does, and for a result that does not fit the
  *  format. */
 export function writeBenchResult(
@@ -197,7 +205,10 @@ export function writeBenchResult(
   testPath: string | undefined,
   page: { browser: string; engines: Record<string, string>; comparisons: RunComparison[] },
 ): string | undefined {
-  const { model, result: file } = benchFile(run.dir, testPath);
+  const { model, result: beside } = benchFile(run.dir, testPath);
+  const name = basename(beside);
+  // Under `out` as under the run's directory: two files may share a name.
+  const file = run.out === undefined ? beside : join(run.out, relative(run.dir, resolve(beside)));
   const clean = (_: string, value: unknown) =>
     typeof value === 'string' ? withoutPaths(value, run.hide) : value;
   const result: BenchResult = {
@@ -212,13 +223,17 @@ export function writeBenchResult(
     comparisons: page.comparisons.map((c) => ({ ...c, rows: c.rows.filter(ran) })),
   };
 
-  if (page.comparisons.some((c) => !c.rows.every(ran))) {
+  if (run.out !== undefined) {
+    result.comparisons = result.comparisons.filter((c) => c.rows.length > 0);
+    if (result.comparisons.length === 0) return `${name} not written: no row ran`;
+    mkdirSync(dirname(file), { recursive: true });
+  } else if (page.comparisons.some((c) => !c.rows.every(ran))) {
     // The file holds its strings without the paths of this machine.
     const same = (mine: unknown, theirs: unknown) =>
       JSON.stringify(mine, clean) === JSON.stringify(theirs);
     const kept = keptFor(result, page.comparisons, file, run.dirty, same);
     if (typeof kept === 'string') {
-      return `${basename(file)} not written: the run left rows out, and ${kept}`;
+      return `${name} not written: the run left rows out, and ${kept}`;
     }
     result.comparisons = page.comparisons.map((comparison, i) => ({
       ...kept.comparisons[i]!,

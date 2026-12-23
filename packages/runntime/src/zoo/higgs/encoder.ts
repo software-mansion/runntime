@@ -10,16 +10,19 @@
  *  projection, and that row's project_out leaves the next residual.
  *  Time-major throughout. */
 
+import type { TgpuRoot } from 'typegpu';
 import {
   add,
   cat,
   derive,
   elu,
+  evalValues,
   gatherRowsFrom,
   gelu,
   inTorchShape,
   logitStats,
-  matrix,
+  matmul,
+  mean,
   mul,
   nn,
   reshape,
@@ -27,13 +30,16 @@ import {
   slice,
   splitRows,
   sub,
+  tensor,
+  transpose,
   type LazyStateDict,
   type LazyTensor,
+  type RunntimeExecutor,
   type Value,
 } from '../../core/internal.ts';
 import { checkpointMismatch, requireTensor } from '../errors.ts';
 import { HIGGS_ENCODER, type HiggsEncoderConfig } from './config.ts';
-import { ResidualUnit } from './decoder.ts';
+import { Codebook, ResidualUnit } from './decoder.ts';
 import { resample } from './resample.ts';
 
 const WHAT = 'higgs encoder weights';
@@ -404,50 +410,21 @@ class SemanticEncoder extends nn.Module {
   }
 }
 
-/** A codebook's rows, and a score per row that is largest at the row nearest
- *  to the input: 2·row·x − |row|², the squared distance less |x|², negated.
- *  The load derives the score from the rows and drops the training state. */
-class Codebook extends nn.Module {
-  readonly embed: nn.Parameter;
-  readonly score: nn.Linear;
-  constructor(size: number, dim: number) {
-    super();
-    this.embed = new nn.Parameter(matrix(size, dim));
-    this.score = new nn.Linear(dim, size);
-  }
-  override transformStateDict(sd: LazyStateDict, prefix: string): void {
-    const embed = requireTensor(sd, at(prefix, 'embed'), WHAT);
-    const [size, dim] = embed.shape as [number, number];
-    for (const name of ['cluster_size', 'embed_avg', 'inited']) sd.tensors.delete(at(prefix, name));
-    // The rows' bytes count once, under embed.
-    sd.tensors.set(
-      at(prefix, 'score.weight'),
-      derive([size, dim], [embed], ([e]) => e.map((x) => 2 * x), 0),
-    );
-    sd.tensors.set(
-      at(prefix, 'score.bias'),
-      derive(
-        [size],
-        [embed],
-        ([e]) => {
-          const out = new Float32Array(size);
-          for (let i = 0; i < size; i++) {
-            let sq = 0;
-            for (let j = 0; j < dim; j++) sq += e[i * dim + j]! ** 2;
-            out[i] = -sq;
-          }
-          return out;
-        },
-        0,
-      ),
-    );
-  }
+/** A row's score per codebook row, largest at the nearest row: row·x −
+ *  |row|²/2, half the squared distance less |x|²/2, negated. */
+interface Scores {
+  /** The codebook's rows as the matmul's weight [dim, size]. */
+  weight: Value;
+  /** −|row|²/2 per row, [size, 1]. */
+  bias: Value;
 }
 
 class VectorQuantizer extends nn.Module {
   readonly project_in: nn.Linear;
   readonly codebook: Codebook;
   readonly project_out: nn.Linear;
+  /** Set by HiggsEncoder.computeScores(). */
+  scores?: Scores;
   constructor(hidden: number, size: number, dim: number) {
     super();
     this.project_in = new nn.Linear(hidden, dim);
@@ -456,8 +433,8 @@ class VectorQuantizer extends nn.Module {
   }
   /** The nearest row's index [T, 1] for residual rows [T, hidden], and that
    *  row through project_out. */
-  quantize(residual: Value): { code: Value; quantized: Value } {
-    const scores = this.codebook.score.forward(this.project_in.forward(residual));
+  quantize(residual: Value, { weight, bias }: Scores): { code: Value; quantized: Value } {
+    const scores = matmul(this.project_in.forward(residual), weight, { bias });
     const size = scores.shape.dims![1]!;
     const stats = logitStats(scores, { blocks: 1, block: size, argmaxCols: size });
     const code = slice(stats, 1, 0, 1);
@@ -478,12 +455,16 @@ class ResidualVectorQuantizer extends nn.Module {
       ),
     );
   }
-  /** Rows [T, hidden] to codes [T, codebooks], as f32. */
+  /** Rows [T, hidden] to codes [T, codebooks], as f32. Needs
+   *  HiggsEncoder.computeScores() first. */
   override forward(x: Value): Value {
     let residual = x;
     const codes: Value[] = [];
     for (const q of this.quantizers.items) {
-      const { code, quantized } = q.quantize(residual);
+      if (!q.scores) {
+        throw new Error('HiggsEncoder: call computeScores() before forward()');
+      }
+      const { code, quantized } = q.quantize(residual, q.scores);
       codes.push(code);
       residual = sub(residual, quantized);
     }
@@ -512,6 +493,43 @@ export class HiggsEncoder extends nn.Module<[Value, Value], Value> {
     const hidden = cfg.acoustic.latent + cfg.hubert.hidden;
     this.fc = new nn.Linear(hidden, hidden);
     this.quantizer = new ResidualVectorQuantizer(cfg);
+  }
+
+  /** Computes every codebook's score weight and bias on `ex` in one submit,
+   *  reads them back and uploads them to buffers the encoder owns. Runs once
+   *  per load: does nothing while they exist. */
+  async computeScores(root: TgpuRoot, ex: RunntimeExecutor): Promise<void> {
+    const quantizers = this.quantizer.quantizers.items;
+    if (quantizers.every((q) => q.scores)) return;
+    const values = quantizers.flatMap(({ codebook }) => {
+      const embed = codebook.embed.value;
+      const dim = embed.shape.dims![1]!;
+      // −|row|²/2 is the mean of the row's squares times −dim/2.
+      return [transpose(embed), mul(mean(mul(embed, embed)), -dim / 2)];
+    });
+    try {
+      const read = ex.readbackManyOnSubmit(values);
+      evalValues(values, ex);
+      const data = await read;
+      quantizers.forEach((q, i) => {
+        q.scores = {
+          weight: tensor(root, data[2 * i]!, values[2 * i]!.shape),
+          bias: tensor(root, data[2 * i + 1]!, values[2 * i + 1]!.shape),
+        };
+      });
+    } finally {
+      ex.releaseValues(values);
+    }
+  }
+
+  /** Frees the parameters, the buffers and the codebook scores. */
+  override dispose(): void {
+    super.dispose();
+    for (const q of this.quantizer.quantizers.items) {
+      q.scores?.weight.buffer.destroy();
+      q.scores?.bias.buffer.destroy();
+      q.scores = undefined;
+    }
   }
 
   /** Samples per frame. */

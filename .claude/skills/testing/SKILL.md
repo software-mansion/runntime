@@ -140,6 +140,19 @@ description: How to write and run tests and benchmarks in this repo. Use wheneve
   bug, or a case the GPU tests are missing.
 - Cases live in `bench/kernels/<kernel>.ab.ts`, one per route the dispatch
   can pick, with shapes from the zoo models. A new route gets a case.
+- A change to `core` or the zoo that a model of the zoo runs through gets a
+  model A/B against `main`, for each such model that has a benchmark:
+  `RUNNTIME_BENCH_DIR=<dir> pnpm --filter runntime bench:ab model [<file>] [-b <ref>] [-t <rows>] [-r <rounds>]`.
+  `<dir>` is the directory of the model's benchmark ("Model benchmark"
+  below), from the zip of the pull request that ended its port.
+- The table for the pull request is in `.bench/models/<model>.md`. The
+  result file next to the benchmark is not touched.
+- A row says `faster` or `slower` only when the difference is larger than
+  its noise column, 3% at least. When the two are close, run again with a
+  larger `-r`.
+- For a change to a kernel, run the kernel A/B first: the model A/B does
+  not show a small difference.
+- When you pass `-t`, keep `ruNNtime` in it, or the other engines run too.
 - Close the GPU-heavy apps before a run, and run on power. A row that flips
   between runs is noise, not a result.
 
@@ -204,7 +217,7 @@ description: How to write and run tests and benchmarks in this repo. Use wheneve
 - The page names what it did not find, and a benchmark or an A/B that is
   not of the branch's commit. It shows only the day of a parity table, not
   its commit.
-- The pull request that adds it carries one zip, attached to its
+- The pull request that ends the port carries one zip, attached to its
   description: the result file, the report, and `<model>.bench.ts` with the
   files it imports. None of them goes in the repo. The report stands in for
   the parity tables and the A/B report a description carries. An agent that

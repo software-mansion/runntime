@@ -333,11 +333,43 @@ function checkExpertWeight(
  *  larger vocabulary.
  *
  *  `bias`, f32 [V], adds to each row's dot before the argmax: an entry of
- *  -Infinity or -1e30 keeps that row from winning. */
-export function argmaxDot(w: Value, x: Value, bias?: Value): Value {
-  const [, n, wDtype] = want2d('argmaxDot.w', w, FLOAT_DTYPES);
+ *  -Infinity or -1e30 keeps that row from winning.
+ *
+ *  A quantW w is [K,V], as a Linear of K inputs and V outputs loads it,
+ *  with `quant` its f32 scales [K/groupSize, V], bits and group size. The
+ *  result is then the column of the highest x·w. It takes no bias. */
+export function argmaxDot(
+  w: Value,
+  x: Value,
+  bias?: Value,
+  quant?: { scales: Value; bits: 8 | 4; groupSize: number },
+): Value {
   const [xr, xn, xDtype] = want2d('argmaxDot.x', x, FLOAT_DTYPES);
   if (xr !== 1) throw new Error(`argmaxDot: x must be a single row, got ${xr}`);
+  if (w.shape.dtype === 'quantW') {
+    if (!quant) throw new Error('argmaxDot: a quantW weight needs scales, bits and groupSize');
+    if (bias) throw new Error('argmaxDot: a quantW weight takes no bias');
+    const { scales, bits, groupSize } = quant;
+    const [k, v] = wantQuantW('argmaxDot', w, scales, bits);
+    if (k !== xn) throw new Error(`argmaxDot: x cols ${xn} != w rows ${k}`);
+    if (groupSize <= 0 || groupSize % 4 !== 0 || k % groupSize !== 0) {
+      throw new Error(
+        `argmaxDot: groupSize ${groupSize} must be a multiple of 4 that divides K ${k}`,
+      );
+    }
+    if (scales.shape.elems !== (k / groupSize) * v) {
+      throw new Error(`argmaxDot: scales must be f32 [K/groupSize, V] = [${k / groupSize}, ${v}]`);
+    }
+    return pending(
+      { elems: 1, dtype: 'f32', dims: [1, 1] },
+      'argmaxDot',
+      [w, x, scales],
+      undefined,
+      [bits, groupSize],
+    );
+  }
+  if (quant) throw new Error('argmaxDot: scales, bits and groupSize apply to a quantW weight only');
+  const [, n, wDtype] = want2d('argmaxDot.w', w, FLOAT_DTYPES);
   if (xn !== n) throw new Error(`argmaxDot: x cols ${xn} != w cols ${n}`);
   if (wDtype !== xDtype) {
     throw new Error(`argmaxDot: w dtype ${wDtype} must match x's ${xDtype}`);

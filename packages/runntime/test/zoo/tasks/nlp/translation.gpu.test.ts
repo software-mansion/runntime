@@ -38,8 +38,7 @@ const CONFIG = {
 };
 
 /** A random checkpoint with the released file's names and shapes: Linear
- *  weights [out, in], the language matrices stacked in 3D, head_extra in
- *  place of the output table the model derives from it. */
+ *  weights [out, in], the language matrices stacked in 3D. */
 function checkpoint() {
   const cfg = parseConfig(CONFIG);
   const { languages, embeddingDim: e, dModel: d, vocabSize: v, emptyRows } = cfg;
@@ -53,9 +52,9 @@ function checkpoint() {
     bos: [d],
     head_bias: [v],
   };
-  const list: RandomTensor[] = [{ name: 'head_extra', shape: [emptyRows.length, e] }];
+  // The released file stores head_empty as int64; the model never reads it.
+  const list: RandomTensor[] = [{ name: 'head_empty', shape: [emptyRows.length] }];
   for (const [name, p] of template.namedParameters()) {
-    if (name === 'out_table') continue;
     const dims = [...p.shape.dims!];
     const isLinearWeight =
       name.endsWith('.weight') && linears.has(name.slice(0, -'.weight'.length));

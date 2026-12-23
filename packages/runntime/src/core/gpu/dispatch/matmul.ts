@@ -38,6 +38,8 @@ import {
 } from '../../kernels/matmul/moeQuantW.ts';
 import {
   createMatmulQuantWPipeline,
+  MATMUL_QUANT_ROW_MIN_GROUPS,
+  matmulQuantArgmaxHandle,
   matmulQuantWHandle,
 } from '../../kernels/matmul/matmulQuantW.ts';
 import {
@@ -180,13 +182,16 @@ export const matmulQuantWSpec = defineSpec({
     const n = node.shape.dims![1]!;
     const rows = node.pending!.inputs[1]!.shape.dims![0]!;
     // Expert views stay on matmulQuantW whatever m.
+    const whole = attrs.baseRow === 0 && attrs.scaleBase === 0 && rows === k;
     const tiled =
-      attrs.baseRow === 0 &&
-      attrs.scaleBase === 0 &&
-      rows === k &&
+      whole &&
       m >= QUANT_TILED_MIN_ROWS &&
       m * n >= QUANT_TILED_MIN_OUTPUTS &&
       matmulQuantTiledEligible(k, n, attrs.groupSize);
+    // The one-row kernel of matmulQuantW. One row of int8 is faster on the
+    // kernel for a few rows.
+    const oneRow =
+      whole && m === 1 && attrs.bits === 4 && k / attrs.groupSize >= MATMUL_QUANT_ROW_MIN_GROUPS;
     return {
       k,
       n,
@@ -196,6 +201,7 @@ export const matmulQuantWSpec = defineSpec({
       hasAdd: attrs.hasAdd,
       act: attrs.act,
       tiled: tiled ? 1 : 0,
+      oneRow: oneRow ? 1 : 0,
     };
   },
   pipeline: (root, dtype, cfg) =>
@@ -319,23 +325,69 @@ export const matmulGatherSpec = defineSpec({
 });
 
 export const argmaxDotSpec = defineSpec({
-  attrs: () => undefined,
-  cfg: (node) => ({
-    cols: node.pending!.inputs[0]!.shape.dims![1]!,
-    inF16: node.pending!.inputs[1]!.shape.dtype === 'f16',
-    hasBias: node.pending!.inputs.length > 2 ? 1 : 0,
-  }),
-  pipeline: (root, _dtype, cfg) => ({
-    partial: createArgmaxDotPipeline(
-      root,
-      { cols: cfg.cols, hasBias: cfg.hasBias },
-      elemFor(cfg.inF16 ? 'f16' : 'f32'),
-    ),
-    reduce: createArgmaxDotReducePipeline(root),
-  }),
+  // A quantW weight's bits and group size, 0 for a float weight.
+  attrs: (p) => {
+    const [bits = 0, groupSize = 0] = (p.attrs ?? []) as readonly number[];
+    return { bits, groupSize };
+  },
+  cfg: (node, attrs) => {
+    const [rows, cols] = node.pending!.inputs[0]!.shape.dims as [number, number];
+    return {
+      // K of a quantW weight. A float weight's rows travel in a uniform.
+      k: attrs.bits === 0 ? 0 : rows,
+      cols,
+      inF16: node.pending!.inputs[1]!.shape.dtype === 'f16',
+      hasBias: attrs.bits === 0 && node.pending!.inputs.length > 2 ? 1 : 0,
+      bits: attrs.bits,
+      groupSize: attrs.groupSize,
+    };
+  },
+  pipeline: (root, _dtype, cfg) => {
+    const elem = elemFor(cfg.inF16 ? 'f16' : 'f32');
+    const reduce = createArgmaxDotReducePipeline(root);
+    if (cfg.bits === 0) {
+      return {
+        quant: false as const,
+        partial: createArgmaxDotPipeline(root, { cols: cfg.cols, hasBias: cfg.hasBias }, elem),
+        reduce,
+      };
+    }
+    // The one-row matmul over the [K, V] weight, keeping the best column.
+    const { k, cols: n, bits, groupSize } = cfg;
+    return {
+      quant: true as const,
+      partial: createMatmulQuantWPipeline(
+        root,
+        { k, n, bits, groupSize, hasBias: 0, hasAdd: 0, oneRow: 1, argmax: 1 },
+        elem,
+      ),
+      reduce,
+    };
+  },
   encode: ({ node, pipeline, inputs, out, ctx }) => {
-    const w = node.pending!.inputs[0]!.shape;
     const partials = ctx.scratch('argmaxDot', ARGMAX_SPLIT * 2);
+    const reduce = argmaxDotReduceHandle(ctx.root, pipeline.reduce, {
+      partials,
+      out: narrow(out, 'f32'),
+    });
+    if (pipeline.quant) {
+      const dtype = node.pending!.inputs[1]!.shape.dtype;
+      return [
+        matmulQuantArgmaxHandle(
+          ctx.root,
+          pipeline.partial,
+          {
+            a: narrowFloat(inputs[1]!, dtype),
+            w: narrow(inputs[0]!, 'u32'),
+            scales: narrow(inputs[2]!, 'f32'),
+            partials,
+          },
+          elemFor(dtype),
+        ),
+        reduce,
+      ];
+    }
+    const w = node.pending!.inputs[0]!.shape;
     return [
       argmaxDotPartialHandle(
         ctx.root,
@@ -349,7 +401,7 @@ export const argmaxDotSpec = defineSpec({
         },
         elemFor(w.dtype),
       ),
-      argmaxDotReduceHandle(ctx.root, pipeline.reduce, { partials, out: narrow(out, 'f32') }),
+      reduce,
     ];
   },
 });

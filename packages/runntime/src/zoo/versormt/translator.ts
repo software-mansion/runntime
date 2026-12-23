@@ -101,6 +101,7 @@ export function createTranslator(model: VersorMT, root: TgpuRoot): Translator {
     const source = ids.slice(0, maxLength);
     const n = source.length;
 
+    await model.buildOutputTable(root);
     const t0 = performance.now();
     const emb = act(model.embed(source), [n, cfg.embeddingDim]);
     try {

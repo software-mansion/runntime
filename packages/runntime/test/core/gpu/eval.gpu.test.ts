@@ -30,6 +30,7 @@ import {
   writeRows,
 } from '../../../src/core/graph/ops.ts';
 import { matrix, type Value } from '../../../src/core/graph/value.ts';
+import { ATTN_DECODE_CHUNK } from '../../../src/core/kernels/attention/attnDecode.ts';
 import type { F32Buffer } from '../../../src/core/kernels/common.ts';
 import {
   buffersSince,
@@ -41,6 +42,7 @@ import {
   requireFeature,
   upload,
 } from '../../gpu.ts';
+import { randomQuantWeight } from '../kernels/matmul/quantW.ts';
 
 const { root } = await gpu();
 
@@ -58,8 +60,12 @@ interface Inputs {
   w: Value;
   /** [COLS, COLS], a matmul weight. */
   m: Value;
+  /** [ATTN_DECODE_CHUNK + 1, COLS], keys and values past the decode chunk. */
+  cache: Value;
   /** [3, 1] f32 row indices, as gatherRowsFrom takes them. */
   idx: Value;
+  /** [COLS, COLS] int4 words, a quantW weight, and its scales in groups of 4. */
+  quant: { w: Value; scales: Value };
 }
 
 interface GraphCase {
@@ -131,8 +137,13 @@ const GRAPHS: GraphCase[] = [
   },
   {
     name: 'decode attention',
-    // decode: qLen == 1, kvLen <= ATTN_DECODE_CHUNK
+    // decode: qLen == 1, keys seen <= ATTN_DECODE_CHUNK
     build: ({ w, m }) => sdpa(w, m, m, FULL_ATTENTION),
+  },
+  {
+    name: 'decode split attention',
+    // decodeSplit: qLen == 1, keys seen > ATTN_DECODE_CHUNK
+    build: ({ w, cache }) => sdpa(w, cache, cache, FULL_ATTENTION),
   },
   {
     name: 'conv1d',
@@ -147,6 +158,11 @@ const GRAPHS: GraphCase[] = [
     build: ({ w, m }) => argmaxDot(m, w),
   },
   {
+    name: 'argmaxDot on a quantW weight',
+    build: ({ w, quant }) =>
+      argmaxDot(quant.w, w, undefined, { scales: quant.scales, bits: 4, groupSize: 4 }),
+  },
+  {
     name: 'gatherRowsFrom',
     build: ({ x, idx }) => gatherRowsFrom(add(x, 1), idx),
   },
@@ -159,11 +175,21 @@ const GRAPHS: GraphCase[] = [
 ];
 
 function inputs(): Inputs {
+  const weight = randomQuantWeight(
+    root,
+    { experts: 1, k: COLS, n: COLS, bits: 4, groupSize: 4 },
+    4,
+  );
   return {
     x: upload(root, randomF32(ROWS * COLS, 1), [ROWS, COLS]),
     w: upload(root, randomF32(COLS, 2), [1, COLS]),
     m: upload(root, randomF32(COLS * COLS, 3), [COLS, COLS]),
+    cache: upload(root, randomF32((ATTN_DECODE_CHUNK + 1) * COLS, 4), [
+      ATTN_DECODE_CHUNK + 1,
+      COLS,
+    ]),
     idx: upload(root, new Float32Array([3, 0, 3]), [3, 1]),
+    quant: { w: weight.w, scales: upload(root, weight.scales, [COLS / 4, COLS]) },
   };
 }
 

@@ -195,6 +195,22 @@ function moeBlock(name: string, tokens: number, recorded?: string): AbCase {
   };
 }
 
+/** argmaxDot over a quantW weight [n, v] in scale groups of 32. */
+function argmaxDotQuant(name: string, v: number, n: number, bits: 8 | 4): AbCase {
+  return {
+    name,
+    needs: ['shader-f16'],
+    build: (version) => {
+      const x = randMat(version, 1, n, 'f16');
+      const { w, scales } = quantWeight(version, 1, n, v, bits, 32);
+      const call = () => version.lib.argmaxDot(w, x, undefined, { scales, bits, groupSize: 32 });
+      // A base without the quantW route throws here and the case skips.
+      call();
+      return call;
+    },
+  };
+}
+
 /** With `bias`, a zero f32 bias [v], so the result matches a version
  *  without the bias input. */
 function argmaxDot(name: string, v: number, n: number, dtype: Float = 'f32', bias = false): AbCase {
@@ -311,7 +327,8 @@ abSuite('matmul', [
   quant('quantW int8, decode [1,640]×[640,640]', 1, 16, 640, 640, 8),
 
   // Quantized weights, whole: the tiled route from 48·1024 outputs (m · n),
-  // matmulQuantW below.
+  // matmulQuantW below, its one-row kernel for one row of int4 with 16 scale
+  // groups or more.
   quantWhole('quantW int4 whole, q|k projection [256,1024]×[1024,2304]', 256, 1024, 2304, 4, 32),
   quantWhole('quantW int8 whole, per channel [256,2048]×[2048,1024]', 256, 2048, 1024, 8, 2048),
   quantWhole(
@@ -327,6 +344,20 @@ abSuite('matmul', [
     },
   ),
   quantWhole('quantW int4 whole, decode [1,1024]×[1024,2304]', 1, 1024, 2304, 4, 32),
+  quantWhole('quantW int4 whole, decode 17 scale groups [1,544]×[544,2048]', 1, 544, 2048, 4, 32),
+  quantWhole('quantW int4 whole, decode per channel [1,2048]×[2048,2048]', 1, 2048, 2048, 4, 2048),
+  quantWhole('quantW int4 whole f16, LLM decode [1,1536]×[1536,6144]', 1, 1536, 6144, 4, 32, {
+    dtype: 'f16',
+  }),
+  quantWhole(
+    'quantW int4 whole f16 + addend, LLM decode [1,6144]×[6144,1536]',
+    1,
+    6144,
+    1536,
+    4,
+    32,
+    { dtype: 'f16', addend: true },
+  ),
   quantWhole(
     'quantW int8 whole f16 + bias, MiniLM qkv 16 tokens [16,384]×[384,1152]',
     16,
@@ -420,4 +451,8 @@ abSuite('matmul', [
   argmaxDot('argmaxDot f16, streaming-medium [32768,640]', 32768, 640, 'f16'),
   // hasBias: a version without it ignores the zero bias.
   argmaxDot('argmaxDot f16 + bias, Whisper vocab [51865,768]', 51865, 768, 'f16', true),
+  argmaxDotQuant('argmaxDot f16 int4, [640,32768]', 32768, 640, 4),
+  argmaxDotQuant('argmaxDot f16 int8, [640,32768]', 32768, 640, 8),
+  argmaxDotQuant('argmaxDot f16 int4, 4 scale groups [128,32768]', 32768, 128, 4),
+  argmaxDotQuant('argmaxDot f16 int8, 4 scale groups [128,32768]', 32768, 128, 8),
 ]);

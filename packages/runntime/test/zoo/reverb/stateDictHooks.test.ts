@@ -33,10 +33,7 @@ const CFG: ReverbConfig = {
   codes: 3,
 };
 
-const DTYPES = [
-  { dtype: 'F32', type: 'f32' },
-  { dtype: 'F16', type: 'f16' },
-] as const;
+const DTYPES = ['F32', 'F16'] as const;
 
 /** `rows` rows of `cols`: row r holds base + 10r + c. Exact in f16. */
 const grid = (base: number, rows: number, cols: number): Entry => ({
@@ -104,30 +101,30 @@ const KEPT = [
   'llm.layers.0.self_attn.k_proj.weight',
   'llm.layers.0.self_attn.v_proj.weight',
   'llm.layers.0.self_attn.o_proj.weight',
+  'llm.layers.0.self_attn.q_norm.weight',
+  'llm.layers.0.self_attn.k_norm.weight',
   'llm.layers.0.mlp.up_proj.weight',
   'llm.layers.0.mlp.gate_proj.weight',
   'llm.layers.0.mlp.down_proj.weight',
 ];
 
-const MAPPED = ['audio_heads.weight', 'llm.layers.0.self_attn.qk_norm'];
+const MAPPED = ['audio_heads.weight'];
 
 /** Each head row of grid(0, 9, 4) minus its codebook's mean row: −10, 0, 10. */
 const centered = (books: number) =>
   Array.from({ length: books }, () => [-10, 0, 10].flatMap((v) => Array<number>(4).fill(v))).flat();
 
 describe('transformReverbStateDict', () => {
-  it.each(DTYPES)('maps a $dtype release checkpoint', async ({ dtype, type }) => {
+  it.each(DTYPES)('maps a %s release checkpoint', async (dtype) => {
     const sd = await checkpoint(dtype, release());
     const before = new Map(sd.tensors);
     transformReverbStateDict(sd, '', CFG);
-    expect([...sd.tensors.keys()].sort()).toEqual([...KEPT, ...MAPPED].sort());
+    expect([...sd.tensors.keys()].sort()).toEqual(
+      ['codebook_layer_offsets', ...KEPT, ...MAPPED].sort(),
+    );
     for (const name of KEPT) expect(sd.tensors.get(name)).toBe(before.get(name));
     const get = (name: string) => contents(sd.tensors.get(name)!);
 
-    expect(await get('llm.layers.0.self_attn.qk_norm')).toEqual({
-      type,
-      values: [1, 2, 3, 4, 1, 2, 3, 4, 5, 6, 7, 8],
-    });
     expect(await get('audio_heads.weight')).toEqual({ type: 'f32', values: centered(3) });
   });
 
@@ -139,7 +136,7 @@ describe('transformReverbStateDict', () => {
   });
 
   it.each<[string, (sd: LazyStateDict) => void]>([
-    ['a missing tensor', (sd) => sd.tensors.delete('llm.layers.0.self_attn.k_norm.weight')],
+    ['a missing tensor', (sd) => sd.tensors.delete('audio_heads.weight')],
     [
       'audio heads of another shape',
       (sd) => {

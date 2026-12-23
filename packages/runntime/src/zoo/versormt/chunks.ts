@@ -8,6 +8,20 @@ export interface SourceChunk {
   after: string;
 }
 
+/** The sentences of `text` in `language`, each with the whitespace after it.
+ *  React Native (Hermes) has no Intl.Segmenter: without it a sentence ends
+ *  at `.`, `!`, `?` or `…`, in Greek also at `;`, its question mark, then
+ *  any closing quotes or brackets, then whitespace. */
+function splitSentences(text: string, language: string): string[] {
+  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    const segmenter = new Intl.Segmenter(language, { granularity: 'sentence' });
+    return Array.from(segmenter.segment(text), ({ segment }) => segment);
+  }
+  const end = language === 'el' ? '[.!?…;\u037e]' : '[.!?…]';
+  const sentence = new RegExp(`[^]*?${end}["'“”‘’»«›‹)\\]]*(?:\\s+|$)|[^]+$`, 'g');
+  return text.match(sentence) ?? [];
+}
+
 /** The chunks of `text` in `language`: one per sentence, and a sentence
  *  longer than `budget` tokens cut into pieces of `budget` tokens. One
  *  sentence a call, because the beam search never repeats an n-gram within
@@ -21,13 +35,12 @@ export function splitSource(
   encode: (text: string) => number[],
   budget: number,
 ): SourceChunk[] {
-  const segmenter = new Intl.Segmenter(language, { granularity: 'sentence' });
   const chunks: SourceChunk[] = [];
   // Paragraphs at even indices, the breaks between them at odd ones.
   const parts = text.trim().split(/(\s*\n\s*)/);
   for (let p = 0; p < parts.length; p += 2) {
     const first = chunks.length;
-    for (const { segment } of segmenter.segment(parts[p]!)) {
+    for (const segment of splitSentences(parts[p]!, language)) {
       const ids = encode(segment.trim());
       for (let i = 0; i < ids.length; i += budget) {
         chunks.push({ ids: ids.slice(i, i + budget), after: ' ' });

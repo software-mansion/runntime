@@ -95,6 +95,8 @@ const TINY_HIGGS = {
   ...HIGGS_DECODER,
   codebooks: 3,
   codebookSize: 5,
+  codebookDim: 4,
+  hidden: 8,
   latent: 8,
   channels: 8,
   strides: [2],
@@ -220,13 +222,13 @@ const CASES: LeakCase[] = [
       const ex = gpuExecutor(root);
       const frames = 4;
       const codes = new Int32Array(TINY_HIGGS.codebooks * frames).fill(1);
-      const input = tensor(root, model.latents(codes, frames), matrix(frames, TINY_HIGGS.latent));
+      const ids = model.ids(codes, frames).map((rows) => tensor(root, rows, matrix(frames, 1)));
       return {
-        call: () => toArray(model.forward(input), ex),
+        call: () => toArray(model.forward(ids), ex),
         dispose: () => {
           model.dispose();
           ex.dispose();
-          input.buffer.destroy();
+          for (const id of ids) id.buffer.destroy();
         },
       };
     },
