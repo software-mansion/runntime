@@ -230,7 +230,7 @@ describe('Linear.argmax', () => {
     return { x, sign: Array.from(x, Math.sign) };
   };
   const pick = async (layer: Linear, x: Float32Array, dtype: 'f32' | 'f16') =>
-    Array.from(await toArray(layer.argmax(upload(root, x, { ...matrix(1, IN), dtype })), ex));
+    Array.from(await toArray(layer.argmax(upload(root, x, [1, IN], dtype)), ex));
 
   // float: the matmul, logitStats and a slice
   it.for(['f32', 'f16'] as const)('%s float weight', async (dtype, ctx) => {
@@ -275,7 +275,7 @@ describe('Linear.argmax', () => {
       root,
     });
     expect(layer.weight.shape.dtype).toBe('quantW');
-    const out = layer.argmax(upload(root, x, { ...matrix(1, IN), dtype }));
+    const out = layer.argmax(upload(root, x, [1, IN], dtype));
     expect(out.pending!.op).toBe(IN / groupSize >= 4 ? 'argmaxDot' : 'sliceCols');
     expect(Array.from(await toArray(out, ex))).toEqual([WINNER]);
   });

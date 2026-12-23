@@ -79,22 +79,14 @@ export function uploadF32(a: TgpuRoot | Float32Array, b?: Float32Array): F32Buff
   return buf;
 }
 
-/** Makes a Value from data on the CPU or on the GPU, the way to get model
- *  input into a graph. `shape` is the dims, like [rows, cols] or [C, H, W], or
- *  a ValueMeta. `dtype` is how the Value stores its numbers: f32 by default,
- *  or the ValueMeta's own.
+/**
+ * Makes a Value from a Float32Array or a GPU buffer.
  *
- *  A Float32Array is copied into a new GPU buffer, converted when the dtype is
- *  f16; the Value's dispose() destroys that buffer. A TypeGPU storage buffer
- *  or a raw GPUBuffer is used as is, without a copy, so what is written to it
- *  later is what the Value holds. It stays the caller's to destroy, after the
- *  last use of the Value: dispose() leaves it alive.
- *
- *  A buffer has to come from the root's device, hold the shape's elements in
- *  its dtype and have STORAGE usage; toArray() also needs COPY_SRC. It may be
- *  larger than the shape. An f16 shape with an odd element count needs room
- *  for one more element. Throws INVALID_ARGUMENT for a buffer that does not
- *  fit, and UNSUPPORTED_DEVICE for one larger than a shader can bind. */
+ * @param data A Float32Array is copied to the GPU. A GPU buffer is used without
+ *   a copy and needs STORAGE usage.
+ * @param shape The dims, like [3, 224, 224], or a ValueMeta.
+ * @param dtype f32 by default.
+ */
 export function tensor(
   data: Float32Array | GpuBufferRef | GPUBuffer,
   shape: readonly number[] | ValueMeta,

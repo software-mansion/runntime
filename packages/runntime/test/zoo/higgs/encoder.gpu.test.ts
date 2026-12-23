@@ -83,7 +83,7 @@ describe('HiggsEncoder on the GPU', () => {
         for (let j = 0; j < dim; j++) sq += embed[row * dim + j]! ** 2;
         return -sq / 2;
       });
-      expect(q.scores!.weight.shape).toEqual(matrix(dim, size));
+      expect(q.scores!.weight.shape).toEqual(shapeMeta([dim, size]));
       expect(await toArray(q.scores!.weight, ex)).toEqual(Float32Array.from(weight));
       expectClose(await toArray(q.scores!.bias, ex), bias, { atol: 1e-6, rtol: 1e-6 });
     }

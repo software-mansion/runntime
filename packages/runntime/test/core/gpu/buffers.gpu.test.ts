@@ -11,6 +11,7 @@ import {
   type GpuBufferRef,
   hwc4Meta,
   shapeMeta,
+  type Value,
   type ValueMeta,
 } from '../../../src/core/graph/value.ts';
 import { buffersSince, gpu, liveBuffers, requireFeature } from '../../gpu.ts';

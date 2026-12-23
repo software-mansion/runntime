@@ -21,6 +21,8 @@ import {
   gelu,
   inTorchShape,
   logitStats,
+  matmul,
+  mean,
   mul,
   nn,
   reshape,
@@ -408,44 +410,13 @@ class SemanticEncoder extends nn.Module {
   }
 }
 
-/** A codebook's rows, and a score per row that is largest at the row nearest
- *  to the input: 2·row·x − |row|², the squared distance less |x|², negated.
- *  The load derives the score from the rows and drops the training state. */
-class Codebook extends nn.Module {
-  readonly embed: nn.Parameter;
-  readonly score: nn.Linear;
-  constructor(size: number, dim: number) {
-    super();
-    this.embed = new nn.Parameter([size, dim]);
-    this.score = new nn.Linear(dim, size);
-  }
-  override transformStateDict(sd: LazyStateDict, prefix: string): void {
-    const embed = requireTensor(sd, at(prefix, 'embed'), WHAT);
-    const [size, dim] = embed.shape as [number, number];
-    for (const name of ['cluster_size', 'embed_avg', 'inited']) sd.tensors.delete(at(prefix, name));
-    // The rows' bytes count once, under embed.
-    sd.tensors.set(
-      at(prefix, 'score.weight'),
-      derive([size, dim], [embed], ([e]) => e.map((x) => 2 * x), 0),
-    );
-    sd.tensors.set(
-      at(prefix, 'score.bias'),
-      derive(
-        [size],
-        [embed],
-        ([e]) => {
-          const out = new Float32Array(size);
-          for (let i = 0; i < size; i++) {
-            let sq = 0;
-            for (let j = 0; j < dim; j++) sq += e[i * dim + j]! ** 2;
-            out[i] = -sq;
-          }
-          return out;
-        },
-        0,
-      ),
-    );
-  }
+/** A row's score per codebook row, largest at the nearest row: row·x −
+ *  |row|²/2, half the squared distance less |x|²/2, negated. */
+interface Scores {
+  /** The codebook's rows as the matmul's weight [dim, size]. */
+  weight: Value;
+  /** −|row|²/2 per row, [size, 1]. */
+  bias: Value;
 }
 
 class VectorQuantizer extends nn.Module {

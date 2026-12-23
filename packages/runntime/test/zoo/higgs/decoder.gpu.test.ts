@@ -33,7 +33,7 @@ async function loaded(sd: LazyStateDict | Sd, cfg: HiggsDecoderConfig, dtype: 'f
 
 /** The decoder's samples for `codes`, each codebook's indices uploaded. */
 function decode(dec: HiggsDecoder, codes: Int32Array): Promise<Float32Array> {
-  const ids = dec.ids(codes, FRAMES).map((rows) => upload(root, rows, matrix(FRAMES, 1)));
+  const ids = dec.ids(codes, FRAMES).map((rows) => upload(root, rows, [FRAMES, 1]));
   return toArray(dec.forward(ids), ex);
 }
 
@@ -48,10 +48,12 @@ describe('HiggsDecoder', () => {
       const dec = await loaded(sd, CFG, dtype);
       const codes = codesFor(CFG);
       const got = await decode(dec, codes);
-      const x = upload(root, Float32Array.from(latents(codes, FRAMES)), {
-        ...matrix(FRAMES, CFG.latent),
+      const x = upload(
+        root,
+        Float32Array.from(latents(codes, FRAMES)),
+        [FRAMES, CFG.latent],
         dtype,
-      });
+      );
       const want = await toArray(dec.acoustic_decoder.forward(x), ex);
       // f16 rounds the codebook rows, project_out's sum and fc2's output.
       const tol = dtype === 'f16' ? 4e-3 : 1e-5;
@@ -68,21 +70,16 @@ describe('HiggsDecoder from a quantized checkpoint', () => {
   )('$dtype int$bits matches the decoder loaded with the dequantized floats', async (c, ctx) => {
     if (c.dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
     const { file, dequantized } = quantize(checkpoint(QUANT_CFG, SPREAD).sd, c.bits);
-    const run = async (sd: LazyStateDict | Sd) => {
-      const dec = new HiggsDecoder(QUANT_CFG);
-      if (c.dtype === 'f16') dec.half(root);
-      onTestFinished(() => dec.dispose());
-      await dec.loadStateDict(sd, { root });
-      const frames = 16;
-      const codes = Int32Array.from(
-        { length: QUANT_CFG.codebooks * frames },
-        (_, i) => (i * 3) % QUANT_CFG.codebookSize,
-      );
-      const x = upload(root, dec.latents(codes, frames), [frames, QUANT_CFG.latent], c.dtype);
-      return toArray(dec.forward(x), ex);
-    };
-    const got = await run(await fromSafetensors(bufferSource(file), { chunkBytes: 0 }));
-    const want = await run(dequantized);
+    const codes = codesFor(QUANT_CFG);
+    const got = await decode(
+      await loaded(
+        await fromSafetensors(bufferSource(file), { chunkBytes: 0 }),
+        QUANT_CFG,
+        c.dtype,
+      ),
+      codes,
+    );
+    const want = await decode(await loaded(dequantized, QUANT_CFG, c.dtype), codes);
     // Both sum in f32 in another order; f16 rounds every layer's output.
     const tol = c.dtype === 'f16' ? 2e-3 : 1e-5;
     expectClose(got, want, { atol: tol * peakOf(want), rtol: tol });

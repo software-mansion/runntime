@@ -33,7 +33,6 @@ import {
   tensor,
   transpose,
   writeRows,
-  type LazyStateDict,
   type Value,
 } from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
@@ -291,7 +290,7 @@ export class VersorMT extends nn.Module {
     }
     const { dtype } = this.head_extra.value.shape;
     const shape = { elems: e * v, dtype, dims: [e, v] };
-    const table = materialized(shape, createStorageFor(root, shape));
+    const table = tensor(root, createStorageFor(root, shape), shape);
     const rows = tensor(root, embeddings, { elems: v * e, dtype, dims: [v, e] });
     const ex = gpuExecutor(root);
     try {

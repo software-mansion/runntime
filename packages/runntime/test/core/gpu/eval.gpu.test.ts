@@ -30,6 +30,7 @@ import {
   writeRows,
 } from '../../../src/core/graph/ops.ts';
 import { type Value } from '../../../src/core/graph/value.ts';
+import { ATTN_DECODE_CHUNK } from '../../../src/core/kernels/attention/attnDecode.ts';
 import type { F32Buffer } from '../../../src/core/kernels/common.ts';
 import {
   buffersSince,

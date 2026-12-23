@@ -194,7 +194,7 @@ describe('argmaxDot kernel, quantW weight', () => {
     expect(dots[want]! - second).toBeGreaterThan(1e-4 * Math.abs(dots[want]!));
 
     const got = await toArray(
-      argmaxDot(weight.w, upload(root, x, { ...matrix(1, k), dtype: c.dtype }), undefined, {
+      argmaxDot(weight.w, upload(root, x, [1, k], c.dtype), undefined, {
         scales: upload(root, weight.scales, [k / groupSize, n]),
         bits,
         groupSize,

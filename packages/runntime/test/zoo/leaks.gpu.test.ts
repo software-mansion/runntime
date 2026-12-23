@@ -222,7 +222,7 @@ const CASES: LeakCase[] = [
       const ex = gpuExecutor(root);
       const frames = 4;
       const codes = new Int32Array(TINY_HIGGS.codebooks * frames).fill(1);
-      const input = tensor(root, model.latents(codes, frames), [frames, TINY_HIGGS.latent]);
+      const ids = model.ids(codes, frames).map((rows) => tensor(root, rows, [frames, 1]));
       return {
         call: () => toArray(model.forward(ids), ex),
         dispose: () => {
