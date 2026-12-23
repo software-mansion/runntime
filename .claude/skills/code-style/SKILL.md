@@ -100,6 +100,29 @@ Short bad/good pairs are in [examples.md](examples.md).
 - No filler: "Note:", "IMPORTANT", "This function...", "Helper to...",
   "Simply", emojis.
 - Do not over-explain. Obvious code gets no comment.
+- Doc comments on exports are standard JSDoc and say only what the caller has
+  to know. Leave out implementation details: conversions, padding, who calls
+  it, checks whose error already explains itself.
+
+  ```ts
+  // Bad: a page of internals in a tooltip.
+  /** Makes a Value from data on the CPU or on the GPU, the way to get model
+   *  input into a graph. A Float32Array is copied into a new GPU buffer,
+   *  converted when the shape is f16. A TypeGPU storage buffer or a raw
+   *  GPUBuffer is used as is, so what is written to it later is what the Value
+   *  holds. An f16 shape with an odd element count needs room for one more
+   *  element. Throws UNSUPPORTED_DEVICE for one larger than a shader can bind. */
+
+  // Good
+  /**
+   * Makes a Value from a Float32Array or a GPU buffer.
+   *
+   * @param data A Float32Array is copied to the GPU. A GPU buffer is used
+   *   without a copy and needs STORAGE usage.
+   * @param shape The dims, like [3, 224, 224], or a ValueMeta.
+   * @param dtype f32 by default.
+   */
+  ```
 
 ## Docs (apps/docs)
 
