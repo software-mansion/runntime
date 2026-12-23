@@ -351,6 +351,19 @@ export function shapeSpan(shape: ValueMeta): {
   };
 }
 
+/** Unwraps a buffer to read back. Without COPY_SRC the copy fails and the read
+ *  returns stale numbers. */
+export function readableBuffer(root: TgpuRoot, buffer: GpuBufferRef): GPUBuffer {
+  const raw = root.unwrap(buffer);
+  if (!(raw.usage & GPUBufferUsage.COPY_SRC)) {
+    throw new RunntimeError(
+      'INVALID_ARGUMENT',
+      'toArray: the buffer needs COPY_SRC usage to be read, add GPUBufferUsage.COPY_SRC',
+    );
+  }
+  return raw;
+}
+
 /** Copies one materialized buffer back as f32s, with its own submit. */
 export function readbackShape(
   root: TgpuRoot,
@@ -368,7 +381,7 @@ export function readbackShapes(
   return readbackManySpans(
     root,
     items.map(({ buffer, shape }) => ({
-      buffer: root.unwrap(buffer),
+      buffer: readableBuffer(root, buffer),
       ...shapeSpan(shape),
     })),
   );

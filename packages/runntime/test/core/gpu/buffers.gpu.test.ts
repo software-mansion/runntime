@@ -4,11 +4,12 @@ import { d } from 'typegpu';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { tensor } from '../../../src/core/gpu/buffers.ts';
 import { toArray } from '../../../src/core/gpu/eval.ts';
-import { add, toChw } from '../../../src/core/graph/ops.ts';
+import { add, toChw, writeRows } from '../../../src/core/graph/ops.ts';
 import {
   hwc4Meta,
   matrix,
   type GpuBufferRef,
+  type Value,
   type ValueMeta,
 } from '../../../src/core/graph/value.ts';
 import { buffersSince, gpu, liveBuffers, requireFeature } from '../../gpu.ts';
@@ -104,6 +105,26 @@ describe('tensor() over a GPU buffer', () => {
     const buffer = rawBuffer(16, STORAGE | COPY_DST | COPY_SRC);
     write(buffer, 'f32', [1, 2, 3, 4]);
     expect([...(await toArray(tensor(buffer, [2, 2])))]).toEqual([1, 2, 3, 4]);
+  });
+
+  it.each<{ name: string; read: (x: Value) => Value; held: number[] }>([
+    { name: 'the Value itself', read: (x) => x, held: [1, 2, 3, 4] },
+    // Shares the buffer of x, and is copied in the submit that computes it.
+    {
+      name: 'a writeRows result',
+      read: (x) => writeRows(x, tensor(root, new Float32Array([5, 6]), [1, 2]), 0),
+      held: [5, 6, 3, 4],
+    },
+  ])('toArray() rejects a buffer without COPY_SRC: $name', async ({ read, held }) => {
+    const buffer = rawBuffer(16);
+    write(buffer, 'f32', [1, 2, 3, 4]);
+    const x = tensor(root, buffer, [2, 2]);
+    await expect(toArray(read(x))).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: expect.stringContaining('COPY_SRC'),
+    });
+    // Only the read fails: the ops before it ran, and the engine still works.
+    expect([...(await toArray(add(x, 0)))]).toEqual(held);
   });
 
   it('accepts a buffer as large as a shader can bind', () => {
