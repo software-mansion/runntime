@@ -96,7 +96,7 @@ async function round(gpu: GpuSetup, i: 0 | 1, call: () => Value, calls: number):
   const lib = i === 0 ? (libA as Lib) : libB;
   const ys = Array.from({ length: calls }, call);
   lib.evalValues(ys, gpu.executors[i]);
-  gpu.executors[i].releaseValues(ys);
+  for (const y of ys) gpu.executors[i].releaseOutput(y.buffer, y.shape);
   await gpu.root.device.queue.onSubmittedWorkDone();
   const ns = (await gpu.profiler.collect()).reduce((a, b) => a + b, 0);
   if (ns === 0) throw new Error(`no GPU time recorded on ${i === 0 ? 'A' : 'B'}`);
@@ -161,8 +161,9 @@ async function measure(
     const yB = callB();
     const outA = await readOut(libA as Lib, yA, gpu.executors[0]);
     const outB = await readOut(libB, yB, gpu.executors[1]);
-    gpu.executors[0].releaseValues([yA]);
-    gpu.executors[1].releaseValues([yB]);
+    // An hwc4 output was an intermediate of readOut()'s eval, which released it.
+    if (yA.state === 'materialized') gpu.executors[0].releaseOutput(yA.buffer, yA.shape);
+    if (yB.state === 'materialized') gpu.executors[1].releaseOutput(yB.buffer, yB.shape);
     const outBytes = yB.shape.elems * (yB.shape.dtype === 'f16' ? 2 : 4);
 
     // Apple GPUs idle at a low clock and ramp up only under sustained load,

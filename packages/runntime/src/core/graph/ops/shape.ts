@@ -233,15 +233,18 @@ function concatChannelsHwc4(x: Value, y: Value): Value {
  *  caller-owned buffer behind dst, returning a view of that same buffer.
  *
  *  The result aliases dst, so the driver never allocates or pool-releases for
- *  it. Built for KV-cache appends: existing rows are never copied, and rows
- *  past the view keep whatever they held. */
+ *  it, and its dispose() leaves dst usable. Do not read the result after dst
+ *  is disposed: that frees the shared buffer. Built for KV-cache appends:
+ *  existing rows are never copied, and rows past the view keep whatever they
+ *  held. */
 export function writeRows(dst: Value, src: Value, startRow: number): Value {
   const [dstRows, dstCols, dtype] = want2d('writeRows.dst', dst, FLOAT_DTYPES);
   const [srcRows, srcCols, srcDtype] = want2d('writeRows.src', src, FLOAT_DTYPES);
   if (srcDtype !== dtype) {
     throw new Error(`writeRows: dtype mismatch — dst is ${dtype}, src is ${srcDtype}`);
   }
-  if (dst.state !== 'materialized') {
+  // A disposed dst throws in the eval, which says why it is gone.
+  if (dst.state === 'pending') {
     throw new Error('writeRows: dst must be a materialized (caller-owned) buffer');
   }
   if (srcCols !== dstCols) {

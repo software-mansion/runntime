@@ -157,7 +157,7 @@ async function teacherForcedSteps(model: VersorMT, i: number) {
         t,
       );
       logits.push((await toArray(step, ex)).slice(0, cfg.vocabSize));
-      ex.releaseValues([step]);
+      step.dispose();
       stepEmb.buffer.destroy();
       bosRows?.buffer.destroy();
     }

@@ -1,6 +1,7 @@
 /** The device-agnostic eval driver: walks the pending sub-DAG, dispatches each
  *  node once in dependency order, and submits one batch. */
 
+import { RunntimeError } from '../error.ts';
 import type { EagerDtype, GpuBufferRef, ValueMeta, Value } from './value.ts';
 
 const isFloat = (dtype: EagerDtype): boolean => dtype === 'f32' || dtype === 'f16';
@@ -17,6 +18,10 @@ export interface DispatchExtras {
 export interface Executor {
   acquireOutput(shape: ValueMeta): GpuBufferRef;
   releaseOutput(buffer: GpuBufferRef, shape: ValueMeta): void;
+  /** releaseOutput() for a target's dispose(), when a submit that has not run
+   *  yet may still read the buffer. An executor without it uses
+   *  releaseOutput(). */
+  releaseTarget?(buffer: GpuBufferRef, shape: ValueMeta): void;
   dispatch(
     node: Value,
     inputs: readonly GpuBufferRef[],
@@ -38,7 +43,6 @@ export interface Executor {
 }
 
 export interface Releaser {
-  releaseValues(values: readonly Value[]): void;
   dispose(): void;
 }
 
@@ -55,7 +59,10 @@ function collectPending(targets: readonly Value[]): Value[] {
   const seen = new Set<Value>();
   const visit = (v: Value): void => {
     if (v.state === 'released') {
-      throw new Error(`evalValues: '${v.pending?.op ?? 'upload'}': ${v.releasedReason}`);
+      throw new RunntimeError(
+        'RESOURCE_DISPOSED',
+        `evalValues: '${v.pending?.op ?? 'upload'}': ${v.releasedReason}`,
+      );
     }
     if (v.state === 'materialized' || seen.has(v)) return;
     seen.add(v);
@@ -68,9 +75,10 @@ function collectPending(targets: readonly Value[]): Value[] {
 
 const IN_PLACE_OPS = new Set(['writeRows']);
 
-/** Evaluates every pending Value `targets` depend on, in one submit. When it
- *  throws, the queued dispatches are dropped, the buffers it acquired go back
- *  to the executor and the Values it materialized are marked released. */
+/** Evaluates every pending Value `targets` depend on, in one submit. Each
+ *  target keeps its buffer until its dispose(). When it throws, the queued
+ *  dispatches are dropped, the buffers it acquired go back to the executor and
+ *  the Values it materialized are marked released. */
 export function evalValues(targets: readonly Value[], ex: Executor): void {
   const order = collectPending(targets);
   const produced = new Set<Value>(order);
@@ -205,6 +213,17 @@ export function evalValues(targets: readonly Value[], ex: Executor): void {
     return buf;
   };
 
+  /** Gives `v` its buffer, and the right to release it unless the buffer
+   *  belongs to an alias or holder. */
+  const setOutput = (v: Value, buf: GpuBufferRef): void =>
+    v.setMaterialized(
+      buf,
+      ownedElsewhere.has(v)
+        ? undefined
+        : () =>
+            ex.releaseTarget ? ex.releaseTarget(buf, v.shape) : ex.releaseOutput(buf, v.shape),
+    );
+
   const dispatchNode = (v: Value, i: number): void => {
     const aliasedConv = addAlias.get(v);
     if (IN_PLACE_OPS.has(v.pending!.op)) {
@@ -215,7 +234,7 @@ export function evalValues(targets: readonly Value[], ex: Executor): void {
       v.setMaterialized(out);
     } else if (aliasedConv !== undefined) {
       // Fused add: the conv already wrote act(conv)+x — just take its buffer.
-      v.setMaterialized(aliasedConv.buffer);
+      setOutput(v, aliasedConv.buffer);
     } else if (
       (v.pending!.op === 'concatChannels' || v.pending!.op === 'concatChannelsHwc4') &&
       concatInto.has(v)
@@ -235,7 +254,7 @@ export function evalValues(targets: readonly Value[], ex: Executor): void {
           );
         }
       });
-      v.setMaterialized(buf);
+      setOutput(v, buf);
     } else if (
       (v.pending!.op === 'concatChannels' || v.pending!.op === 'concatChannelsHwc4') &&
       ex.copyInto &&
@@ -249,7 +268,7 @@ export function evalValues(targets: readonly Value[], ex: Executor): void {
           ex.copyInto!(inp.buffer, buf, inp.shape, v.shape, j === 0 ? 0 : a.shape.elems);
         }
       });
-      v.setMaterialized(buf);
+      setOutput(v, buf);
     } else {
       const slot = concatInto.get(v);
       const out = slot !== undefined ? bufferFor(slot.holder) : acquire(v.shape);
@@ -264,8 +283,7 @@ export function evalValues(targets: readonly Value[], ex: Executor): void {
             }
           : undefined;
       ex.dispatch(v, inputs, out, extras);
-      v.setMaterialized(out);
-      if (slot !== undefined) ownedElsewhere.add(v);
+      setOutput(v, out);
     }
     // Dedupe: mul(x, x) would otherwise release one buffer twice.
     // ownedElsewhere inputs belong to an alias or holder now.

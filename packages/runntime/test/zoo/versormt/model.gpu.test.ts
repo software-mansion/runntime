@@ -34,7 +34,7 @@ describe('VersorMT output table', () => {
       0,
     );
     evalValues([logits], ex);
-    onTestFinished(() => ex.releaseValues([logits]));
+    onTestFinished(() => logits.dispose());
 
     const h = await toArray(bias!.value, ex);
     const headBias = await toArray(model.head_bias.value, ex);

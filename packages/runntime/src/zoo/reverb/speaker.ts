@@ -150,7 +150,7 @@ export function createReverbSpeaker(
     let lastFine: Value | undefined;
     const free = () => {
       for (const v of owned.splice(0)) v.buffer.destroy();
-      if (lastFine) ex.releaseValues([lastFine]);
+      lastFine?.dispose();
       lastFine = undefined;
       ex.trim();
     };
@@ -239,12 +239,13 @@ export function createReverbSpeaker(
               if (fine) evalValues([stats, logits], ex);
               out = await toArray(stats, ex);
             } finally {
-              ex.releaseValues([stats, ...(guide ? [guide] : [])]);
+              stats.dispose();
+              guide?.dispose();
               if (guide) lastFine = undefined;
               if (fine && !guided) {
-                if (lastFine) ex.releaseValues([lastFine]);
+                lastFine?.dispose();
                 lastFine = logits;
-              } else ex.releaseValues([logits]);
+              } else logits.dispose();
             }
             const n = booksOf(fine) * T;
             const skip = fine ? COARSE_CODEBOOKS * T : 0;
@@ -301,8 +302,8 @@ export function createReverbSpeaker(
         y = codec.forward(ids);
         return await toArray(y, codecEx);
       } finally {
-        if (y) codecEx.releaseValues([y]);
-        for (const id of ids) id.buffer.destroy();
+        y?.dispose();
+        for (const id of ids) id.dispose();
         codecEx.trim();
       }
     },

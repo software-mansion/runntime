@@ -93,15 +93,15 @@ export function gpuWithoutF16(): Promise<{ root: TgpuRoot; ex: RunntimeExecutor 
   return deviceWithoutF16;
 }
 
-/** `tensor()` whose buffer is destroyed when the test ends: uploads are
- *  outside the executor's pool, so the caller frees them. */
+/** `tensor()` disposed when the test ends: uploads are outside the executor's
+ *  pool, so the caller frees them. */
 export function upload(
   root: TgpuRoot,
   data: Float32Array,
   shape: readonly [number, number] | ValueMeta,
 ): Value {
   const value = tensor(root, data, shape);
-  onTestFinished(() => value.buffer.destroy());
+  onTestFinished(() => value.dispose());
   return value;
 }
 

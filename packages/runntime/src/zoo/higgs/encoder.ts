@@ -518,7 +518,7 @@ export class HiggsEncoder extends nn.Module<[Value, Value], Value> {
         };
       });
     } finally {
-      ex.releaseValues(values);
+      for (const value of values) value.dispose();
     }
   }
 

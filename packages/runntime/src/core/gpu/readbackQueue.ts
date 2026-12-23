@@ -3,11 +3,19 @@
  *  One request may be pending at a time; the next submit consumes it. */
 
 import type { TgpuRoot } from 'typegpu';
-import type { Value } from '../graph/value.ts';
+import type { GpuBufferRef, Value, ValueMeta } from '../graph/value.ts';
 import { leaseStaging, readableBuffer, shapeSpan } from './buffers.ts';
 
-export interface PendingReadback {
+interface PendingReadback {
   values: readonly Value[];
+  resolve: (a: Float32Array[]) => void;
+  reject: (e: unknown) => void;
+}
+
+/** A request whose Values have their buffers. It holds the buffers, so the
+ *  copy still runs when a Value is disposed before a submit that runs later. */
+export interface ReadyReadback {
+  items: readonly { buffer: GpuBufferRef; shape: ValueMeta }[];
   resolve: (a: Float32Array[]) => void;
   reject: (e: unknown) => void;
 }
@@ -38,11 +46,18 @@ export class ReadbackQueue {
   }
 
   /** Removes the queued request and returns it, for a submit that runs
-   *  later: it then carries this request, not one queued in between. */
-  take(): PendingReadback | undefined {
-    const rb = this.pending;
+   *  later: it then carries this request, not one queued in between. Rejects
+   *  the request instead when one of its Values has no buffer. */
+  take(): ReadyReadback | undefined {
+    if (this.pending === undefined) return undefined;
+    const { values, resolve, reject } = this.pending;
     this.pending = undefined;
-    return rb;
+    try {
+      return { items: values.map(({ buffer, shape }) => ({ buffer, shape })), resolve, reject };
+    } catch (err) {
+      reject(err);
+      return undefined;
+    }
   }
 
   submit(build: (encoder: GPUCommandEncoder) => void, rb = this.take()): void {
@@ -62,14 +77,14 @@ export class ReadbackQueue {
 
   private encodeReadback(
     encoder: GPUCommandEncoder,
-    rb: PendingReadback,
+    rb: ReadyReadback,
   ): ((err?: unknown) => void) | undefined {
     let lease: ReturnType<typeof leaseStaging>;
     const spans: (ReturnType<typeof shapeSpan> & { buffer: GPUBuffer })[] = [];
     let total = 0;
     try {
-      for (const v of rb.values) {
-        const span = { buffer: readableBuffer(this.root, v.buffer), ...shapeSpan(v.shape) };
+      for (const { buffer, shape } of rb.items) {
+        const span = { buffer: readableBuffer(this.root, buffer), ...shapeSpan(shape) };
         spans.push(span);
         total += span.bytes;
       }

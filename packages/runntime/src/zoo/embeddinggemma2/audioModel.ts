@@ -401,7 +401,7 @@ export class EmbeddingGemma2AudioModel extends nn.Module<[Value], Value> {
       evalValues(rows, ex);
       data = await read;
     } finally {
-      ex.releaseValues(rows);
+      for (const row of rows) row.dispose();
     }
     const uploaded: Value[] = [];
     try {

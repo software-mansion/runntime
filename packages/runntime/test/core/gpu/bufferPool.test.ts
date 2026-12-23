@@ -94,4 +94,28 @@ describe('BufferPool', () => {
     pool.dispose();
     expect(made[0]!.destroyed).toBe(1);
   });
+
+  it('ignores a second release of the same buffer', () => {
+    const { pool } = stubPool();
+    const a = pool.acquire(f32(16));
+    pool.release(a, f32(16));
+    pool.release(a, f32(16));
+    expect(pool.acquire(f32(16))).toBe(a);
+    expect(pool.acquire(f32(16))).not.toBe(a);
+  });
+
+  it('ignores a release after dispose, which destroyed the buffer', () => {
+    const { pool } = stubPool();
+    const a = pool.acquire(f32(16));
+    pool.dispose();
+    pool.release(a, f32(16));
+    expect(pool.acquire(f32(16))).not.toBe(a);
+  });
+
+  it('ignores the release of a buffer it never made', () => {
+    const { pool } = stubPool();
+    const other = stubPool().pool.acquire(f32(16));
+    pool.release(other, f32(16));
+    expect(pool.acquire(f32(16))).not.toBe(other);
+  });
 });

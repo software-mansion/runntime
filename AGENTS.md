@@ -37,9 +37,11 @@ Before adding a model, a size or a precision to the zoo, read
   config, and pass runtime-variable dims in uniforms, so a new input length
   never compiles a shader.
 - Never destroy a pooled buffer by hand: intermediates go back to the
-  executor's pool after their last consumer is dispatched. Uploads made with
-  `tensor()` or `uploadF32` are outside the pool, and whoever made them
-  destroys them.
+  executor's pool after their last consumer is dispatched. `value.dispose()`
+  frees a Value: a result's buffer goes back to the pool, a `tensor()` upload
+  is destroyed, and a buffer the caller passed in stays the caller's. Uploads
+  made with `uploadF32` are outside the pool, and whoever made them destroys
+  them.
 - A model whose input length varies gets its own executor and calls `trim()`
   after each call. The pool keeps free buffers per exact size, so without
   `trim()` it holds a set for every length it has seen.
