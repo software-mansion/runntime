@@ -7,10 +7,8 @@ import { ROPE_LAYOUTS, type RopeLayout } from '../../kernels/attention/rope.ts';
 import { pending, Value } from '../value.ts';
 import { FLOAT_DTYPES, WINDOW_INF, want2d } from './shared.ts';
 
-/** Widest head sdpa takes with more than one query row. */
+/** Widest head sdpa takes. */
 const MAX_HEAD_DIM = 512;
-/** Widest head the decode kernels (one query row) take. */
-const MAX_DECODE_HEAD_DIM = 128;
 
 /** Scaled-dot-product attention over the band-mask family, with GQA and
  *  optional sinks. kvLen is independent of qLen.
@@ -61,11 +59,8 @@ export function sdpa(
   if (kvHeads <= 0 || qHeads % kvHeads !== 0) {
     throw new Error(`sdpa: qHeads ${qHeads} not divisible by kvHeads ${kvHeads}`);
   }
-  // Prefill kernels size their registers per head size; decode keeps a
-  // fixed 128-wide accumulator.
-  const maxHeadDim = qLen === 1 ? MAX_DECODE_HEAD_DIM : MAX_HEAD_DIM;
-  if (headDim > maxHeadDim) {
-    throw new Error(`sdpa: headDim ${headDim} exceeds the kernel's max (${maxHeadDim})`);
+  if (headDim > MAX_HEAD_DIM) {
+    throw new Error(`sdpa: headDim ${headDim} exceeds the kernel's max (${MAX_HEAD_DIM})`);
   }
   const lowerWindow = (name: string, w: number): number => {
     if (w === Infinity) return WINDOW_INF;
