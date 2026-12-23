@@ -195,6 +195,22 @@ function moeBlock(name: string, tokens: number, recorded?: string): AbCase {
   };
 }
 
+/** argmaxDot over a quantW weight [n, v] in scale groups of 32. */
+function argmaxDotQuant(name: string, v: number, n: number, bits: 8 | 4): AbCase {
+  return {
+    name,
+    needs: ['shader-f16'],
+    build: (version) => {
+      const x = randMat(version, 1, n, 'f16');
+      const { w, scales } = quantWeight(version, 1, n, v, bits, 32);
+      const call = () => version.lib.argmaxDot(w, x, undefined, { scales, bits, groupSize: 32 });
+      // A base without the quantW route throws here and the case skips.
+      call();
+      return call;
+    },
+  };
+}
+
 /** With `bias`, a zero f32 bias [v], so the result matches a version
  *  without the bias input. */
 function argmaxDot(name: string, v: number, n: number, dtype: Float = 'f32', bias = false): AbCase {
@@ -435,4 +451,8 @@ abSuite('matmul', [
   argmaxDot('argmaxDot f16, streaming-medium [32768,640]', 32768, 640, 'f16'),
   // hasBias: a version without it ignores the zero bias.
   argmaxDot('argmaxDot f16 + bias, Whisper vocab [51865,768]', 51865, 768, 'f16', true),
+  argmaxDotQuant('argmaxDot f16 int4, [640,32768]', 32768, 640, 4),
+  argmaxDotQuant('argmaxDot f16 int8, [640,32768]', 32768, 640, 8),
+  argmaxDotQuant('argmaxDot f16 int4, 4 scale groups [128,32768]', 32768, 128, 4),
+  argmaxDotQuant('argmaxDot f16 int8, 4 scale groups [128,32768]', 32768, 128, 8),
 ]);

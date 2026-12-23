@@ -48,10 +48,11 @@ function sdpa(name: string, o: Attn): AbCase {
           sinks,
           keyBias: o.keyBias,
         });
-      // A base without keyBias ignores it, so the case skips there. The key
-      // bias is the last four attrs.
-      if (o.keyBias && call().pending?.attrs?.at(-4) !== 1)
-        throw new Error('sdpa takes no keyBias');
+      // A base that refuses the shape throws here and the case skips.
+      const probe = call();
+      // A base without keyBias ignores it, so the case skips there too. The
+      // key bias is the last four attrs.
+      if (o.keyBias && probe.pending?.attrs?.at(-4) !== 1) throw new Error('sdpa takes no keyBias');
       return call;
     },
   };
@@ -146,7 +147,7 @@ function local(
 }
 
 abSuite('attention', [
-  // decode: one query, kvLen ≤ 256.
+  // decode: one query that sees up to 256 keys.
   sdpa('decode, Moonshine-tiny self-attn, 8 heads hd 36, kv 120', {
     qLen: 1,
     kvLen: 120,
@@ -164,7 +165,7 @@ abSuite('attention', [
     dtype: 'f16',
     causal: true,
   }),
-  sdpa('decode, hd with no divisor tile, hd 37', {
+  sdpa('decode, hd no multiple of 4, hd 37', {
     qLen: 1,
     kvLen: 64,
     qHeads: 4,
@@ -172,7 +173,27 @@ abSuite('attention', [
     headDim: 37,
   }),
 
-  // decodeSplit: one query, kvLen > 256.
+  sdpa('decode f16, GQA 8/1 heads hd 256, window 512, kv 16', {
+    qLen: 1,
+    kvLen: 16,
+    qHeads: 8,
+    kvHeads: 1,
+    headDim: 256,
+    dtype: 'f16',
+    causal: true,
+    window: 511,
+  }),
+  sdpa('decode f16, GQA 8/1 heads hd 512, kv 16', {
+    qLen: 1,
+    kvLen: 16,
+    qHeads: 8,
+    kvHeads: 1,
+    headDim: 512,
+    dtype: 'f16',
+    causal: true,
+  }),
+
+  // decodeSplit: one query that sees more than 256 keys.
   sdpa('decodeSplit, Moonshine-tiny cross-attn, kv 1500', {
     qLen: 1,
     kvLen: 1500,
@@ -187,6 +208,26 @@ abSuite('attention', [
     kvHeads: 2,
     headDim: 64,
     dtype: 'f16',
+  }),
+
+  sdpa('decodeSplit f16, GQA 8/1 heads hd 256, window 512 of kv 1009', {
+    qLen: 1,
+    kvLen: 1009,
+    qHeads: 8,
+    kvHeads: 1,
+    headDim: 256,
+    dtype: 'f16',
+    causal: true,
+    window: 511,
+  }),
+  sdpa('decodeSplit f16, GQA 8/1 heads hd 512, kv 1009', {
+    qLen: 1,
+    kvLen: 1009,
+    qHeads: 8,
+    kvHeads: 1,
+    headDim: 512,
+    dtype: 'f16',
+    causal: true,
   }),
 
   // flash: qLen > 1, subgroups, hd % 16 = 0.

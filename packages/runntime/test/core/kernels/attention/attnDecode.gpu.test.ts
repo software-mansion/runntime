@@ -32,20 +32,30 @@ const decode = (kvLen: number, opts: Partial<SdpaCase> = {}): SdpaCase => ({
 });
 
 describe('attnDecode kernels', () => {
-  // Routes are picked in gpu/dispatch/attention.ts: qLen = 1 takes decode up
-  // to ATTN_DECODE_CHUNK keys and decodeSplit past it. Neither uses
-  // subgroups, so both devices run the same kernels.
+  // Routes are picked in gpu/dispatch/attention.ts: qLen = 1 takes decode
+  // while the query sees up to ATTN_DECODE_CHUNK keys and decodeSplit past
+  // it. Neither uses subgroups, so both devices run the same kernels.
   const CASES: { name: string; c: SdpaCase }[] = [
-    // decode: kvLen <= ATTN_DECODE_CHUNK
+    // decode: keys seen <= ATTN_DECODE_CHUNK
     { name: 'one key (decode)', c: decode(1) },
     { name: 'odd key count (decode)', c: decode(7) },
-    { name: 'one key per thread (decode)', c: decode(64) },
-    { name: 'one key past a thread each (decode)', c: decode(65) },
+    { name: 'fewer keys than columns (decode)', c: decode(7, { headDim: 64 }) },
     { name: 'at the chunk (decode)', c: decode(ATTN_DECODE_CHUNK) },
     { name: 'headDim 1 (decode)', c: decode(40, { headDim: 1 }) },
-    // decode: 37 has no tile of 8 or more that divides it, so the last tile is partial
     { name: 'headDim 37 (decode)', c: decode(40, { headDim: 37 }) },
-    { name: 'headDim 128, the widest it takes (decode)', c: decode(40, { headDim: 128 }) },
+    // decode: 256 / ceil(headDim / 4) threads share the keys of a column
+    // group: 4 at headDim 256, 3 from 257 with a partial last group, 2 from 341
+    { name: 'headDim 256 (decode)', c: decode(40, { headDim: 256 }) },
+    { name: 'headDim 257 (decode)', c: decode(40, { headDim: 257 }) },
+    { name: 'headDim 340 (decode)', c: decode(40, { headDim: 340 }) },
+    { name: 'headDim 341 (decode)', c: decode(40, { headDim: 341 }) },
+    { name: 'headDim 512, the widest sdpa takes (decode)', c: decode(40, { headDim: 512 }) },
+    // decode: the window keeps the keys seen under the chunk on a long cache
+    { name: 'a sliding window on a long cache (decode)', c: decode(1000, { windowLeft: 10 }) },
+    {
+      name: 'a window of the chunk on a long cache (decode)',
+      c: decode(1000, { windowLeft: ATTN_DECODE_CHUNK - 1 }),
+    },
     { name: 'a sliding window (decode)', c: decode(200, { windowLeft: 10 }) },
     { name: 'sinks (decode)', c: decode(200, { sinks: true }) },
     { name: 'a scale of 0.4 at the chunk (decode)', c: decode(ATTN_DECODE_CHUNK, { scale: 0.4 }) },
@@ -61,18 +71,39 @@ describe('attnDecode kernels', () => {
       name: 'a query that sees no key, with sinks (decode)',
       c: decode(5, { windowLeft: 0, windowRight: Infinity, qPosOffset: 9, sinks: true }),
     },
-    // decodeSplit: kvLen > ATTN_DECODE_CHUNK
+    // decode: no key seen is no split, however long the cache
+    {
+      name: 'a query that sees no key on a long cache, with sinks (decode)',
+      c: decode(300, { windowLeft: 0, windowRight: Infinity, qPosOffset: 400, sinks: true }),
+    },
+    // decodeSplit: keys seen > ATTN_DECODE_CHUNK
     { name: 'one key past the chunk (decodeSplit)', c: decode(ATTN_DECODE_CHUNK + 1) },
     {
       name: 'every chunk full (decodeSplit)',
       c: decode(ATTN_DECODE_CHUNK * ATTN_DECODE_MAX_CHUNKS),
     },
-    // decodeSplit: past ATTN_DECODE_MAX_CHUNKS chunks, so each chunk grows
+    {
+      name: 'a window one key past the chunk on a long cache (decodeSplit)',
+      c: decode(1000, { windowLeft: ATTN_DECODE_CHUNK }),
+    },
+    // decodeSplit: past ATTN_DECODE_MAX_CHUNKS chunks a chunk takes several rounds
+    {
+      name: 'one key past the chunk cap (decodeSplit)',
+      c: decode(ATTN_DECODE_CHUNK * ATTN_DECODE_MAX_CHUNKS + 1),
+    },
     { name: 'past the chunk cap (decodeSplit)', c: decode(5000) },
+    {
+      name: 'past the chunk cap, headDim 37, sinks and a scale of 0.4 (decodeSplit)',
+      c: decode(4999, { headDim: 37, sinks: true, scale: 0.4 }),
+    },
+    {
+      name: 'past the chunk cap, headDim 512 and sinks (decodeSplit)',
+      c: decode(5000, { headDim: 512, qHeads: 2, kvHeads: 1, sinks: true }),
+    },
     { name: 'headDim 37 (decodeSplit)', c: decode(600, { headDim: 37 }) },
-    { name: 'headDim 128 (decodeSplit)', c: decode(600, { headDim: 128 }) },
-    // decodeSplit: a window shorter than the chunks leaves the later ones empty
-    { name: 'a sliding window (decodeSplit)', c: decode(1000, { windowLeft: 10 }) },
+    { name: 'headDim 257 (decodeSplit)', c: decode(600, { headDim: 257 }) },
+    { name: 'headDim 512 (decodeSplit)', c: decode(600, { headDim: 512 }) },
+    { name: 'a sliding window (decodeSplit)', c: decode(1000, { windowLeft: 600 }) },
     { name: 'sinks (decodeSplit)', c: decode(1000, { sinks: true }) },
     {
       name: 'a scale of 0.4 one key past the chunk (decodeSplit)',
@@ -83,12 +114,7 @@ describe('attnDecode kernels', () => {
       c: decode(1000, { scale: 0.4, sinks: true }),
     },
     { name: 'every query head on one kv head (decodeSplit)', c: decode(600, { kvHeads: 1 }) },
-    // decodeSplit: the scratch holds partials for 64 heads
-    { name: '64 query heads (decodeSplit)', c: decode(600, { qHeads: 64, kvHeads: 8 }) },
-    {
-      name: 'a query that sees no key, with sinks (decodeSplit)',
-      c: decode(300, { windowLeft: 0, windowRight: Infinity, qPosOffset: 400, sinks: true }),
-    },
+    { name: '72 query heads (decodeSplit)', c: decode(600, { qHeads: 72, kvHeads: 8 }) },
   ];
   it.for(
     (['main', 'noSubgroups'] as const).flatMap((device) =>
@@ -100,13 +126,9 @@ describe('attnDecode kernels', () => {
     await checkSdpa(dev, c, dtype);
   });
 
-  // Known bug: the decodeSplit scratch holds partials for 64 heads and its
-  // merge runs one workgroup of 64 threads, one per head, so heads past 64
-  // are never written. Turn into `it` with the fix.
-  // decodeSplit: kvLen > ATTN_DECODE_CHUNK
-  it.fails('72 query heads (decodeSplit)', () =>
-    checkSdpa(main, decode(600, { qHeads: 72, kvHeads: 8 })),
-  );
+  // decodeSplit: keys and values past 2^24 elements
+  it('a cache past 2^24 elements (decodeSplit)', () =>
+    checkSdpa(main, decode(4200, { qHeads: 8, kvHeads: 8, headDim: 512 })));
 
   // decodeSplit: two calls in one submit share the split scratch, so the
   // second must not overwrite partials the first merge has not read yet.
@@ -124,18 +146,18 @@ describe('attnDecode kernels', () => {
     expectClose(got, sdpaRef(firstWant, v, k, opts), { atol: 2e-5, rtol: 1e-4 });
   });
 
-  it('refuses a head wider than 128', () => {
-    const q = upload(root, new Float32Array(130), [1, 130]);
-    const kv = upload(root, new Float32Array(4 * 130), [4, 130]);
+  it('refuses a head wider than 512', () => {
+    const q = upload(root, new Float32Array(516), [1, 516]);
+    const kv = upload(root, new Float32Array(4 * 516), [4, 516]);
     const opts = {
       qHeads: 1,
       kvHeads: 1,
-      headDim: 130,
+      headDim: 516,
       windowLeft: Infinity,
       windowRight: 0,
       qPosOffset: 3,
     };
-    expect(() => sdpa(q, kv, kv, opts)).toThrow(/headDim 130 exceeds the kernel's max \(128\)/);
+    expect(() => sdpa(q, kv, kv, opts)).toThrow(/headDim 516 exceeds the kernel's max \(512\)/);
   });
 
   it('refuses segments', () => {
