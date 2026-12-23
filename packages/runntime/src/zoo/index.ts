@@ -45,6 +45,14 @@ export {
 } from './tasks/nlp/privacyFilter.ts';
 
 export {
+  createTextGenerator,
+  type ChatMessage,
+  type GenerateOptions,
+  type TextGenerator,
+  type TextGeneratorModel,
+} from './tasks/nlp/textGeneration.ts';
+
+export {
   createTranslation,
   type TranslateOptions,
   type Translation,

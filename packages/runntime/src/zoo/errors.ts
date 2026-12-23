@@ -1,6 +1,7 @@
 /** Every error from a create<Task>() call or a model method is a
  *  RunntimeError. An error that has a code keeps it. Any other error gets
- *  the code of the step that failed. */
+ *  the code of the step that failed. An error a caller's callback throws
+ *  comes back as it is. */
 
 import {
   isRunntimeError,
