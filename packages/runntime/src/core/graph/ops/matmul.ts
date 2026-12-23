@@ -53,7 +53,7 @@ export function matmul(a: Value, b: Value, opts: MatmulOpts = {}): Value {
   const ad = a.shape.dims;
   const bd = b.shape.dims;
   if (!ad || ad.length !== 2 || !bd || bd.length !== 2) {
-    throw new Error('matmul: both inputs must be 2D matrices (use matrix())');
+    throw new Error('matmul: both inputs must be 2D, like [rows, cols]');
   }
   // The kernel binds one element type for every buffer it touches.
   if (a.shape.dtype !== b.shape.dtype || (a.shape.dtype !== 'f32' && a.shape.dtype !== 'f16')) {

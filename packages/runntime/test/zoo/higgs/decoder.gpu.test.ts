@@ -3,7 +3,6 @@
  *  dequantized floats in torch's layout. */
 import { describe, it, onTestFinished } from 'vitest';
 import { toArray } from '../../../src/core/gpu/eval.ts';
-import { matrix } from '../../../src/core/graph/value.ts';
 import {
   bufferSource,
   fromSafetensors,
@@ -34,7 +33,7 @@ async function loaded(sd: LazyStateDict | Sd, cfg: HiggsDecoderConfig, dtype: 'f
 
 /** The decoder's samples for `codes`, each codebook's indices uploaded. */
 function decode(dec: HiggsDecoder, codes: Int32Array): Promise<Float32Array> {
-  const ids = dec.ids(codes, FRAMES).map((rows) => upload(root, rows, matrix(FRAMES, 1)));
+  const ids = dec.ids(codes, FRAMES).map((rows) => upload(root, rows, [FRAMES, 1]));
   return toArray(dec.forward(ids), ex);
 }
 
@@ -49,10 +48,12 @@ describe('HiggsDecoder', () => {
       const dec = await loaded(sd, CFG, dtype);
       const codes = codesFor(CFG);
       const got = await decode(dec, codes);
-      const x = upload(root, Float32Array.from(latents(codes, FRAMES)), {
-        ...matrix(FRAMES, CFG.latent),
+      const x = upload(
+        root,
+        Float32Array.from(latents(codes, FRAMES)),
+        [FRAMES, CFG.latent],
         dtype,
-      });
+      );
       const want = await toArray(dec.acoustic_decoder.forward(x), ex);
       // f16 rounds the codebook rows, project_out's sum and fc2's output.
       const tol = dtype === 'f16' ? 4e-3 : 1e-5;

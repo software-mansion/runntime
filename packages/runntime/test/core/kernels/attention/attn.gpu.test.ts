@@ -1,6 +1,5 @@
 import { describe, expect, it, type TestContext } from 'vitest';
 import { sdpa } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
 import { GRID_Y_STRIDE } from '../../../../src/core/kernels/common.ts';
 import { gpu, gpuWithoutSubgroups, requireFeature, upload } from '../../../gpu.ts';
 import { checkSdpa, SDPA_OPTIONS, type SdpaCase } from './checkSdpa.ts';
@@ -318,7 +317,7 @@ describe('attn kernels', () => {
   it('refuses k in another dtype than q', (ctx) => {
     requireFeature(ctx, root, 'shader-f16');
     const q = upload(root, new Float32Array(32), [2, 16]);
-    const k = upload(root, new Float32Array(16), { ...matrix(2, 8), dtype: 'f16' });
+    const k = upload(root, new Float32Array(16), [2, 8], 'f16');
     const v = upload(root, new Float32Array(16), [2, 8]);
     expect(() => sdpa(q, k, v, heads)).toThrow(/q, k and v must share a dtype, got f32\/f16\/f32/);
   });

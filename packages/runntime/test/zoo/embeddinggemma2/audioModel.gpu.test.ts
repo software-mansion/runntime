@@ -1,7 +1,6 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { gpuExecutor, toArray } from '../../../src/core/gpu/eval.ts';
 import { toHwc, toHwc4 } from '../../../src/core/graph/ops.ts';
-import { tensor3d } from '../../../src/core/graph/value.ts';
 import { CpuParameter } from '../../../src/core/nn/module.ts';
 import {
   bufferSource,
@@ -160,7 +159,7 @@ describe('EmbeddingGemma2AudioModel on the GPU', () => {
   it('runs the two subsample convs as conv, LayerNorm over channels and ReLU', async () => {
     const want = subsampleRef(mel, { conv0, norm0, conv1, norm1 });
     const sub = model.audio_tower.subsample_conv_projection;
-    const x = toHwc4(upload(root, mel, tensor3d(1, frames, mels)), 'f32');
+    const x = toHwc4(upload(root, mel, [1, frames, mels]), 'f32');
     const y = toHwc(sub.layer1.forward(sub.layer0.forward(x)));
     expect(y.shape.dims).toEqual([2, mels / 4, c1]);
     expectClose(await toArray(y, ex), want, { atol: 1e-5, rtol: 1e-4 });
@@ -199,7 +198,7 @@ describe('EmbeddingGemma2AudioModel on the GPU', () => {
       // An f16 weight is an f32 value, so it loads as it is.
       expect([...(await toArray(sub.layer1.norm.weight.value, ex))]).toEqual([...roundF16(norm1)]);
       const want = subsampleRef(mel, f16Weights);
-      const x = toHwc4(upload(root, mel, tensor3d(1, frames, mels)), 'f32');
+      const x = toHwc4(upload(root, mel, [1, frames, mels]), 'f32');
       const y = toHwc(sub.layer1.forward(sub.layer0.forward(x)));
       expect(y.shape.dtype).toBe('f32');
       // The same tolerance as the f32 model: an f16 sum is past it.

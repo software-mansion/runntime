@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { convTranspose2d } from '../../../../src/core/graph/ops.ts';
-import { matrix, tensor3d } from '../../../../src/core/graph/value.ts';
 import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../../gpu.ts';
 
 const { root, ex } = await gpu();
@@ -47,8 +46,8 @@ async function checkConvTranspose(c: Case, dtype: 'f32' | 'f16') {
   const bias = c.bias ? round(randomF32(c.cOut, 3)) : undefined;
   const got = await toArray(
     convTranspose2d(
-      upload(root, x, { ...tensor3d(c.cIn, c.h, c.w), dtype }),
-      upload(root, wt, { ...matrix(c.cOut * c.k * c.k, c.cIn), dtype: 'f16' }),
+      upload(root, x, [c.cIn, c.h, c.w], dtype),
+      upload(root, wt, [c.cOut * c.k * c.k, c.cIn], 'f16'),
       bias && upload(root, bias, { elems: c.cOut, dtype }),
       { kernelSize: c.k, stride: c.k },
     ),
@@ -95,13 +94,13 @@ describe('convTranspose2d kernel', () => {
   });
 
   it('rejects an empty input with an INVALID_ARGUMENT', () => {
-    expect(() => upload(root, new Float32Array(0), tensor3d(0, 2, 2))).toThrow(
+    expect(() => upload(root, new Float32Array(0), [0, 2, 2])).toThrow(
       expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
     );
   });
 
   const weight = (rows: number, cols: number) =>
-    upload(root, new Float32Array(rows * cols), { ...matrix(rows, cols), dtype: 'f16' });
+    upload(root, new Float32Array(rows * cols), [rows, cols], 'f16');
   it.for([
     {
       name: 'a stride other than the kernel',
@@ -117,12 +116,12 @@ describe('convTranspose2d kernel', () => {
     },
   ])('refuses $name', ({ rows, opts, err }, ctx) => {
     requireFeature(ctx, root, 'shader-f16');
-    const x = upload(root, new Float32Array(2 * 4), tensor3d(2, 2, 2));
+    const x = upload(root, new Float32Array(2 * 4), [2, 2, 2]);
     expect(() => convTranspose2d(x, weight(rows, 2), undefined, opts)).toThrow(err);
   });
 
   it('refuses an f32 weight', () => {
-    const x = upload(root, new Float32Array(2 * 4), tensor3d(2, 2, 2));
+    const x = upload(root, new Float32Array(2 * 4), [2, 2, 2]);
     const w = upload(root, new Float32Array(8), [4, 2]);
     expect(() => convTranspose2d(x, w, undefined, { kernelSize: 2, stride: 2 })).toThrow(
       /weight must be 2D f16 \[C_out·k·k, C_in\]/,
@@ -131,7 +130,7 @@ describe('convTranspose2d kernel', () => {
 
   it('refuses a weight for another C_in', (ctx) => {
     requireFeature(ctx, root, 'shader-f16');
-    const x = upload(root, new Float32Array(2 * 4), tensor3d(2, 2, 2));
+    const x = upload(root, new Float32Array(2 * 4), [2, 2, 2]);
     expect(() => convTranspose2d(x, weight(4, 3), undefined, { kernelSize: 2, stride: 2 })).toThrow(
       /weight C_in 3 != input C_in 2/,
     );

@@ -7,7 +7,7 @@
  *  a conv, five upsampling blocks (Snake, transposed conv, three dilated
  *  residual units), Snake and a conv to one channel. Time-major throughout. */
 
-import { add, gatherRowsFrom, matrix, nn, RunntimeError, type Value } from '../../core/internal.ts';
+import { add, gatherRowsFrom, nn, RunntimeError, type Value } from '../../core/internal.ts';
 import { HIGGS_DECODER, type HiggsDecoderConfig } from './config.ts';
 
 /** DAC's residual unit: Snake, a dilated conv, Snake, a 1×1 conv, plus the
@@ -87,7 +87,7 @@ export class Codebook extends nn.Module {
   override readonly ignoredTensors = ['cluster_size', 'embed_avg', 'inited'];
   constructor(size: number, dim: number) {
     super();
-    this.embed = new nn.Parameter(matrix(size, dim));
+    this.embed = new nn.Parameter([size, dim]);
   }
 }
 

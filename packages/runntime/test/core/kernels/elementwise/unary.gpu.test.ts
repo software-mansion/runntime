@@ -14,7 +14,7 @@ import {
   sub,
   tanh,
 } from '../../../../src/core/graph/ops.ts';
-import { hwc4Meta, matrix, type Value } from '../../../../src/core/graph/value.ts';
+import { hwc4Meta, shapeMeta, type Value } from '../../../../src/core/graph/value.ts';
 import { GRID_Y_STRIDE } from '../../../../src/core/kernels/common.ts';
 import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../../gpu.ts';
 
@@ -101,8 +101,8 @@ describe('unary kernels', () => {
     if (c.dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
     const values = randomF32(c.rows * c.cols, 1).map((v) => (c.scale ?? 1) * v + (c.shift ?? 0));
     const x = c.dtype === 'f16' ? roundF16(values) : values;
-    const y = c.op(upload(root, x, { ...matrix(c.rows, c.cols), dtype: c.dtype }));
-    expect(y.shape).toEqual({ ...matrix(c.rows, c.cols), dtype: c.dtype });
+    const y = c.op(upload(root, x, [c.rows, c.cols], c.dtype));
+    expect(y.shape).toEqual(shapeMeta([c.rows, c.cols], c.dtype));
     const tol = c.dtype === 'f16' ? TOLERANCE.f16 : (c.tol ?? TOLERANCE.f32);
     expectClose(await toArray(y, ex), Float64Array.from(x, c.ref), tol);
   });

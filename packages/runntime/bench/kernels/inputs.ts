@@ -79,12 +79,7 @@ export function packedConvWeight(
     layout: 'hwc4',
   };
   const { lib, root } = version;
-  return version.freeAfterCase(
-    lib.materialized(
-      meta,
-      packed instanceof Uint16Array ? lib.uploadF16(root, packed) : lib.uploadF32(root, packed),
-    ),
-  );
+  return version.freeAfterCase(lib.gpuUpload(root)(packed, meta));
 }
 
 /** A quantized [E·K, O] weight and its f32 scales [E·K/groupSize, O]. Both
@@ -113,10 +108,11 @@ export function quantWeight(
   }
   const raw = version.rand((e * k * o) / groupSize).map((x) => Math.abs(x) * 0.01 + 1e-3);
   const w = version.freeAfterCase(
-    version.lib.materialized(
-      { elems: words.length, dtype: 'quantW', dims: [e * k, o] },
-      version.lib.uploadU32(version.root, words),
-    ),
+    version.lib.gpuUpload(version.root)(words, {
+      elems: words.length,
+      dtype: 'quantW',
+      dims: [e * k, o],
+    }),
   );
   const scales = version.upload(raw, mat((e * k) / groupSize, o));
   return { w, scales };
@@ -151,10 +147,11 @@ export function expertWeight(
     words[bit >> 5] = words[bit >> 5]! | ((int & (2 * half - 1)) << (bit & 31));
   }
   const w = version.freeAfterCase(
-    version.lib.materialized(
-      { elems: words.length, dtype: 'quantW', dims: [e * k, cols] },
-      version.lib.uploadU32(version.root, words),
-    ),
+    version.lib.gpuUpload(version.root)(words, {
+      elems: words.length,
+      dtype: 'quantW',
+      dims: [e * k, cols],
+    }),
   );
   const groups = cols / groupSize;
   const scales = Float32Array.from({ length: e * groups * k }, (_, i) =>
@@ -186,10 +183,11 @@ export function tiledExpertWeight(
     words.set(packQuantW(packInts(ints, bits), k, n, bits), (x * words.length) / e);
   }
   const w = version.freeAfterCase(
-    version.lib.materialized(
-      { elems: words.length, dtype: 'quantW', dims: [e * k, n] },
-      version.lib.uploadU32(version.root, words),
-    ),
+    version.lib.gpuUpload(version.root)(words, {
+      elems: words.length,
+      dtype: 'quantW',
+      dims: [e * k, n],
+    }),
   );
   const scales = Float32Array.from({ length: e * n }, (_, i) => expertScale(Math.floor(i / n)));
   const part = Float32Array.from({ length: e * n }, (_, i) => {

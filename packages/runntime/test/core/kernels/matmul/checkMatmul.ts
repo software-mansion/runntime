@@ -3,7 +3,7 @@
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { matmul } from '../../../../src/core/graph/ops.ts';
 import type { SlotAct } from '../../../../src/core/graph/ops/shared.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../../src/core/graph/value.ts';
 import { expectClose, gpu, randomF32, roundF16, upload } from '../../../gpu.ts';
 
 /** The fused epilogue, out = activation(a·b + bias) + addend, and the
@@ -101,7 +101,7 @@ export async function checkMatmul(
   const b = bFull.subarray(baseRow * n, (baseRow + k) * n);
   const bias = epilogue.bias ? round(randomF32(n, 3)) : undefined;
   const addend = epilogue.addend ? round(randomF32(m * n, 4)) : undefined;
-  const meta = (rows: number, cols: number) => ({ ...matrix(rows, cols), dtype });
+  const meta = (rows: number, cols: number) => shapeMeta([rows, cols], dtype);
   const got = await toArray(
     matmul(upload(root, a, meta(m, k)), upload(root, bFull, meta(bRows, n)), {
       bias: bias && upload(root, bias, meta(1, n)),

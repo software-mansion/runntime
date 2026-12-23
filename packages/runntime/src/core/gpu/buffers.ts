@@ -4,8 +4,8 @@ import type { F16Buffer, F32Buffer, U32Buffer } from '../kernels/common.ts';
 import {
   elemBytes,
   type GpuBufferRef,
-  materialized,
-  matrix,
+  newValue,
+  shapeMeta,
   type Value,
   type ValueMeta,
 } from '../graph/value.ts';
@@ -84,28 +84,28 @@ export function uploadF32(a: TgpuRoot | Float32Array, b?: Float32Array): F32Buff
  *
  * @param data A Float32Array is copied to the GPU. A GPU buffer is used without
  *   a copy and needs STORAGE usage.
- * @param shape [rows, cols] for f32, or a ValueMeta.
+ * @param shape The dims, like [3, 224, 224], or a ValueMeta.
+ * @param dtype f32 by default.
  */
 export function tensor(
   data: Float32Array | GpuBufferRef | GPUBuffer,
-  shape: readonly [number, number] | ValueMeta,
+  shape: readonly number[] | ValueMeta,
+  dtype?: 'f32' | 'f16',
 ): Value;
 export function tensor(
   root: TgpuRoot,
   data: Float32Array | GpuBufferRef | GPUBuffer,
-  shape: readonly [number, number] | ValueMeta,
+  shape: readonly number[] | ValueMeta,
+  dtype?: 'f32' | 'f16',
 ): Value;
-export function tensor(
-  a: TgpuRoot | Float32Array | GpuBufferRef | GPUBuffer,
-  b: Float32Array | GpuBufferRef | GPUBuffer | readonly [number, number] | ValueMeta,
-  c?: readonly [number, number] | ValueMeta,
-): Value {
-  const [root, data, shape] = isRoot(a)
-    ? [a, b as Float32Array | GpuBufferRef | GPUBuffer, c!]
-    : [defaultRoot(), a, b as readonly [number, number] | ValueMeta];
-  const meta = Array.isArray(shape)
-    ? matrix(shape[0] as number, shape[1] as number)
-    : (shape as ValueMeta);
+export function tensor(...args: unknown[]): Value {
+  const [root, data, shape, dtype] = (isRoot(args[0]) ? args : [defaultRoot(), ...args]) as [
+    TgpuRoot,
+    Float32Array | GpuBufferRef | GPUBuffer,
+    readonly number[] | ValueMeta,
+    ('f32' | 'f16')?,
+  ];
+  const meta = shapeMeta(shape, dtype);
   if (!('length' in data)) return wrapBuffer(root, data, meta);
   // Every kernel indexes by the shape, so a count mismatch is a Value whose
   // meta lies about its own buffer.
@@ -132,7 +132,7 @@ export function tensor(
 
 /** A Value over an uploaded buffer, which its dispose() destroys. */
 export function uploadedValue(root: TgpuRoot, shape: ValueMeta, buffer: GpuBufferRef): Value {
-  return materialized(shape, buffer, () =>
+  return newValue(shape, buffer, undefined, () =>
     afterWaitingSubmits(root.device, () => buffer.destroy()),
   );
 }
@@ -150,7 +150,7 @@ function wrapBuffer(root: TgpuRoot, data: GpuBufferRef | GPUBuffer, meta: ValueM
   if (typed && data.dataType.elementType?.type !== dtype) {
     throw invalid(
       `the buffer holds ${data.dataType} but the shape is ${dtype}, ` +
-        `pass an array of ${dtype} or a shape whose dtype matches the buffer`,
+        `pass an array of ${dtype} or the dtype that matches the buffer`,
     );
   }
   const raw = typed ? root.unwrap(data) : data;
@@ -172,13 +172,12 @@ function wrapBuffer(root: TgpuRoot, data: GpuBufferRef | GPUBuffer, meta: ValueM
     throw invalid(`the buffer holds ${raw.size} bytes, make its size a multiple of 4`);
   }
   checkBindable(root, raw.size, 'tensor');
-  if (typed) return materialized(meta, data);
-  return materialized(
-    meta,
+  if (typed) return newValue(meta, data, undefined, undefined);
+  const buffer =
     dtype === 'f16'
       ? (root.createBuffer(d.arrayOf(d.f16, count), raw).$usage('storage') as F16Buffer)
-      : root.createBuffer(d.arrayOf(d.f32, count), raw).$usage('storage'),
-  );
+      : root.createBuffer(d.arrayOf(d.f32, count), raw).$usage('storage');
+  return newValue(meta, buffer, undefined, undefined);
 }
 
 /** Rounded up to even, so the byte size stays a multiple of 4;

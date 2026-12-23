@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { matmulGather } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../../src/core/graph/value.ts';
 import { GRID_Y_STRIDE } from '../../../../src/core/kernels/common.ts';
 import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../../gpu.ts';
 
@@ -43,7 +43,7 @@ async function checkGather({ k, n, numExperts, experts }: Case, dtype: 'f32' | '
   const a = round(randomF32(m * k, 1));
   const w = round(randomF32(numExperts * k * n, 2));
   const bias = round(randomF32(numExperts * n, 3));
-  const meta = (rows: number, cols: number) => ({ ...matrix(rows, cols), dtype });
+  const meta = (rows: number, cols: number) => shapeMeta([rows, cols], dtype);
   const got = await toArray(
     matmulGather(
       upload(root, a, meta(m, k)),
@@ -104,7 +104,7 @@ describe('matmulGather kernel', () => {
     // out[i, c] = a[i]: K 1, every weight 1, bias 0. f16 output keeps the
     // buffer under the default maxStorageBufferBindingSize.
     const a = Float32Array.from({ length: m }, (_, i) => (i % 7) + 1);
-    const meta = (rows: number, cols: number) => ({ ...matrix(rows, cols), dtype: 'f16' as const });
+    const meta = (rows: number, cols: number) => shapeMeta([rows, cols], 'f16');
     const got = await toArray(
       matmulGather(
         upload(root, a, meta(m, 1)),
@@ -163,7 +163,7 @@ describe('matmulGather kernel', () => {
   it('refuses w in another dtype than a', (ctx) => {
     requireFeature(ctx, root, 'shader-f16');
     const a = upload(root, new Float32Array(8), [2, 4]);
-    const w = upload(root, new Float32Array(32), { ...matrix(4, 8), dtype: 'f16' });
+    const w = upload(root, new Float32Array(32), [4, 8], 'f16');
     const e = upload(root, new Float32Array(2), { elems: 2, dtype: 'f32' });
     const bias = upload(root, new Float32Array(8), [1, 8]);
     expect(() => matmulGather(a, w, e, { bias })).toThrow(/w is f16 but a is f32/);

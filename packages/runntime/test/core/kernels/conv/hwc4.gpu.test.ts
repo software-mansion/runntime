@@ -18,7 +18,7 @@ import {
   toHwc4,
   upsample2d,
 } from '../../../../src/core/graph/ops.ts';
-import { c4of, hwc4Meta, tensor3d, type Value } from '../../../../src/core/graph/value.ts';
+import { c4of, hwc4Meta, type Value } from '../../../../src/core/graph/value.ts';
 import { Conv2d, PReLU } from '../../../../src/core/nn/layers.ts';
 import { memoryStateDict } from '../../../../src/core/weights/safetensors.ts';
 import {
@@ -61,7 +61,7 @@ const hwc4 = (
   w: number,
   dtype: Dtype = 'f16',
   device = main,
-) => toHwc4(upload(device.root, x, tensor3d(c, h, w)), dtype);
+) => toHwc4(upload(device.root, x, [c, h, w]), dtype);
 
 /** Back to CHW f32, the padding lanes dropped. */
 const read = (y: Value, device = main) => toArray(toChw(y, 'f32'), device.ex);
@@ -904,7 +904,7 @@ describe('hwc4 kernels', () => {
     });
 
     it('rejects an empty input with an INVALID_ARGUMENT', () => {
-      expect(() => upload(root, new Float32Array(0), tensor3d(0, 4, 4))).toThrow(
+      expect(() => upload(root, new Float32Array(0), [0, 4, 4])).toThrow(
         expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
       );
     });
@@ -919,7 +919,7 @@ describe('hwc4 kernels', () => {
     const geometry = { kernelSize: 3, stride: 1, padding: 1, groups: 1 };
     it('refuses a row-major input', (ctx) => {
       needF16(ctx);
-      const x = upload(root, new Float32Array(4 * 9), tensor3d(4, 3, 3));
+      const x = upload(root, new Float32Array(4 * 9), [4, 3, 3]);
       expect(() => conv2d(x, weightOf(4, 36, 'hwc4'), undefined, geometry)).toThrow(
         /input must be hwc4-stored/,
       );
@@ -1193,14 +1193,14 @@ describe('hwc4 kernels', () => {
         if ([from, stored, to].includes('f16')) needF16(ctx);
         // Rounded to f16, so the trip is exact whichever step stores f16.
         const x = image(c, h, w, 1);
-        const y = toHwc4(upload(root, x, { ...tensor3d(c, h, w), dtype: from }), stored);
+        const y = toHwc4(upload(root, x, [c, h, w], from), stored);
         expect(y.shape).toEqual(hwc4Meta(c, h, w, stored));
         expectClose(await toArray(toChw(y, to), ex), x, EXACT);
       },
     );
 
     it('toHwc4 stores f16 by default', () => {
-      const x = upload(root, new Float32Array(12), tensor3d(3, 2, 2));
+      const x = upload(root, new Float32Array(12), [3, 2, 2]);
       expect(toHwc4(x).shape).toEqual(hwc4Meta(3, 2, 2, 'f16'));
     });
 
@@ -1398,7 +1398,7 @@ describe('hwc4 kernels', () => {
     });
 
     it('refuses to toChw a row-major input', () => {
-      const x = upload(root, new Float32Array(16), tensor3d(4, 2, 2));
+      const x = upload(root, new Float32Array(16), [4, 2, 2]);
       expect(() => toChw(x, 'f32')).toThrow(/input must be hwc4-stored/);
     });
 

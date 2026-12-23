@@ -2,7 +2,7 @@
  *  function from 24 kHz mono samples to codes [codebooks, frames] out. */
 
 import type { TgpuRoot } from 'typegpu';
-import { gpuExecutor, matrix, tensor, toArray, type Value } from '../../core/internal.ts';
+import { gpuExecutor, tensor, toArray, type Value } from '../../core/internal.ts';
 import type { HiggsEncoder } from './encoder.ts';
 
 export interface HiggsEncodeCore {
@@ -30,8 +30,8 @@ export function createHiggsEncodeCore(root: TgpuRoot, encoder: HiggsEncoder): Hi
       let s: Value | undefined;
       let rows: Value | undefined;
       try {
-        a = tensor(root, acoustic, matrix(acoustic.length, 1));
-        s = tensor(root, semantic, matrix(semantic.length, 1));
+        a = tensor(root, acoustic, [acoustic.length, 1]);
+        s = tensor(root, semantic, [semantic.length, 1]);
         rows = encoder.forward(a, s);
         return { codes: encoder.codes(await toArray(rows, ex), frames), frames };
       } finally {

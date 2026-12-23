@@ -4,7 +4,7 @@
  *  the buffers of one length only. */
 import type { TgpuRoot } from 'typegpu';
 import { describe, expect, it } from 'vitest';
-import { matrix, tensor3d, toArray } from '../../src/core/internal.ts';
+import { toArray } from '../../src/core/internal.ts';
 import { tensor } from '../../src/core/gpu/buffers.ts';
 import { gpuExecutor } from '../../src/core/gpu/eval.ts';
 import { encodeAudio } from '../../src/zoo/embeddinggemma2/audioEncoder.ts';
@@ -201,7 +201,7 @@ const CASES: LeakCase[] = [
       loadRandomWeights(model, root);
       const ex = gpuExecutor(root);
       const size = TINY_MNV4.inputSize;
-      const input = tensor(root, randomF32(3 * size * size), tensor3d(3, size, size));
+      const input = tensor(root, randomF32(3 * size * size), [3, size, size]);
       return {
         call: () => toArray(model.forward(input), ex),
         dispose: () => {
@@ -222,7 +222,7 @@ const CASES: LeakCase[] = [
       const ex = gpuExecutor(root);
       const frames = 4;
       const codes = new Int32Array(TINY_HIGGS.codebooks * frames).fill(1);
-      const ids = model.ids(codes, frames).map((rows) => tensor(root, rows, matrix(frames, 1)));
+      const ids = model.ids(codes, frames).map((rows) => tensor(root, rows, [frames, 1]));
       return {
         call: () => toArray(model.forward(ids), ex),
         dispose: () => {

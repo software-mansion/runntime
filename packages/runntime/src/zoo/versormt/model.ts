@@ -33,7 +33,6 @@ import {
   tensor,
   transpose,
   writeRows,
-  materialized,
   type Value,
 } from '../../core/internal.ts';
 import { checkpointMismatch } from '../errors.ts';
@@ -291,7 +290,7 @@ export class VersorMT extends nn.Module {
     }
     const { dtype } = this.head_extra.value.shape;
     const shape = { elems: e * v, dtype, dims: [e, v] };
-    const table = materialized(shape, createStorageFor(root, shape));
+    const table = tensor(root, createStorageFor(root, shape), shape);
     const rows = tensor(root, embeddings, { elems: v * e, dtype, dims: [v, e] });
     const ex = gpuExecutor(root);
     try {
@@ -419,8 +418,9 @@ export class VersorMT extends nn.Module {
 
 /** The buffer of a materialized `cache` seen as [rows, cols]. */
 function materializedRows(cache: Value, rows: number, cols: number): Value {
-  return materialized(
-    { elems: rows * cols, dtype: cache.shape.dtype, dims: [rows, cols] },
-    cache.buffer,
-  );
+  return tensor(cache.buffer, {
+    elems: rows * cols,
+    dtype: cache.shape.dtype,
+    dims: [rows, cols],
+  });
 }

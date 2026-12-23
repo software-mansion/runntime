@@ -1,7 +1,6 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { matmul } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
 import { ACC_F16, ACC_F32, setMatmulAccum } from '../../../../src/core/kernels/matmul/matmul.ts';
 import { gpu, requireFeature, upload } from '../../../gpu.ts';
 import { checkMatmul, EPILOGUES } from './checkMatmul.ts';
@@ -118,7 +117,7 @@ describe('matmul kernel: plain and tiled routes', () => {
 
   it('refuses f32 × f16', () => {
     const a = upload(root, new Float32Array(6), [2, 3]);
-    const b = upload(root, new Float32Array(15), { ...matrix(3, 5), dtype: 'f16' });
+    const b = upload(root, new Float32Array(15), [3, 5], 'f16');
     expect(() => matmul(a, b)).toThrow(/must be f32 or both f16, got f32 and f16/);
   });
 

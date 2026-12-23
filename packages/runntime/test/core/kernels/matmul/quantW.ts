@@ -2,8 +2,8 @@
  *  quantW layout, and their dequantized f64 values for the reference. */
 import type { TgpuRoot } from 'typegpu';
 import { onTestFinished } from 'vitest';
-import { uploadU32 } from '../../../../src/core/gpu/buffers.ts';
-import { materialized, type Value } from '../../../../src/core/graph/value.ts';
+import type { Value } from '../../../../src/core/graph/value.ts';
+import { gpuUpload } from '../../../../src/core/nn/loadStateDict.ts';
 import { randomF32 } from '../../../gpu.ts';
 
 /** A quantized [E·K, N] weight: the GPU value, its scales and what it
@@ -97,8 +97,7 @@ export function quantWeight(
     for (let c = 0; c < n; c++) dequant[r * n + c] = q[r * n + c]! * scales[scaleIndex.at(r, c)]!;
   }
   const words = packQuantW(q, experts, k, n, bits);
-  const buffer = uploadU32(root, words);
-  onTestFinished(() => buffer.destroy());
-  const w = materialized({ elems: words.length, dtype: 'quantW', dims: [rows, n] }, buffer);
+  const w = gpuUpload(root)(words, { elems: words.length, dtype: 'quantW', dims: [rows, n] });
+  onTestFinished(() => w.dispose());
   return { w, scales, dequant };
 }

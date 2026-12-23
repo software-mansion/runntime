@@ -11,8 +11,6 @@ import {
   evalValues,
   gpuExecutor,
   logitStats,
-  materialized,
-  matrix,
   RunntimeError,
   tensor,
   toArray,
@@ -167,7 +165,7 @@ export function createReverbSpeaker(
           dtype: act,
           dims: [L, kvHeads * headDim],
         };
-        const v = materialized(shape, createStorageFor(root, shape));
+        const v = tensor(root, createStorageFor(root, shape), shape);
         owned.push(v);
         return v;
       };
@@ -296,7 +294,7 @@ export function createReverbSpeaker(
     },
 
     async decode(tokens, frames) {
-      const ids = codec.ids(tokens, frames).map((rows) => tensor(root, rows, matrix(frames, 1)));
+      const ids = codec.ids(tokens, frames).map((rows) => tensor(root, rows, [frames, 1]));
       let y: Value | undefined;
       try {
         y = codec.forward(ids);

@@ -1,7 +1,6 @@
 import { describe, expect, it, type TestContext } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { softmax } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
 import {
   expectClose,
   gpu,
@@ -84,10 +83,7 @@ describe('softmax kernel', () => {
     // Scaled so a row spans e^±8 and the running max has to rescale the sum.
     const scaled = randomF32(c.rows * c.cols, 1).map((v) => 8 * v);
     const x = c.dtype === 'f16' ? roundF16(scaled) : scaled;
-    const got = await toArray(
-      softmax(upload(dev.root, x, { ...matrix(c.rows, c.cols), dtype: c.dtype })),
-      dev.ex,
-    );
+    const got = await toArray(softmax(upload(dev.root, x, [c.rows, c.cols], c.dtype)), dev.ex);
     expectClose(got, softmaxRef(x, c.rows, c.cols), TOLERANCE[c.dtype]);
   });
 
@@ -148,7 +144,7 @@ describe('softmax kernel', () => {
       segs[2 * r + 1] = r < half ? half : n;
     }
     const got = await toArray(
-      softmax(upload(dev.root, x, { ...matrix(n, n), dtype: c.dtype }), {
+      softmax(upload(dev.root, x, [n, n], c.dtype), {
         segments: upload(dev.root, segs, [n, 2]),
         windowLeft: c.windowLeft,
         windowRight: c.windowRight,

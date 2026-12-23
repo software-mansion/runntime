@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
 import { toArray } from '../../../src/core/gpu/eval.ts';
-import { matrix } from '../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../src/core/graph/value.ts';
 import {
   bufferSource,
   fromSafetensors,
@@ -66,7 +66,7 @@ describe('HiggsEncoder on the GPU', () => {
       }
     }
     const y = enc.semantic_model.encoder.pos_conv_embed.forward(upload(root, x, [t, hidden]));
-    expect(y.shape).toEqual(matrix(t, hidden));
+    expect(y.shape).toEqual(shapeMeta([t, hidden]));
     expectClose(await toArray(y, ex), want, { atol: 1e-5, rtol: 1e-4 });
   });
 
@@ -83,7 +83,7 @@ describe('HiggsEncoder on the GPU', () => {
         for (let j = 0; j < dim; j++) sq += embed[row * dim + j]! ** 2;
         return -sq / 2;
       });
-      expect(q.scores!.weight.shape).toEqual(matrix(dim, size));
+      expect(q.scores!.weight.shape).toEqual(shapeMeta([dim, size]));
       expect(await toArray(q.scores!.weight, ex)).toEqual(Float32Array.from(weight));
       expectClose(await toArray(q.scores!.bias, ex), bias, { atol: 1e-6, rtol: 1e-6 });
     }
@@ -131,7 +131,7 @@ describe('HiggsEncoder on the GPU', () => {
       residual = residual.map((v, i) => v - quantized[i]!);
     }
     const y = enc.quantizer.forward(upload(root, x, [t, hidden]));
-    expect(y.shape).toEqual(matrix(t, codebooks));
+    expect(y.shape).toEqual(shapeMeta([t, codebooks]));
     expect(Int32Array.from(await toArray(y, ex))).toEqual(want);
   });
 });

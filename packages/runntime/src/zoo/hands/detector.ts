@@ -7,8 +7,7 @@ import {
   defaultRoot,
   evalValues,
   gpuExecutor,
-  materialized,
-  tensor3d,
+  tensor,
   uploadF32,
   warmUp,
   withAsyncCompile,
@@ -151,13 +150,11 @@ export async function createHandModels(
       });
     const recordPalm = record(palmExecutor, () =>
       palmModel
-        .forward(materialized(tensor3d(3, PALM_INPUT_SIZE, PALM_INPUT_SIZE), palmInput))
+        .forward(tensor(root, palmInput, [3, PALM_INPUT_SIZE, PALM_INPUT_SIZE]))
         .flatMap(({ score, box }) => [score, box]),
     );
     const recordHand = record(handExecutor, () => {
-      const out = handModel.forward(
-        materialized(tensor3d(3, HAND_INPUT_SIZE, HAND_INPUT_SIZE), handInput),
-      );
+      const out = handModel.forward(tensor(root, handInput, [3, HAND_INPUT_SIZE, HAND_INPUT_SIZE]));
       return [out.landmarks, out.presence, out.handedness, out.worldLandmarks];
     });
     // The recording submit is the pipelines' first use, so it is warm-up work.

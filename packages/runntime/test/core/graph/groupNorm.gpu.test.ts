@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { groupNorm } from '../../../src/core/graph/compose.ts';
 import { toArray } from '../../../src/core/gpu/eval.ts';
-import { matrix } from '../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../src/core/graph/value.ts';
 import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../gpu.ts';
 
 const { root, ex } = await gpu();
@@ -71,7 +71,7 @@ describe('groupNorm', () => {
       upload(root, w, [1, c]),
       upload(root, b, [1, c]),
     );
-    expect(y.shape).toEqual(matrix(m, c));
+    expect(y.shape).toEqual(shapeMeta([m, c]));
     expectClose(
       await toArray(y, ex),
       groupNormRef(x, m, c, groups, w, b, 1e-5),
@@ -86,7 +86,7 @@ describe('groupNorm', () => {
     const w = roundF16(randomF32(c, 2).map((v) => v + 1.5));
     const b = roundF16(randomF32(c, 3));
     const f16 = (data: Float32Array, rows: number) =>
-      upload(root, data, { ...matrix(rows, data.length / rows), dtype: 'f16' });
+      upload(root, data, [rows, data.length / rows], 'f16');
     const y = groupNorm(f16(x, m), c, f16(w, 1), f16(b, 1));
     expectClose(await toArray(y, ex), groupNormRef(x, m, c, c, w, b, 1e-5), {
       atol: 1e-2,

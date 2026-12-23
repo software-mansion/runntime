@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { cat, chunk, slice, split } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../../src/core/graph/value.ts';
 import { GRID_Y_STRIDE } from '../../../../src/core/kernels/common.ts';
 import { expectClose, gpu, requireFeature, upload } from '../../../gpu.ts';
 
@@ -45,7 +45,7 @@ describe('columns kernels', () => {
     const scale = c.dtype === 'f16' ? 100 : 1000;
     const x = grid(c.rows, c.cols, scale);
     const got = await toArray(
-      slice(upload(root, x, { ...matrix(c.rows, c.cols), dtype: c.dtype }), 1, c.start, c.end),
+      slice(upload(root, x, [c.rows, c.cols], c.dtype), 1, c.start, c.end),
       ex,
     );
     expectClose(got, sliceColsRef(x, c.rows, c.cols, c.start, c.end), { atol: 0, rtol: 0 });
@@ -64,7 +64,7 @@ describe('columns kernels', () => {
     if (c.dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
     const a = grid(c.rows, c.aCols, 100);
     const b = grid(c.rows, c.bCols, 100).map((v) => -v - 1);
-    const meta = (cols: number) => ({ ...matrix(c.rows, cols), dtype: c.dtype });
+    const meta = (cols: number) => shapeMeta([c.rows, cols], c.dtype);
     const got = await toArray(
       cat([upload(root, a, meta(c.aCols)), upload(root, b, meta(c.bCols))], 1),
       ex,
@@ -143,7 +143,7 @@ describe('columns kernels', () => {
   it('cat refuses inputs of different dtypes', (ctx) => {
     requireFeature(ctx, root, 'shader-f16');
     const a = upload(root, new Float32Array(6), [2, 3]);
-    const b = upload(root, new Float32Array(6), { ...matrix(2, 3), dtype: 'f16' });
+    const b = upload(root, new Float32Array(6), [2, 3], 'f16');
     expect(() => cat([a, b], 1)).toThrow(/dtype mismatch — a is f32, b is f16/);
   });
 });

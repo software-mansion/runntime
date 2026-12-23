@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { add, mul, sub, swiglu } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../../src/core/graph/value.ts';
 import { GRID_Y_STRIDE } from '../../../../src/core/kernels/common.ts';
 import { expectClose, gpu, randomF32, requireFeature, upload } from '../../../gpu.ts';
 
@@ -70,7 +70,7 @@ describe('elementwiseF32 kernel', () => {
     ),
   )('$dtype $op, b $name', async ({ dtype, op, b, dims, want }, ctx) => {
     if (dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
-    const a = upload(root, new Float32Array(A), { ...matrix(2, 3), dtype });
+    const a = upload(root, new Float32Array(A), [2, 3], dtype);
     const bv = upload(root, new Float32Array(b), { elems: b.length, dtype, dims });
     expectClose(await toArray(OPS[op](a, bv), ex), want, { atol: 0, rtol: 0 });
   });
@@ -117,7 +117,7 @@ describe('elementwiseF32 kernel', () => {
     requireFeature(ctx, root, 'shader-f16');
     const glu = new Float32Array([-9, -1, 0, 0.5, 3, 7, 12]);
     const lin = new Float32Array([-12, -7, -0.5, 0, 2, 7, 9]);
-    const f16 = { ...matrix(1, 7), dtype: 'f16' } as const;
+    const f16 = shapeMeta([1, 7], 'f16');
     const got = await toArray(swiglu(upload(root, glu, f16), upload(root, lin, f16)), ex);
     // The inputs are exact in f16; the output is rounded to f16 (2^-11 relative).
     expectClose(got, swigluRef(glu, lin), { atol: 1e-3, rtol: 1e-3 });
@@ -173,7 +173,7 @@ describe('elementwiseF32 kernel', () => {
 
   it('refuses inputs of different dtypes', () => {
     const a = upload(root, new Float32Array(6), [2, 3]);
-    const b = upload(root, new Float32Array(6), { ...matrix(2, 3), dtype: 'f16' });
+    const b = upload(root, new Float32Array(6), [2, 3], 'f16');
     expect(() => add(a, b)).toThrow(/incompatible shapes — a=\(6,f32\) b=\(6,f16\)/);
   });
 

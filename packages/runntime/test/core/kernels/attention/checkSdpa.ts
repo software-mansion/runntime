@@ -3,7 +3,7 @@
 import type { TgpuRoot } from 'typegpu';
 import { toArray, type RunntimeExecutor } from '../../../../src/core/gpu/eval.ts';
 import { sdpa, sdpaPacked } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../../src/core/graph/value.ts';
 import { expectClose, randomF32, roundF16, upload } from '../../../gpu.ts';
 
 export interface SdpaCase {
@@ -168,7 +168,7 @@ export async function checkSdpa(
   const keyBias = c.keyBias
     ? { start: Math.floor(kvLen / 4), end: Math.floor(kvLen / 2), value: 2 }
     : undefined;
-  const meta = (rows: number, cols: number) => ({ ...matrix(rows, cols), dtype });
+  const meta = (rows: number, cols: number) => shapeMeta([rows, cols], dtype);
   const opts = {
     qHeads,
     kvHeads,

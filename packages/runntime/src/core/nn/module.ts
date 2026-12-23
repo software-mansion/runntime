@@ -6,7 +6,7 @@ import { RunntimeError } from '../error.ts';
 import type { Executor, Readback } from '../graph/evalCore.ts';
 import { maybeDefaultRoot, supportsF16 } from '../gpu/context.ts';
 import { toArray } from '../gpu/eval.ts';
-import { materialized, type EagerDtype, type ValueMeta, type Value } from '../graph/value.ts';
+import { shapeMeta, type EagerDtype, type ValueMeta, type Value } from '../graph/value.ts';
 import {
   fromSafetensors,
   memoryStateDict,
@@ -22,7 +22,8 @@ export class Parameter {
   private _value: Value | undefined;
   private _shape: ValueMeta;
   constructor(
-    shape: ValueMeta,
+    /** The dims for f32, like [rows, cols], or a ValueMeta. */
+    shape: readonly number[] | ValueMeta,
     /** CPU-side transform applied before upload, once per load. */
     readonly preprocess?: (
       data: Float32Array | Uint32Array | Uint16Array,
@@ -31,7 +32,7 @@ export class Parameter {
      *  it in both directions. */
     readonly pinned = false,
   ) {
-    this._shape = shape;
+    this._shape = shapeMeta(shape);
   }
   /** Changes only through retype(), and only before loading. */
   get shape(): ValueMeta {
@@ -94,9 +95,10 @@ export class Buffer {
   private _shape: ValueMeta;
   constructor(
     readonly data: Float32Array,
-    shape: ValueMeta,
+    /** The dims for f32, like [rows, cols], or a ValueMeta. */
+    shape: readonly number[] | ValueMeta,
   ) {
-    this._shape = shape;
+    this._shape = shapeMeta(shape);
   }
   get shape(): ValueMeta {
     return this._shape;
@@ -349,5 +351,3 @@ export async function run(
 ): Promise<Float32Array> {
   return toArray(model.forward(x), ex);
 }
-
-export { materialized };

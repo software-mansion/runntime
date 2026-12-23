@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { transpose } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../../src/core/graph/value.ts';
 import { GRID_Y_STRIDE } from '../../../../src/core/kernels/common.ts';
 import { expectClose, gpu, requireFeature, upload } from '../../../gpu.ts';
 
@@ -33,8 +33,8 @@ describe('transpose kernel', () => {
   )('$dtype $name: [$rows, $cols]', async ({ dtype, rows, cols }, ctx) => {
     if (dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
     const x = count(rows * cols);
-    const y = transpose(upload(root, x, { ...matrix(rows, cols), dtype }));
-    expect(y.shape).toEqual({ ...matrix(cols, rows), dtype });
+    const y = transpose(upload(root, x, [rows, cols], dtype));
+    expect(y.shape).toEqual(shapeMeta([cols, rows], dtype));
     expectClose(await toArray(y, ex), transposeRef(x, rows, cols), { atol: 0, rtol: 0 });
   });
 

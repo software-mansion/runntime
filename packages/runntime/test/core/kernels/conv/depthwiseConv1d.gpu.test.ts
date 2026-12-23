@@ -1,7 +1,6 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { conv1d, gluConv1d } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
 import { Conv1d } from '../../../../src/core/nn/layers.ts';
 import { memoryStateDict } from '../../../../src/core/weights/safetensors.ts';
 import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../../gpu.ts';
@@ -48,8 +47,8 @@ async function check(c: Case): Promise<void> {
   const w = round(randomF32(kernel * channels, 2));
   const got = await toArray(
     gluConv1d(
-      upload(root, x, { ...matrix(rows, 2 * channels), dtype }),
-      upload(root, w, { ...matrix(kernel, channels), dtype }),
+      upload(root, x, [rows, 2 * channels], dtype),
+      upload(root, w, [kernel, channels], dtype),
       { lo, hi },
     ),
     ex,
@@ -175,8 +174,8 @@ describe('depthwise conv1d kernel', () => {
     const x = round(randomF32(rows * channels, 1));
     const w = round(randomF32(kernel * channels, 2));
     const y = conv1d(
-      upload(root, x, { ...matrix(rows, channels), dtype }),
-      upload(root, w, { ...matrix(kernel, channels), dtype }),
+      upload(root, x, [rows, channels], dtype),
+      upload(root, w, [kernel, channels], dtype),
       { kernelSize: kernel, stride: 1, padLeft: kernel - 1, groups: channels },
     );
     expectClose(await toArray(y, ex), depthwiseRef(x, w, c), PLAIN_TOLERANCE[dtype]);
@@ -208,7 +207,7 @@ describe('depthwise conv1d kernel', () => {
         for (let k = 0; k < c.kernel; k++)
           tapMajor[k * c.channels + ch] = torch[ch * c.kernel + k]!;
       }
-      const y = conv.forward(upload(root, x, { ...matrix(c.rows, c.channels), dtype }));
+      const y = conv.forward(upload(root, x, [c.rows, c.channels], dtype));
       expectClose(await toArray(y, ex), depthwiseRef(x, tapMajor, c), PLAIN_TOLERANCE[dtype]);
     },
   );

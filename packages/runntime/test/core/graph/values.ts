@@ -1,7 +1,7 @@
 /** Stand-in inputs for graph tests, with no GPU. Op tests use pending Values
  *  with no op behind them; eval tests use materialized ones on stub buffers. */
 import {
-  materialized,
+  newValue,
   pending,
   type EagerDtype,
   type GpuBufferRef,
@@ -12,6 +12,12 @@ import {
 /** The meta an op should produce for a row-major tensor of `dims`. */
 export function meta(dims: number[], dtype: EagerDtype = 'f32'): ValueMeta {
   return { elems: dims.reduce((a, b) => a * b, 1), dtype, dims };
+}
+
+/** A Value already on the GPU, in a stub buffer. `free` is what its dispose()
+ *  runs. */
+export function stubValue(shape: ValueMeta, buffer: object = {}, free?: () => void): Value {
+  return newValue(shape, buffer as GpuBufferRef, undefined, free);
 }
 
 /** A row-major input of the given shape. */
@@ -34,7 +40,7 @@ export function hwc4Input(c: number, h: number, w: number, dtype: 'f32' | 'f16' 
 
 /** An hwc4-stored f16 image, [C, H, W], already on the GPU in a stub buffer. */
 export function materializedHwc4Input(c: number, h: number, w: number): Value {
-  return materialized(hwc4ImageMeta(c, h, w), {} as GpuBufferRef);
+  return stubValue(hwc4ImageMeta(c, h, w));
 }
 
 /** A quantized weight of logical [rows, cols]: `bits`-wide values packed into
@@ -47,5 +53,5 @@ export function quantWeight(rows: number, cols: number, bits: 8 | 4): Value {
 /** A caller-owned input that is already on the GPU. Nothing reads the buffer,
  *  only its identity matters, so a stub stands in for it. */
 export function materializedInput(dims: number[], dtype: EagerDtype = 'f32'): Value {
-  return materialized(meta(dims, dtype), {} as GpuBufferRef);
+  return stubValue(meta(dims, dtype));
 }

@@ -1,8 +1,7 @@
 import { describe, it, onTestFinished } from 'vitest';
-import { uploadU32 } from '../../../../src/core/gpu/buffers.ts';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { moeDown, moeUp, type QuantExpertWeight } from '../../../../src/core/graph/ops.ts';
-import { materialized } from '../../../../src/core/graph/value.ts';
+import { gpuUpload } from '../../../../src/core/nn/loadStateDict.ts';
 import { MAX_WORKGROUPS_PER_DIM } from '../../../../src/core/kernels/common.ts';
 import { MOE_SLOTS } from '../../../../src/core/kernels/matmul/moeQuantW.ts';
 import { expectClose, gpu, randomF32, upload } from '../../../gpu.ts';
@@ -85,11 +84,11 @@ function expertLayer(s: Shape, cols: number, seed: number): ExpertLayer {
       scales[(expert * groups + g) * s.k + (r % s.k)] = fileScales[r * groups + g]!;
     }
   }
-  const buffer = uploadU32(root, words);
-  onTestFinished(() => buffer.destroy());
+  const w = gpuUpload(root)(words, { elems: words.length, dtype: 'quantW', dims: [rows, cols] });
+  onTestFinished(() => w.dispose());
   const bias = randomF32(s.experts * cols, seed + 2);
   const layer = {
-    w: materialized({ elems: words.length, dtype: 'quantW', dims: [rows, cols] }, buffer),
+    w,
     scales: upload(root, scales, [s.experts * groups, s.k]),
     bias: upload(root, bias, [s.experts, cols]),
   };

@@ -1,7 +1,7 @@
 import { describe, it } from 'vitest';
 import { toArray } from '../../../../src/core/gpu/eval.ts';
 import { matmul, type SlotAct } from '../../../../src/core/graph/ops.ts';
-import { matrix } from '../../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../../src/core/graph/value.ts';
 import { expectClose, gpu, randomF32, requireFeature, roundF16, upload } from '../../../gpu.ts';
 import { ACTIVATION_REF } from './checkMatmul.ts';
 import { randomQuantWeight } from './quantW.ts';
@@ -24,7 +24,7 @@ interface Case {
 async function checkQuantTiled(c: Case, dtype: 'f32' | 'f16') {
   const { m, k, n, bits, groupSize } = c;
   const round = dtype === 'f16' ? roundF16 : (v: Float32Array) => v;
-  const meta = (rows: number, cols: number) => ({ ...matrix(rows, cols), dtype });
+  const meta = (rows: number, cols: number) => shapeMeta([rows, cols], dtype);
   const weight = randomQuantWeight(root, { experts: 1, k, n, bits, groupSize }, 2);
   const a = round(randomF32(m * k, 1));
   const bias = c.bias ? round(randomF32(n, 3)) : undefined;

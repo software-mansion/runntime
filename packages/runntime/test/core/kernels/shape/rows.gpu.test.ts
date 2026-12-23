@@ -8,7 +8,7 @@ import {
   slice,
   writeRows,
 } from '../../../../src/core/graph/ops.ts';
-import { matrix, tensor3d } from '../../../../src/core/graph/value.ts';
+import { shapeMeta } from '../../../../src/core/graph/value.ts';
 import { GRID_Y_STRIDE } from '../../../../src/core/kernels/common.ts';
 import { expectClose, gpu, requireFeature, upload } from '../../../gpu.ts';
 
@@ -45,11 +45,11 @@ async function checkGather({
 }: GatherCase): Promise<void> {
   const x = Float32Array.from({ length: table * cols }, (_, i) => i);
   const idx = Float32Array.from({ length: gathered * group }, (_, i) => (i * 7) % table);
-  const xs = upload(root, x, { ...matrix(table, cols), dtype });
+  const xs = upload(root, x, [table, cols], dtype);
   const y =
     op === 'gatherRows'
       ? gatherRows(xs, Array.from(idx))
-      : gatherRowsFrom(xs, upload(root, idx, matrix(gathered * group, 1)), group);
+      : gatherRowsFrom(xs, upload(root, idx, [gathered * group, 1]), group);
   const want = new Float32Array(gathered * cols);
   for (let i = 0; i < gathered; i++) {
     for (let g = 0; g < group; g++) {
@@ -74,7 +74,7 @@ describe('rows kernels', () => {
   )('sliceRows $dtype, $name: [$rows, $cols][$start:$end]', async (c, ctx) => {
     if (c.dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
     const x = count(c.rows * c.cols);
-    const xv = upload(root, x, { ...matrix(c.rows, c.cols), dtype: c.dtype });
+    const xv = upload(root, x, [c.rows, c.cols], c.dtype);
     const got = await toArray(slice(xv, 0, c.start, c.end), ex);
     expectClose(got, x.subarray(c.start * c.cols, c.end * c.cols), EXACT);
   });
@@ -92,7 +92,7 @@ describe('rows kernels', () => {
     if (c.dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
     const a = count(c.aRows * c.cols);
     const b = count(c.bRows * c.cols, 500);
-    const meta = (rows: number) => ({ ...matrix(rows, c.cols), dtype: c.dtype });
+    const meta = (rows: number) => shapeMeta([rows, c.cols], c.dtype);
     const got = await toArray(
       cat([upload(root, a, meta(c.aRows)), upload(root, b, meta(c.bRows))], 0),
       ex,
@@ -104,7 +104,7 @@ describe('rows kernels', () => {
   it.for(['f32', 'f16'] as const)('reshape %s [2, 6] → [3, 4]', async (dtype, ctx) => {
     if (dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
     const x = count(12);
-    const y = reshape(upload(root, x, { ...matrix(2, 6), dtype }), [3, 4]);
+    const y = reshape(upload(root, x, [2, 6], dtype), [3, 4]);
     expect(y.shape).toEqual({ elems: 12, dtype, dims: [3, 4] });
     expectClose(await toArray(y, ex), x, EXACT);
   });
@@ -112,7 +112,7 @@ describe('rows kernels', () => {
   // sliceChannels: a channel slice of [C, H, W] is a flat copy from start·H·W.
   it('sliceChannels [4, 2, 3][1:3]', async () => {
     const x = count(24);
-    const got = await toArray(slice(upload(root, x, tensor3d(4, 2, 3)), 0, 1, 3), ex);
+    const got = await toArray(slice(upload(root, x, [4, 2, 3]), 0, 1, 3), ex);
     expectClose(got, x.subarray(6, 18), EXACT);
   });
 
@@ -123,10 +123,7 @@ describe('rows kernels', () => {
   it('concatChannels of two uploads, copied', async () => {
     const a = count(12);
     const b = count(6, 100);
-    const got = await toArray(
-      cat([upload(root, a, tensor3d(2, 2, 3)), upload(root, b, tensor3d(1, 2, 3))], 0),
-      ex,
-    );
+    const got = await toArray(cat([upload(root, a, [2, 2, 3]), upload(root, b, [1, 2, 3])], 0), ex);
     expectClose(got, [...a, ...b], EXACT);
   });
 
@@ -136,11 +133,11 @@ describe('rows kernels', () => {
       if (dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
       const a = count(12);
       const b = count(24, 100);
-      const meta = (c: number) => ({ ...tensor3d(c, 2, 3), dtype });
-      const av = reshape(upload(root, a, { ...matrix(2, 6), dtype }), [2, 2, 3]);
+      const meta = (c: number) => shapeMeta([c, 2, 3], dtype);
+      const av = reshape(upload(root, a, [2, 6], dtype), [2, 2, 3]);
       const bv = slice(upload(root, b, meta(4)), 0, 1, 3);
       // Three inputs fold into two concats; the inner one lands in the outer's buffer.
-      const cv = reshape(upload(root, count(6, 200), { ...matrix(1, 6), dtype }), [1, 2, 3]);
+      const cv = reshape(upload(root, count(6, 200), [1, 6], dtype), [1, 2, 3]);
       const got = await toArray(cat([av, bv, cv], 0), ex);
       expectClose(got, [...a, ...b.subarray(6, 18), ...count(6, 200)], EXACT);
     },
@@ -150,7 +147,7 @@ describe('rows kernels', () => {
     const a = count(12);
     const b = count(6, 100);
     const av = reshape(upload(root, a, [2, 6]), [2, 2, 3]);
-    const got = await toArray(cat([av, upload(root, b, tensor3d(1, 2, 3))], 0), ex);
+    const got = await toArray(cat([av, upload(root, b, [1, 2, 3])], 0), ex);
     expectClose(got, [...a, ...b], EXACT);
   });
 
@@ -162,7 +159,7 @@ describe('rows kernels', () => {
     const c = count(6, 200);
     const av = reshape(upload(root, a, [1, 6]), [1, 2, 3]);
     const bv = reshape(upload(root, b, [2, 6]), [2, 2, 3]);
-    const got = await toArray(cat([av, cat([bv, upload(root, c, tensor3d(1, 2, 3))], 0)], 0), ex);
+    const got = await toArray(cat([av, cat([bv, upload(root, c, [1, 2, 3])], 0)], 0), ex);
     expectClose(got, [...a, ...b, ...c], EXACT);
   });
 
@@ -183,7 +180,7 @@ describe('rows kernels', () => {
   // of that buffer up to the last written row.
   it.for(['f32', 'f16'] as const)('writeRows %s into the middle of dst', async (dtype, ctx) => {
     if (dtype === 'f16') requireFeature(ctx, root, 'shader-f16');
-    const meta = (rows: number) => ({ ...matrix(rows, 3), dtype });
+    const meta = (rows: number) => shapeMeta([rows, 3], dtype);
     const dst = upload(root, count(18), meta(6));
     const view = writeRows(dst, upload(root, count(6, 100), meta(2)), 2);
     expect(view.shape).toEqual(meta(4));
@@ -292,8 +289,8 @@ describe('rows kernels', () => {
   });
 
   it('cat refuses channels of different spatial sizes', () => {
-    const a = upload(root, new Float32Array(12), tensor3d(2, 2, 3));
-    const b = upload(root, new Float32Array(12), tensor3d(2, 3, 2));
+    const a = upload(root, new Float32Array(12), [2, 2, 3]);
+    const b = upload(root, new Float32Array(12), [2, 3, 2]);
     expect(() => cat([a, b], 0)).toThrow(/spatial mismatch/);
   });
 

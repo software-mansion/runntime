@@ -39,15 +39,18 @@ export function hwc4Meta(c: number, h: number, w: number, dtype: 'f32' | 'f16' =
   return { elems: h * w * c4of(c) * 4, dtype, dims: [c, h, w], layout: 'hwc4' };
 }
 
-/** Build a row-major f32 matrix shape. */
-export function matrix(rows: number, cols: number): ValueMeta {
-  return { elems: rows * cols, dtype: 'f32', dims: [rows, cols] };
-}
-
-/** Build a row-major f32 [C, H, W] shape. */
-export function tensor3d(c: number, h: number, w: number): ValueMeta {
-  const chw = c * h * w;
-  return { elems: chw, dtype: 'f32', dims: [c, h, w] };
+/** The ValueMeta of a shape argument: its dims, row-major and f32 unless
+ *  `dtype` says otherwise, or a ValueMeta with its dtype replaced by `dtype`. */
+export function shapeMeta(shape: readonly number[] | ValueMeta, dtype?: 'f32' | 'f16'): ValueMeta {
+  if ('dtype' in shape) return dtype ? { ...shape, dtype } : shape;
+  // Two negative dims, or fractions, can multiply to the right element count.
+  if (shape.length === 0 || shape.some((n) => !Number.isInteger(n) || n < 0)) {
+    throw new RunntimeError(
+      'INVALID_ARGUMENT',
+      `the shape [${shape.join(', ')}] has to be a list of whole numbers, like [2, 3]`,
+    );
+  }
+  return { elems: shape.reduce((a, b) => a * b, 1), dtype: dtype ?? 'f32', dims: [...shape] };
 }
 
 /** The storage buffer behind a materialized Value. */
@@ -137,8 +140,9 @@ export interface PendingOp {
   readonly attrs?: readonly number[];
 }
 
-/** Calls Value's private constructor, for materialized() and pending() below. */
-let newValue: (
+/** Calls Value's private constructor, for pending() below and for tensor(),
+ *  which users call to make a Value over a buffer. */
+export let newValue: (
   shape: ValueMeta,
   buffer: GpuBufferRef | undefined,
   op: PendingOp | undefined,
@@ -242,13 +246,6 @@ export interface Value {
   mean(): Value;
   rsqrt(): Value;
   topk(k: number): Value;
-}
-
-/** A Value over a buffer that already holds its data. Checks nothing.
- *  `free` is what dispose() runs to free the buffer; without it the buffer
- *  stays the caller's. */
-export function materialized(shape: ValueMeta, buffer: GpuBufferRef, free?: () => void): Value {
-  return newValue(shape, buffer, undefined, free);
 }
 
 /** A Value that `op` computes from `inputs` once it is evaluated. */
