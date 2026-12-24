@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" href="data:," />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RF-DETR Nano on WebGPU (ruNNtime)</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        font:
+          14px/1.45 ui-sans-serif,
+          system-ui,
+          sans-serif;
+        background: #0e1014;
+        color: #dfe3ea;
+        margin: 0;
+      }
+      main {
+        max-width: 1180px;
+        margin: 0 auto;
+        padding: 24px;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 4px;
+      }
+      h2 {
+        font-size: 15px;
+        margin: 28px 0 10px;
+        color: #aab3c2;
+        font-weight: 600;
+      }
+      #status {
+        color: #8fd18f;
+        font-family: ui-monospace, Menlo, monospace;
+        font-size: 13px;
+        min-height: 1.4em;
+      }
+      #status.error {
+        color: #ff7b72;
+        white-space: pre-wrap;
+      }
+      .row {
+        display: flex;
+        gap: 16px;
+        flex-wrap: wrap;
+      }
+      figure {
+        margin: 0;
+        flex: 1 1 420px;
+      }
+      figure canvas {
+        width: 100%;
+        height: auto;
+        border-radius: 8px;
+        background: #000;
+        display: block;
+      }
+      figcaption {
+        font:
+          12px ui-monospace,
+          Menlo,
+          monospace;
+        color: #8b95a5;
+        margin-top: 6px;
+      }
+      .controls {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        flex-wrap: wrap;
+        margin-bottom: 12px;
+      }
+      button,
+      .file {
+        background: #222834;
+        color: #dfe3ea;
+        border: 1px solid #364053;
+        border-radius: 6px;
+        padding: 7px 12px;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover,
+      .file:hover {
+        background: #2b3342;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      .file input {
+        display: none;
+      }
+      .stage {
+        position: relative;
+        display: inline-block;
+        max-width: 100%;
+        background: #000;
+        border-radius: 8px;
+        overflow: hidden;
+        min-width: 320px;
+        min-height: 180px;
+      }
+      .stage video {
+        display: block;
+        max-width: 100%;
+        max-height: 70vh;
+      }
+      .stage canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+      }
+      .stats {
+        font:
+          13px ui-monospace,
+          Menlo,
+          monospace;
+        display: flex;
+        gap: 18px;
+        margin-top: 8px;
+        color: #c8d0dc;
+      }
+      .stats b {
+        color: #fff;
+        font-size: 16px;
+      }
+      a {
+        color: #7db4ff;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>RF-DETR Nano on WebGPU, built with ruNNtime</h1>
+      <div id="status">loading model...</div>
+
+      <h2>Test images</h2>
+      <div class="row">
+        <figure>
+          <canvas id="img-cats"></canvas>
+          <figcaption id="cap-cats"></figcaption>
+        </figure>
+        <figure>
+          <canvas id="img-street"></canvas>
+          <figcaption id="cap-street"></figcaption>
+        </figure>
+      </div>
+
+      <h2>Video (zero-copy: importExternalTexture on every frame)</h2>
+      <div class="controls">
+        <label class="file">Open video file<input id="file" type="file" accept="video/*" /></label>
+        <button id="webcam" disabled>Use webcam</button>
+        <button id="stop" disabled>Stop</button>
+        <span
+          >precision: <a href="?">f32</a> | <a href="?f16">f16</a> ·
+          <a href="bench.html">bench</a> · <a href="check.html">check</a></span
+        >
+      </div>
+      <div class="stage">
+        <video id="video" playsinline muted loop></video>
+        <canvas id="overlay"></canvas>
+      </div>
+      <div class="stats">
+        <span>FPS <b id="fps">-</b></span>
+        <span>detect() <b id="latency">-</b> ms</span>
+        <span>objects <b id="count">-</b></span>
+        <span id="vinfo"></span>
+      </div>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

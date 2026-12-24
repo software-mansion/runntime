@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" href="data:," />
+    <title>RF-DETR Nano (ruNNtime) - correctness check</title>
+    <style>
+      body {
+        font:
+          14px ui-monospace,
+          Menlo,
+          monospace;
+        background: #111;
+        color: #ddd;
+        margin: 24px;
+      }
+      pre {
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <h3>Correctness vs ONNX reference</h3>
+    <pre id="log"></pre>
+    <script type="module" src="/src/check.ts"></script>
+  </body>
+</html>
