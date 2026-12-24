@@ -67,6 +67,7 @@ export {
   convTranspose2d,
   elu,
   exp,
+  fromHwc,
   gatherRows,
   gatherRowsFrom,
   gelu,

@@ -31,6 +31,7 @@ const PUBLIC_EXPORTS = [
   'evalValues',
   'exp',
   'foldBnIntoConv',
+  'fromHwc',
   'fromSafetensors',
   'gatherRows',
   'gatherRowsFrom',

@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["@webgpu/types", "vite/client"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "typegpu": ["./node_modules/typegpu"],
+      "typegpu/*": ["./node_modules/typegpu/*"]
+    },
+    "preserveSymlinks": false
+  },
+  "include": ["src"]
+}

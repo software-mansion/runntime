@@ -69,3 +69,26 @@ export function toHwc(x: Value): Value {
   }
   return pending({ elems: h * w * c, dtype: hwc4Dtype(x), dims: [h, w, c] }, 'reshape', [x]);
 }
+
+/** A row-major [H, W, C] float tensor as an hwc4 image [C, H, W], in its own
+ *  dtype: the inverse of toHwc(). No copy, since the bytes are the same.
+ *  Throws unless C is a multiple of 4. */
+export function fromHwc(x: Value): Value {
+  const dims = x.shape.dims;
+  const dtype = x.shape.dtype;
+  if (x.shape.layout !== undefined) {
+    throw new Error(`fromHwc: input is already stored '${x.shape.layout}'`);
+  }
+  if (!dims || dims.length !== 3 || (dtype !== 'f32' && dtype !== 'f16')) {
+    throw new Error(
+      `fromHwc: expected a 3D float HWC tensor, got dims=${JSON.stringify(dims)} dtype=${dtype}`,
+    );
+  }
+  const [h, w, c] = dims as [number, number, number];
+  if (c % 4 !== 0) {
+    throw new Error(
+      `fromHwc: channels must be a multiple of 4, got ${c}; toHwc4() takes any count`,
+    );
+  }
+  return pending(hwc4Meta(c, h, w, dtype), 'reshape', [x]);
+}
