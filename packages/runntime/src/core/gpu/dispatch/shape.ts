@@ -247,6 +247,7 @@ export const gatherRowsSpec = defineSpec({
   encode: ({ node, attrs, pipeline, inputs, out, ctx }) => {
     const dtype = node.shape.dtype;
     const idx = uploadU32(ctx.root, Uint32Array.from(attrs.ids));
+    ctx.transient(idx);
     return [
       gatherRowsHandle(
         ctx.root,
