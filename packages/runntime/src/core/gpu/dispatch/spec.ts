@@ -15,6 +15,9 @@ export interface DispatchCtx {
   dummy(dtype: 'f16'): F16Buffer;
   dummy(dtype: FloatDtype): F32Buffer | F16Buffer;
   scratch(key: string, elems: number): F32Buffer;
+  /** Registers a per-submit upload to destroy once the submit runs, or with
+   *  the executor when recorded in captureFrame(). */
+  transient(buffer: { destroy(): void }): void;
 }
 
 export interface EncodeArgs<Attrs, Cfg extends SpecCfg, Pipe> {

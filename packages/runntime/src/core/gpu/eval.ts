@@ -165,6 +165,8 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
   /** Dummies and scratches, destroyed with the executor. A replaced scratch
    *  stays here: memoized handles may still bind it. */
   const owned: { destroy(): void }[] = [];
+  /** Per-submit uploads registered through ctx.transient(). */
+  const transients: { destroy(): void }[] = [];
 
   // Filler for bind slots a pipeline never reads. One per dtype, 4 elements,
   // since vec4 layouts need 16 bytes minimum.
@@ -207,14 +209,20 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
   const submitWhenCompiled = (
     batch: readonly KernelHandle[],
     submit: (rb: PendingReadback | undefined) => void,
+    onAbort?: readonly { destroy(): void }[],
   ): void => {
     const rb = readbacks.take();
     const earlier = deferred;
     const run = async (): Promise<void> => {
+      let submitted = false;
       try {
         await Promise.all([earlier, compilePipelines(batch.map((h) => h.pipeline))]);
+        submitted = true;
         submit(rb);
       } catch (err) {
+        if (!submitted && onAbort !== undefined) {
+          for (const b of onAbort) b.destroy();
+        }
         rb?.reject(err);
         throw err;
       }
@@ -226,15 +234,25 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
     };
     tail.then(settle, settle);
   };
-  const submitBatch = (batch: readonly KernelHandle[], rb?: PendingReadback): void => {
+  const submitBatch = (
+    batch: readonly KernelHandle[],
+    rb?: PendingReadback,
+    batchTransients?: readonly { destroy(): void }[],
+  ): void => {
     let readTiming: (() => Promise<GpuSubmitTiming>) | undefined;
-    readbacks.submit((encoder) => {
-      if (perf !== undefined && canTime) {
-        readTiming = encodeTimed(root.device, encoder, batch, perf.perOp === true);
-      } else {
-        encodePass(encoder, batch);
+    try {
+      readbacks.submit((encoder) => {
+        if (perf !== undefined && canTime) {
+          readTiming = encodeTimed(root.device, encoder, batch, perf.perOp === true);
+        } else {
+          encodePass(encoder, batch);
+        }
+      }, rb);
+    } finally {
+      if (batchTransients !== undefined) {
+        for (const b of batchTransients) b.destroy();
       }
-    }, rb);
+    }
     perf?.onSubmit(batch.length, readTiming?.());
   };
   const scratches = new Map<string, { buf: F32Buffer; elems: number }>();
@@ -251,6 +269,9 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
         owned.push(s.buf);
       }
       return s.buf;
+    },
+    transient: (buffer) => {
+      transients.push(buffer);
     },
   };
   /** Everything a dispatch's uniforms and bind group derive from. A decode
@@ -331,6 +352,7 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
       disposals++;
       pool.dispose();
       for (const b of owned.splice(0)) b.destroy();
+      for (const b of transients.splice(0)) b.destroy();
       handleCache.clear();
       scratches.clear();
       dummyF32 = undefined;
@@ -361,17 +383,23 @@ export function gpuExecutor(root: TgpuRoot, opts: { perf?: GpuPerfSink } = {}): 
      *  warm-up the submit waits for its pipelines to compile. */
     submit: () => {
       if (handles.length === 0) return;
+      const batchTransients = transients.splice(0);
+      if (capturing) {
+        capturing.push(...handles);
+        owned.push(...batchTransients);
+      }
+      const toDestroy = capturing ? undefined : batchTransients;
       if (mustDefer(handles)) {
         const batch = [...handles];
-        submitWhenCompiled(batch, (rb) => submitBatch(batch, rb));
+        submitWhenCompiled(batch, (rb) => submitBatch(batch, rb, toDestroy), toDestroy);
       } else {
-        submitBatch(handles);
+        submitBatch(handles, undefined, toDestroy);
       }
-      if (capturing) capturing.push(...handles);
       handles.length = 0;
     },
     dropQueued: () => {
       handles.length = 0;
+      for (const b of transients.splice(0)) b.destroy();
     },
     /** Copies one concat input the driver could not elide; hwc4 needs a
      *  strided copy. */
