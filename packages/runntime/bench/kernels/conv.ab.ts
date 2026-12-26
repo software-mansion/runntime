@@ -637,6 +637,16 @@ abSuite('conv', [
   image('toChw f16, YOLO26n PSA 128ch @20²', 128, 20, (version, x) => version.lib.toChw(x, 'f16')),
   image('pad2d, 64ch @80²', 64, 80, (version, x) => version.lib.pad2d(x, { padH: 1, padW: 1 })),
   {
+    // Built once in build, so a base without padChannels skips the case.
+    name: 'padChannels, BlazeFace 36→42ch @32²',
+    needs: ['shader-f16'],
+    build: (version) => {
+      const x = randHwc4(version, 36, 32, 32);
+      version.lib.padChannels(x, 42);
+      return () => version.lib.padChannels(x, 42);
+    },
+  },
+  {
     // Built once in build, so a base without prelu skips the case.
     name: 'prelu, MediaPipe Hands palm detector 64ch @48²',
     needs: ['shader-f16'],

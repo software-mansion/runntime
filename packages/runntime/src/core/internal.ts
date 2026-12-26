@@ -16,6 +16,7 @@ export {
 } from './weights/convert.ts';
 export {
   createStorageFor,
+  leaseStaging,
   readbackF16,
   readbackF32,
   tensor,
@@ -102,6 +103,7 @@ export {
   avgPool2d,
   channelAffine,
   pad2d,
+  padChannels,
   prelu,
   resizeBilinear2d,
   rmsNorm,
@@ -141,6 +143,8 @@ export {
 export type { GpuOpTime, GpuPerfSink, GpuSubmitTiming } from './gpu/perf.ts';
 export { defaultRoot, resetRunntime, supportsF16 } from './gpu/context.ts';
 export { inGpuErrorScopes, warmUp } from './gpu/errorScopes.ts';
+export { narrow as narrowBuffer } from './gpu/dispatch/spec.ts';
+export { cachedBindGroup } from './gpu/dispatchCache.ts';
 export { withAsyncCompile } from './gpu/asyncCompile.ts';
 export {
   RUNNTIME_ERROR_CODES,

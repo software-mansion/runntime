@@ -9,6 +9,7 @@ import {
   conv2d,
   maxPool2d,
   pad2d,
+  padChannels,
   prelu,
   resizeBilinear2d,
   slice,
@@ -1032,6 +1033,21 @@ describe('hwc4 kernels', () => {
       expectClose(await read(pad2d(hwc4(x, c, h, w), { padH, padW })), want, EXACT);
     });
 
+    it.for<{ name: string; c: number; channels: number; h?: number; w?: number }>([
+      { name: 'into more blocks of 4', c: 8, channels: 16 },
+      { name: 'inside the last block of 4', c: 5, channels: 7 },
+      { name: 'from and to channel counts that fill no block', c: 6, channels: 10 },
+      { name: 'by nothing', c: 6, channels: 6 },
+      // 2 blocks × 17 × 17 = 578 outputs: the tail threads must write nothing.
+      { name: 'on a map that does not fill its last workgroup', c: 3, channels: 8, h: 17, w: 17 },
+    ])('padChannels adds channels of zeros $name', async ({ c, channels, h = 3, w = 5 }, ctx) => {
+      needF16(ctx);
+      const x = image(c, h, w, 1);
+      const want = new Float64Array(channels * h * w);
+      want.set(x);
+      expectClose(await read(padChannels(hwc4(x, c, h, w), channels)), want, EXACT);
+    });
+
     it.for([2, 3])('upsample2d by %i repeats each pixel', async (scale, ctx) => {
       needF16(ctx);
       const [c, h, w] = [6, 3, 5];
@@ -1148,6 +1164,7 @@ describe('hwc4 kernels', () => {
       },
       { name: 'avgPool2d', op: (x: Value) => avgPool2d(x, { kernelSize: 2 }) },
       { name: 'pad2d', op: (x: Value) => pad2d(x, { padH: 1, padW: 1 }) },
+      { name: 'padChannels', op: (x: Value) => padChannels(x, 8) },
       { name: 'upsample2d', op: (x: Value) => upsample2d(x, { scale: 2 }) },
       { name: 'resizeBilinear2d', op: (x: Value) => resizeBilinear2d(x, { outH: 2, outW: 2 }) },
       { name: 'slice', op: (x: Value) => slice(x, 0, 0, 4) },

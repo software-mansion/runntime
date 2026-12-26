@@ -18,11 +18,11 @@ import zipfile
 from pathlib import Path
 
 import numpy as np
-from ai_edge_litert.interpreter import Interpreter, OpResolverType
 from numpy.typing import NDArray
 from safetensors.numpy import save_file
 
 from .common import checked, references_dir
+from .litert import network_weights
 
 # MediaPipe's hand landmarker, float16, version 1: both networks in one zip.
 TASK_URL = (
@@ -80,9 +80,6 @@ LAYERS = {
     ],
 }
 
-# The operators that hold weights.
-WEIGHTED = {"CONV_2D", "DEPTHWISE_CONV_2D", "PRELU", "FULLY_CONNECTED"}
-
 
 def task_networks() -> dict[str, bytes]:
     """The two networks of the released task file, by prefix. Downloaded once
@@ -95,49 +92,11 @@ def task_networks() -> dict[str, bytes]:
         return {prefix: archive.read(name) for prefix, name in NETWORKS.items()}
 
 
-def network_weights(prefix: str, network: bytes) -> dict[str, NDArray[np.float16]]:
-    """The weights of one network in torch's layout, named after LAYERS."""
-    # Without a delegate every constant stays readable.
-    interpreter = Interpreter(
-        model_content=network, experimental_op_resolver_type=OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES
-    )
-    operators = interpreter._get_ops_details()
-    # An f16 constant reaches its operator through a DEQUANTIZE.
-    stored = {int(op["outputs"][0]): int(op["inputs"][0]) for op in operators if op["op_name"] == "DEQUANTIZE"}
-    weighted = [op for op in operators if op["op_name"] in WEIGHTED]
-    if len(weighted) != len(LAYERS[prefix]):
-        raise RuntimeError(f"{prefix} has {len(weighted)} layers with weights, expected {len(LAYERS[prefix])}")
-
-    def constant(index: int) -> NDArray[np.float16]:
-        value = interpreter.get_tensor(stored[index])
-        if value.dtype != np.float16:
-            raise RuntimeError(f"{prefix}: constant {index} is {value.dtype}, expected float16")
-        return value
-
-    weights: dict[str, NDArray[np.float16]] = {}
-    for name, op in zip(LAYERS[prefix], weighted, strict=True):
-        kind = op["op_name"]
-        weight = constant(int(op["inputs"][1]))
-        if kind == "PRELU":
-            # One slope per channel, stored [1, 1, channels].
-            weights[f"{prefix}.{name}.weight"] = weight.reshape(-1)
-            continue
-        if kind == "CONV_2D":
-            # [out, k, k, in]
-            weight = weight.transpose(0, 3, 1, 2)
-        elif kind == "DEPTHWISE_CONV_2D":
-            # [1, k, k, channels]
-            weight = weight.transpose(3, 0, 1, 2)
-        weights[f"{prefix}.{name}.weight"] = np.ascontiguousarray(weight)
-        weights[f"{prefix}.{name}.bias"] = constant(int(op["inputs"][2]))
-    return weights
-
-
 def hands_weights() -> dict[str, NDArray[np.float16]]:
     """Every tensor of the safetensors file."""
     weights: dict[str, NDArray[np.float16]] = {}
     for prefix, network in task_networks().items():
-        weights |= network_weights(prefix, network)
+        weights |= network_weights(prefix, network, LAYERS[prefix])
     return weights
 
 

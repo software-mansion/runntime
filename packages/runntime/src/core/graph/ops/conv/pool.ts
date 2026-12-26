@@ -72,6 +72,16 @@ export function pad2d(x: Value, opts: { padH: number; padW: number }): Value {
   ]);
 }
 
+/** Channels of zeros after the map's own: [C,H,W] → [channels,H,W], as
+ *  torch's F.pad(x, (0, 0, 0, 0, 0, channels − C)). */
+export function padChannels(x: Value, channels: number): Value {
+  const [c, h, w] = wantHwc4F16('padChannels', x);
+  if (!Number.isInteger(channels) || channels < c) {
+    throw new Error(`padChannels: channels must be an integer of ${c} or more, got ${channels}`);
+  }
+  return pending(hwc4Meta(channels, h, w), 'padChannelsHwc4', [x]);
+}
+
 /** Bilinear resize: x=[C,H,W] → [C,outH,outW]. mode 'alignCorners' (default —
  *  torch interpolate(align_corners=True), the DPT-head form) or 'halfPixel'
  *  (ONNX/torch default coordinates — DepthART's upsampling form). Arbitrary

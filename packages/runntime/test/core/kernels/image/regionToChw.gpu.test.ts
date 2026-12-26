@@ -1,4 +1,4 @@
-import { d } from 'typegpu';
+import tgpu, { d } from 'typegpu';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import {
   createRegionToChw,
@@ -246,6 +246,40 @@ describe('regionToChw kernel', () => {
     const src = external ? externalTexture(bytes, w, h) : sourceTexture(bytes, w, h);
     const { size } = await run(src, 4);
     expect([...size]).toEqual([w, h]);
+  });
+
+  it('reads a GPU-written region between two crops in one submission', async () => {
+    const [w, h] = [32, 24];
+    const bytes = randomRgba(w, h, 7);
+    const texture = sourceTexture(bytes, w, h);
+    const crop = createRegionToChw(root, 8);
+    const params = crop.params.as('mutable');
+    const first = root.createBuffer(d.arrayOf(d.f32, 3 * 8 * 8)).$usage('storage');
+    const second = root.createBuffer(d.arrayOf(d.f32, 3 * 8 * 8)).$usage('storage');
+    onTestFinished(() => {
+      first.destroy();
+      second.destroy();
+      crop.dispose();
+    });
+    const turn = root.createComputePipeline({
+      compute: tgpu.computeFn({ workgroupSize: [1] })(() => {
+        'use gpu';
+        params.$.wholeImage = 0;
+        params.$.center = d.vec2f(20, 10);
+        params.$.across = d.vec2f(0, 2);
+        params.$.down = d.vec2f(-2, 0);
+      }),
+    });
+    const encoder = root.device.createCommandEncoder();
+    crop.encode(encoder, texture, first);
+    const pass = encoder.beginComputePass();
+    turn.with(pass).dispatchWorkgroups(1);
+    pass.end();
+    crop.encode(encoder, texture, second);
+    root.device.queue.submit([encoder.finish()]);
+    const region = { xCenter: 20, yCenter: 10, size: 16, rotation: Math.PI / 2 };
+    expectClose(await first.read(), cropRef(bytes, w, h, 8, undefined));
+    expectClose(await second.read(), cropRef(bytes, w, h, 8, region));
   });
 
   it('keeps one region per instance in a submit that crops two squares', async () => {

@@ -93,6 +93,7 @@ export type OpName =
   | 'upsample2dHwc4'
   | 'avgPool2dHwc4'
   | 'pad2dHwc4'
+  | 'padChannelsHwc4'
   | 'resizeBilinearHwc4'
   | 'channelAffineHwc4'
   | 'preluHwc4'
