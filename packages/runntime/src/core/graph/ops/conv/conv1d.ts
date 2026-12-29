@@ -237,3 +237,52 @@ export function gluConv1d(x: Value, w: Value, opts: { lo: number; hi: number }):
     hi,
   ]);
 }
+
+/** The convolution module of a causal-trained Zipformer in one dispatch: a GLU
+ *  (first half of x gated by σ of the second), a causal and a centred
+ *  depthwise conv over the gated frames, their sum, SwooshR. x is [T, 2C],
+ *  the result [T, C], with C a multiple of 4.
+ *
+ *  The centred conv has an odd number of taps K, `weight` being tap-major
+ *  [K, C]; the causal one reads the last K/2 + 1 frames, `causal` being
+ *  [⌊K/2⌋ + 1, C]. Frames outside x count as 0. `edgeScale` [2K, C] is added
+ *  to the centred conv's scale of 1, its first K rows at the first K frames
+ *  and its last K at the last K. Every weight has the dtype of x. */
+export function gluChunkwiseConv1d(
+  x: Value,
+  opts: { causal: Value; causalBias: Value; weight: Value; bias: Value; edgeScale: Value },
+): Value {
+  const [t, cols, dtype] = want2d('gluChunkwiseConv1d', x, FLOAT_DTYPES);
+  const [kernelSize, c] = want2d('gluChunkwiseConv1d.weight', opts.weight, FLOAT_DTYPES);
+  if (cols !== 2 * c || c % 4 !== 0) {
+    throw new Error(
+      `gluChunkwiseConv1d: x cols ${cols} must be 2·C for weight [K, C] = [${kernelSize}, ${c}], C a multiple of 4`,
+    );
+  }
+  if (kernelSize % 2 !== 1) {
+    throw new Error(`gluChunkwiseConv1d: the centred conv needs odd taps, got ${kernelSize}`);
+  }
+  const elems = {
+    causal: ((kernelSize + 1) / 2) * c,
+    causalBias: c,
+    weight: kernelSize * c,
+    bias: c,
+    edgeScale: 2 * kernelSize * c,
+  };
+  for (const name of ['causal', 'causalBias', 'weight', 'bias', 'edgeScale'] as const) {
+    const { shape } = opts[name];
+    if (shape.dtype !== dtype || shape.elems !== elems[name]) {
+      throw new Error(
+        `gluChunkwiseConv1d: ${name} must be ${dtype} with ${elems[name]} elems, got (${shape.elems},${shape.dtype})`,
+      );
+    }
+  }
+  const { causal, causalBias, weight, bias, edgeScale } = opts;
+  return pending(
+    { elems: t * c, dtype, dims: [t, c] },
+    'gluChunkwiseConv1d',
+    [x, causal, causalBias, weight, bias, edgeScale],
+    undefined,
+    [kernelSize],
+  );
+}

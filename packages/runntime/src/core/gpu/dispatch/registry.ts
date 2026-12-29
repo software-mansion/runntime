@@ -49,6 +49,7 @@ import {
   toChwSpec,
   toHwc4Spec,
   upsample2dHwc4Spec,
+  gluChunkwiseConv1dSpec,
 } from './conv.ts';
 import { ssmScanMergeSpec, ssmScanProjectSpec, ssmSelectiveScanSpec } from './ssm.ts';
 import {
@@ -107,6 +108,7 @@ export const specs = {
   // conv
   conv1d: conv1dSpec,
   gluConv1d: gluConv1dSpec,
+  gluChunkwiseConv1d: gluChunkwiseConv1dSpec,
   depthwiseConv1d: depthwiseConv1dSpec,
   convTranspose2d: convTranspose2dSpec,
   conv2dHwc4: conv2dHwc4Spec,

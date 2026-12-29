@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { ACT_CODE, conv1d, gluConv1d } from '../../../../../src/core/graph/ops.ts';
+import {
+  ACT_CODE,
+  conv1d,
+  gluChunkwiseConv1d,
+  gluConv1d,
+} from '../../../../../src/core/graph/ops.ts';
 import { input, meta, quantWeight } from '../../values.ts';
 
 // x is time-major [T, C_in]; w is tap-major [kernelSize·C_in, C_out]
@@ -274,4 +279,41 @@ describe('gluConv1d', () => {
       expect(() => gluConv1d(xIn, w, opts)).toThrow(error);
     },
   );
+});
+
+describe('gluChunkwiseConv1d', () => {
+  const weights = {
+    causal: input([3, 8]),
+    causalBias: input([8]),
+    weight: input([5, 8]),
+    bias: input([8]),
+    edgeScale: input([10, 8]),
+  };
+
+  it('halves the columns and keeps the frames', () => {
+    const c = gluChunkwiseConv1d(input([T, 16]), weights);
+    expect(c.shape).toEqual(meta([T, 8]));
+    expect(c.pending?.attrs).toEqual([5]);
+  });
+
+  it.each([
+    { name: 'x not twice the weight width', x: input([T, 12]), error: /x cols 12 must be 2·C/ },
+    {
+      name: 'an even number of taps',
+      opts: { weight: input([4, 8]) },
+      error: /needs odd taps, got 4/,
+    },
+    {
+      name: 'a causal weight of the wrong length',
+      opts: { causal: input([5, 8]) },
+      error: /causal must be f32 with 24 elems, got \(40,f32\)/,
+    },
+    {
+      name: 'a bias of another dtype',
+      opts: { bias: input([8], 'f16') },
+      error: /bias must be f32 with 8 elems, got \(8,f16\)/,
+    },
+  ])('rejects $name', ({ x = input([T, 16]), opts, error }) => {
+    expect(() => gluChunkwiseConv1d(x, { ...weights, ...opts })).toThrow(error);
+  });
 });

@@ -71,6 +71,7 @@ export {
   gatherRowsFrom,
   gelu,
   gluConv1d,
+  gluChunkwiseConv1d,
   layerNorm,
   localAttention,
   logitStats,
