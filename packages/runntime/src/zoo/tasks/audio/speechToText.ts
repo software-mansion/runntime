@@ -1,6 +1,7 @@
 /** Speech to text task: 16 kHz mono audio in, as a clip or live from the
- *  microphone, text out. Runs Moonshine (English) or Whisper (99 languages)
- *  on the initRunntime() device. */
+ *  microphone, text out. Runs Moonshine (English), Whisper (99 languages) or
+ *  TinyASR (English, Spanish, Italian, Portuguese) on the initRunntime()
+ *  device. */
 
 import {
   createResourceScope,
@@ -23,6 +24,9 @@ import { analyzeSegment } from '../../moonshine/segmenter.ts';
 import { createMoonshineTokenizer } from '../../moonshine/tokenizer.ts';
 import { createTranscriber } from '../../moonshine/transcriber.ts';
 import { createTranscriber as createStreamingTranscriber } from '../../moonshine-streaming/transcriber.ts';
+import { TINYASR_EN_ES_IT_PT, vocabOf, type TinyAsrLanguage } from '../../tinyasr/config.ts';
+import { createTinyAsrTokenizer } from '../../tinyasr/tokenizer.ts';
+import { createTinyAsrTranscriber } from '../../tinyasr/transcriber.ts';
 import { END_OF_TEXT, LANGUAGE_TOKENS, type WhisperLanguage } from '../../whisper/config.ts';
 import { createWhisperTokenizer } from '../../whisper/tokenizer.ts';
 import { createWhisperTranscriber } from '../../whisper/transcriber.ts';
@@ -41,6 +45,7 @@ export interface SpeechLanguagesByArch {
   moonshine: 'en';
   'moonshine-streaming': 'en';
   whisper: WhisperLanguage;
+  tinyasr: TinyAsrLanguage;
 }
 
 /** The model families. Each has its own weights and decoder. */
@@ -58,15 +63,16 @@ export interface SpeechOptions<A extends SpeechToTextArch = SpeechToTextArch> {
 }
 
 /** What to load. Every field is optional; a missing one comes from the
- *  family's default entry in models.speechToText. */
+ *  family's default entry in models.speechToText. TinyASR has no entry, so it
+ *  needs both paths. */
 export interface SpeechToTextModel {
   /** The family the weights belong to. Default `moonshine`. */
   readonly arch?: SpeechToTextArch;
   /** The safetensors checkpoint. */
   readonly modelPath?: ModelPath;
-  /** The Hugging Face tokenizer.json. */
+  /** The Hugging Face tokenizer.json, on TinyASR its tokens.json. */
   readonly tokenizerPath?: string;
-  /** Precision on the GPU. `f16` runs the whole model in half precision,
+  /** Precision on the GPU. `f16` runs the model in half precision,
    *  weights and activations, for half the memory traffic; the text stays
    *  the same. Needs a device with `shader-f16`. Default: `f16` where the
    *  device has it, `f32` elsewhere. Either loads any weight file. */
@@ -116,15 +122,14 @@ interface Session {
 }
 
 /** One loaded model behind the runner: audio and a language in, the ids
- *  and text out. */
+ *  and text out. `ended` is false when the decoder ran into its token cap. */
 interface Transcriber {
   readonly minSamples: number;
-  readonly eosId: number;
   transcribe(
     audio: Float32Array,
     language: SpeechLanguage,
     tokensPerSecond?: number,
-  ): Promise<{ ids: number[]; text: string }>;
+  ): Promise<{ ids: number[]; text: string; ended: boolean }>;
   dispose(): void;
 }
 
@@ -140,10 +145,25 @@ async function loadTranscriber(
     return {
       // The 30 s window pads a clip of any length.
       minSamples: 0,
-      eosId: END_OF_TEXT,
-      transcribe: (audio, language, tokensPerSecond) =>
-        whisper.transcribe(audio, language, tokensPerSecond),
+      transcribe: async (audio, language, tokensPerSecond) => {
+        const { ids, text } = await whisper.transcribe(audio, language, tokensPerSecond);
+        return { ids, text, ended: ids.at(-1) === END_OF_TEXT };
+      },
       dispose: () => whisper.dispose(),
+    };
+  }
+  if (arch === 'tinyasr') {
+    const tokenizer = createTinyAsrTokenizer(tokenizerJson, vocabOf(TINYASR_EN_ES_IT_PT));
+    const tinyasr = await createTinyAsrTranscriber(sd, tokenizer, opts);
+    return {
+      // Silence after the clip makes one of any length long enough.
+      minSamples: 0,
+      transcribe: async (audio, language) => {
+        const { ids, text } = await tinyasr.transcribe(audio, tinyAsrLanguage(language));
+        // At most one token per frame, so the audio's end is the text's end.
+        return { ids, text, ended: true };
+      },
+      dispose: () => tinyasr.dispose(),
     };
   }
   const tokenizer = createMoonshineTokenizer(tokenizerJson);
@@ -151,8 +171,10 @@ async function loadTranscriber(
   const moonshine = await make(sd, tokenizer, opts);
   return {
     minSamples: moonshine.minSamples,
-    eosId: tokenizer.eosId,
-    transcribe: (audio, _language, tokensPerSecond) => moonshine.transcribe(audio, tokensPerSecond),
+    transcribe: async (audio, _language, tokensPerSecond) => {
+      const { ids, text } = await moonshine.transcribe(audio, tokensPerSecond);
+      return { ids, text, ended: ids.at(-1) === tokenizer.eosId };
+    },
     dispose: () => moonshine.dispose(),
   };
 }
@@ -174,12 +196,19 @@ export async function createSpeechToText<A extends SpeechToTextArch = 'moonshine
       moonshine: models.speechToText.MOONSHINE.TINY.DEFAULT,
       'moonshine-streaming': models.speechToText.MOONSHINE_STREAMING.TINY.DEFAULT,
       whisper: models.speechToText.WHISPER.SMALL.DEFAULT,
+      tinyasr: { modelPath: undefined, tokenizerPath: undefined },
     }[arch];
     const {
       modelPath = defaults.modelPath,
       tokenizerPath = defaults.tokenizerPath,
       dtype = supportsF16() ? 'f16' : 'f32',
     } = config;
+    if (modelPath === undefined || tokenizerPath === undefined) {
+      throw new RunntimeError(
+        'INVALID_ARGUMENT',
+        `createSpeechToText: arch '${arch}' has no default weights, pass modelPath and tokenizerPath`,
+      );
+    }
 
     // One cache key per file, using the whole path so same-named files of two
     // sizes stay apart. Bump the version to invalidate.
@@ -250,9 +279,9 @@ export async function createSpeechToText<A extends SpeechToTextArch = 'moonshine
             );
             text = result.text.trim();
             // On audio cut mid-word the model can loop: it runs into the token
-            // cap without EOS, or repeats a phrase. Such a preview is not
+            // cap, or repeats a phrase. Such a preview is not
             // shown, the previous one stays until the next tick.
-            const looped = result.ids.at(-1) !== transcriber.eosId || repeatsPhrase(text);
+            const looped = !result.ended || repeatsPhrase(text);
             if (!commit && looped) text = last.nonCommitted;
           } else if (segment.seconds >= MAX_SEGMENT_SECONDS) {
             // Silence is never transcribed, so only its last second stays.
@@ -344,6 +373,7 @@ export function languageOf(
   if (!Object.hasOwn(LANGUAGE_TOKENS, language)) {
     throw new RunntimeError('INVALID_ARGUMENT', `${call}: unknown language '${language}'`);
   }
+  if (arch === 'tinyasr') return tinyAsrLanguage(language, call);
   if (arch !== 'whisper' && language !== 'en') {
     throw new RunntimeError(
       'INVALID_ARGUMENT',
@@ -351,6 +381,18 @@ export function languageOf(
     );
   }
   return language;
+}
+
+/** `language` as one TinyASR transcribes. Throws INVALID_ARGUMENT for any
+ *  other. */
+function tinyAsrLanguage(language: SpeechLanguage, call = 'transcribe'): TinyAsrLanguage {
+  const { languages } = TINYASR_EN_ES_IT_PT;
+  const found = languages.find((l) => l === language);
+  if (found) return found;
+  throw new RunntimeError(
+    'INVALID_ARGUMENT',
+    `${call}: tinyasr transcribes ${languages.join(', ')}, load arch 'whisper' for '${language}'`,
+  );
 }
 
 /** Joins the chunks into one array of `length` samples. */
