@@ -16,7 +16,7 @@ import {
   biasNorm,
   cat,
   derive,
-  gatherRows,
+  gatherRowsFrom,
   gluChunkwiseConv1d,
   lerp,
   matmul,
@@ -314,7 +314,7 @@ class Downsample extends nn.Module<[Value], Value> {
 }
 
 /** The layers of one stack. */
-class ZipformerStack extends nn.Module<[Value, Positions], Value> {
+class ZipformerStack extends nn.Module<[Value, EncoderUploads], Value> {
   readonly layers: nn.ModuleList<ZipformerLayer>;
   constructor(stack: ZipformerStackConfig, cfg: TinyAsrConfig) {
     super();
@@ -322,8 +322,8 @@ class ZipformerStack extends nn.Module<[Value, Positions], Value> {
       Array.from({ length: stack.layers }, () => new ZipformerLayer(stack, cfg)),
     );
   }
-  override forward(x: Value, positions: Positions): Value {
-    const rows = positions(x.shape.dims![0]!);
+  override forward(x: Value, uploads: EncoderUploads): Value {
+    const rows = uploads.positions(x.shape.dims![0]!);
     for (const layer of this.layers.items) x = layer.forward(x, rows);
     return x;
   }
@@ -331,7 +331,7 @@ class ZipformerStack extends nn.Module<[Value, Positions], Value> {
 
 /** A stack that runs at a lower frame rate than its input: pooled, run,
  *  repeated back to the input's frames and mixed with the input. */
-class DownsampledZipformerStack extends nn.Module<[Value, Positions], Value> {
+class DownsampledZipformerStack extends nn.Module<[Value, EncoderUploads], Value> {
   readonly downsample: Downsample;
   readonly encoder: ZipformerStack;
   readonly out_combiner: Bypass;
@@ -344,18 +344,24 @@ class DownsampledZipformerStack extends nn.Module<[Value, Positions], Value> {
     this.encoder = new ZipformerStack(stack, cfg);
     this.out_combiner = new Bypass(stack.dim);
   }
-  override forward(x: Value, positions: Positions): Value {
+  override forward(x: Value, uploads: EncoderUploads): Value {
     const frames = x.shape.dims![0]!;
-    const y = this.encoder.forward(this.downsample.forward(x), positions);
+    const y = this.encoder.forward(this.downsample.forward(x), uploads);
     const source = Array.from({ length: frames }, (_, t) =>
       Math.floor(t / this.stack.downsampling),
     );
-    return this.out_combiner.forward(x, gatherRows(y, source));
+    return this.out_combiner.forward(x, gatherRowsFrom(y, uploads.rowIds(source)));
   }
 }
 
-/** The rows a layer scores distances from, for a clip of `frames` frames. */
-export type Positions = (frames: number) => Value;
+/** Uploads the encoder needs for the frame counts of a clip. The caller frees
+ *  them after the readback. */
+export interface EncoderUploads {
+  /** relativePositions() for `frames` frames, in the encoder's dtype. */
+  positions(frames: number): Value;
+  /** Row indices for gatherRowsFrom. */
+  rowIds(ids: readonly number[]): Value;
+}
 
 /** Features of the distances −(frames − 1) … frames − 1, [2 · frames − 1,
  *  dim]: cosines and sines of a compressed distance, then a constant 1. */
@@ -387,7 +393,7 @@ function toWidth(x: Value, cols: number): Value {
   return cat([x, mul(slice(x, 1, 0, cols - have), 0)], 1);
 }
 
-export class ZipformerEncoder extends nn.Module<[Value, Positions], Value> {
+export class ZipformerEncoder extends nn.Module<[Value, EncoderUploads], Value> {
   readonly encoders: nn.ModuleList<ZipformerStack | DownsampledZipformerStack>;
   /** Halves the frame rate of the output. */
   readonly downsample_output = new Downsample(2);
@@ -403,9 +409,9 @@ export class ZipformerEncoder extends nn.Module<[Value, Positions], Value> {
   }
 
   /** [T, first stack's width] to [⌈T / 2⌉, widest stack's width]. */
-  override forward(x: Value, positions: Positions): Value {
+  override forward(x: Value, uploads: EncoderUploads): Value {
     const outputs = this.cfg.stacks.map(({ dim }, i) => {
-      x = this.encoders.items[i]!.forward(toWidth(x, dim), positions);
+      x = this.encoders.items[i]!.forward(toWidth(x, dim), uploads);
       return x;
     });
     // The last stack gives the first columns, and each column past its width

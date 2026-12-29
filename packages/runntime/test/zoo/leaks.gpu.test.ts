@@ -21,6 +21,8 @@ import { createMinilmEmbedCore } from '../../src/zoo/minilm/embedCore.ts';
 import { MinilmModel } from '../../src/zoo/minilm/model.ts';
 import { MobileNetV4Model } from '../../src/zoo/mobilenetv4/model.ts';
 import { createLogitsRunner } from '../../src/zoo/privacy-filter/detector.ts';
+import { TinyAsrModel } from '../../src/zoo/tinyasr/model.ts';
+import { transcriberOf } from '../../src/zoo/tinyasr/transcriber.ts';
 import { VersorMT } from '../../src/zoo/versormt/model.ts';
 import { createTranslator } from '../../src/zoo/versormt/translator.ts';
 import { EagerModel as PrivacyFilterModel } from '../../src/zoo/privacy-filter/model.ts';
@@ -28,6 +30,7 @@ import { buffersSince, gpu, liveBuffers, randomF32, repeated, requireFeature } f
 import { AUDIO as TINY_EMBEDDINGGEMMA2_AUDIO } from './embeddinggemma2/towerCheckpoints.ts';
 import { CFG as HIGGS_ENCODER_CFG } from './higgs/encoderCheckpoint.ts';
 import { loadRandomWeights } from './randomWeights.ts';
+import { TINY_TINYASR } from './tinyasr/tinyConfig.ts';
 
 /** Calls a model makes before its buffer count must hold still: the first
  *  call per shape records replays and fills the pool. */
@@ -291,6 +294,19 @@ const CASES: LeakCase[] = [
     leftPerCall: ['4096 B, usage 140'],
   },
   { name: 'Privacy Filter', build: tinyPrivacyFilter },
+  {
+    name: 'TinyASR',
+    build(root) {
+      const model = new TinyAsrModel(TINY_TINYASR);
+      loadRandomWeights(model, root);
+      const transcriber = transcriberOf(model, root, { decode: () => '' });
+      const clip = randomF32(16_000);
+      return {
+        call: () => transcriber.transcribe(clip, 'en'),
+        dispose: () => transcriber.dispose(),
+      };
+    },
+  },
   {
     name: 'versorMT',
     build(root) {

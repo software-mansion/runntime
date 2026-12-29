@@ -71,8 +71,9 @@ export class TransducerBeamSearch {
     this.hypotheses = [...merged.values()];
   }
 
-  /** The tokens of the most likely hypothesis. */
-  result(): number[] {
-    return [...this.hypotheses.reduce((a, b) => (b.logp > a.logp ? b : a)).tokens];
+  /** The most likely hypothesis: its tokens and its log-probability. */
+  result(): { ids: number[]; logp: number } {
+    const { tokens, logp } = this.hypotheses.reduce((a, b) => (b.logp > a.logp ? b : a));
+    return { ids: [...tokens], logp };
   }
 }

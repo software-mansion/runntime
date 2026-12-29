@@ -15,7 +15,7 @@ import {
   add,
   astype,
   derive,
-  gatherRows,
+  gatherRowsFrom,
   matmul,
   nn,
   reshape,
@@ -28,7 +28,7 @@ import {
   type Value,
 } from '../../core/internal.ts';
 import { TINYASR_EN_ES_IT_PT, vocabOf, type TinyAsrConfig } from './config.ts';
-import { BiasNorm, ZipformerEncoder, type Positions } from './encoder.ts';
+import { BiasNorm, ZipformerEncoder, type EncoderUploads } from './encoder.ts';
 
 /** Tokens the decoder sees. */
 export const CONTEXT_SIZE = 2;
@@ -222,17 +222,15 @@ export class Joiner extends nn.Module {
     to: number,
     decoderRows: Value,
     output: LanguageOutput,
+    rowIds: EncoderUploads['rowIds'],
   ): Value {
     const contexts = decoderRows.shape.dims![0]!;
     const frames = to - from;
     const pairs = Array.from({ length: contexts * frames }, (_, i) => i);
-    const encoderRows = gatherRows(
-      encoded,
-      pairs.map((i) => from + (i % frames)),
-    );
-    const contextRows = gatherRows(
+    const encoderRows = gatherRowsFrom(encoded, rowIds(pairs.map((i) => from + (i % frames))));
+    const contextRows = gatherRowsFrom(
       this.decoder_proj.forward(decoderRows),
-      pairs.map((i) => Math.floor(i / frames)),
+      rowIds(pairs.map((i) => Math.floor(i / frames))),
     );
     return matmul(tanh(add(encoderRows, contextRows)), output.weight, { bias: output.bias });
   }
@@ -272,10 +270,10 @@ export class TinyAsrModel extends nn.Module {
 
   /** f32 log-mel frames [1, frames, mel bands] to rows
    *  at 25 Hz, projected for the joiner, f32. */
-  encode(mel: Value, language: number, positions: Positions): Value {
+  encode(mel: Value, language: number, uploads: EncoderUploads): Value {
     const x = this.encoder_embed.forward(mel);
     const languageRow = slice(this.lang_embed.weight.value, 0, language, language + 1);
-    const y = this.encoder.forward(add(x, languageRow), positions);
+    const y = this.encoder.forward(add(x, languageRow), uploads);
     return this.joiner.encoder_proj.forward(astype(y, 'f32'));
   }
 }

@@ -121,15 +121,18 @@ interface Session {
   wake: () => void;
 }
 
-/** One loaded model behind the runner: audio and a language in, the ids
- *  and text out. `ended` is false when the decoder ran into its token cap. */
+/** One loaded model behind the runner: audio and a language in, the
+ *  text out. `ended` is false when the decoder ran into its token cap. */
 interface Transcriber {
   readonly minSamples: number;
   transcribe(
     audio: Float32Array,
     language: SpeechLanguage,
     tokensPerSecond?: number,
-  ): Promise<{ ids: number[]; text: string; ended: boolean }>;
+  ): Promise<{ text: string; ended: boolean }>;
+  /** Transcribes `silence` for numbers of the model that are finite and not
+   *  all zero on a device that runs it right. */
+  probe(silence: Float32Array): Promise<number[]>;
   dispose(): void;
 }
 
@@ -147,8 +150,9 @@ async function loadTranscriber(
       minSamples: 0,
       transcribe: async (audio, language, tokensPerSecond) => {
         const { ids, text } = await whisper.transcribe(audio, language, tokensPerSecond);
-        return { ids, text, ended: ids.at(-1) === END_OF_TEXT };
+        return { text, ended: ids.at(-1) === END_OF_TEXT };
       },
+      probe: async (silence) => (await whisper.transcribe(silence, 'en')).ids,
       dispose: () => whisper.dispose(),
     };
   }
@@ -159,10 +163,12 @@ async function loadTranscriber(
       // Silence after the clip makes one of any length long enough.
       minSamples: 0,
       transcribe: async (audio, language) => {
-        const { ids, text } = await tinyasr.transcribe(audio, tinyAsrLanguage(language));
+        const { text } = await tinyasr.transcribe(audio, tinyAsrLanguage(language));
         // At most one token per frame, so the audio's end is the text's end.
-        return { ids, text, ended: true };
+        return { text, ended: true };
       },
+      // Silence has no ids.
+      probe: async (silence) => [(await tinyasr.transcribe(silence, 'en')).logp],
       dispose: () => tinyasr.dispose(),
     };
   }
@@ -173,8 +179,9 @@ async function loadTranscriber(
     minSamples: moonshine.minSamples,
     transcribe: async (audio, _language, tokensPerSecond) => {
       const { ids, text } = await moonshine.transcribe(audio, tokensPerSecond);
-      return { ids, text, ended: ids.at(-1) === tokenizer.eosId };
+      return { text, ended: ids.at(-1) === tokenizer.eosId };
     },
+    probe: async (silence) => (await moonshine.transcribe(silence)).ids,
     dispose: () => moonshine.dispose(),
   };
 }
@@ -236,7 +243,7 @@ export async function createSpeechToText<A extends SpeechToTextArch = 'moonshine
     if (opts.warmUp !== false) {
       await warmUp(device, async () => {
         const silence = new Float32Array(SPEECH_SAMPLE_RATE);
-        return Float32Array.from((await transcriber.transcribe(silence, 'en')).ids);
+        return Float32Array.from(await transcriber.probe(silence));
       });
     }
 

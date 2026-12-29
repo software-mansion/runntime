@@ -38,6 +38,8 @@ import type { TinyAsrTokenizer } from './tokenizer.ts';
 export interface TinyAsrResult {
   ids: number[];
   text: string;
+  /** Log-probability of the ids: finite, or the device computes garbage. */
+  logp: number;
   /** Wall time of each stage, and the submits of the search. */
   timings: { fbankMs: number; encodeMs: number; decodeMs: number; submits: number };
 }
@@ -130,13 +132,20 @@ export function transcriberOf(
     return output;
   };
 
-  const encode = (mel: Float32Array, language: TinyAsrLanguage) => {
+  /** Uploads of one submit, collected for whoever frees them. */
+  const uploader = () => {
     const uploads: Value[] = [];
     const upload = (data: Float32Array, dims: number[], as: 'f32' | 'f16') => {
       const value = tensor(root, data, { elems: data.length, dtype: as, dims });
       uploads.push(value);
       return value;
     };
+    const rowIds = (ids: readonly number[]) => upload(Float32Array.from(ids), [ids.length], 'f32');
+    return { uploads, upload, rowIds };
+  };
+
+  const encode = (mel: Float32Array, language: TinyAsrLanguage) => {
+    const { uploads, upload, rowIds } = uploader();
     // Stacks at the same frame rate read the same rows.
     const rows = new Map<number, Value>();
     const positions = (frames: number) => {
@@ -150,7 +159,7 @@ export function transcriberOf(
       const encoded = model.encode(
         upload(mel, [1, mel.length / MEL_BINS, MEL_BINS], 'f32'),
         cfg.languages.indexOf(language),
-        positions,
+        { positions, rowIds },
       );
       evalValues([encoded], ex);
       return { encoded, uploads };
@@ -182,27 +191,28 @@ export function transcriberOf(
       );
       if (missing.size > 0) {
         const to = Math.min(frame + window, frames);
-        const decoderRows = tensor(root, model.decoder.rows([...missing.values()]), [
-          missing.size,
-          cfg.decoderDim,
-        ]);
+        const { uploads, upload, rowIds } = uploader();
         try {
-          const logits = await ex.toArrayFused(
-            model.joiner.logits(encoded, frame, to, decoderRows, output),
-          );
+          const contextRows = model.decoder.rows([...missing.values()]);
+          const decoderRows = upload(contextRows, [missing.size, cfg.decoderDim], 'f32');
+          const pending = model.joiner.logits(encoded, frame, to, decoderRows, output, rowIds);
+          const readback = ex.readbackOnSubmit(pending);
+          evalValues([pending], ex);
+          const logits = await readback;
+          ex.releaseValues([pending]);
           const perContext = (to - frame) * cols;
           for (const [i, key] of [...missing.keys()].entries()) {
             const own = logits.subarray(i * perContext, (i + 1) * perContext);
             known.set(key, { from: frame, logits: own });
           }
         } finally {
-          decoderRows.buffer.destroy();
+          for (const value of uploads) value.buffer.destroy();
         }
         submits++;
       }
       beam.advance(contexts.map((c) => rowAt(c, frame)!));
     }
-    return { ids: beam.result(), submits };
+    return { ...beam.result(), submits };
   };
 
   const transcribePiece = async (
@@ -217,10 +227,11 @@ export function transcriberOf(
     const { encoded, uploads } = encode(mel, language);
     const encodedAt = performance.now();
     try {
-      const { ids, submits } = await search(encoded, language);
+      const { ids, logp, submits } = await search(encoded, language);
       return {
         ids,
         text: tokenizer.decode(ids),
+        logp,
         timings: {
           fbankMs: melAt - start,
           encodeMs: encodedAt - melAt,
@@ -249,6 +260,7 @@ export function transcriberOf(
         .map((r) => r.text)
         .filter((t) => t.length > 0)
         .join(' '),
+      logp: sum((r) => r.logp),
       timings: {
         fbankMs: sum((r) => r.timings.fbankMs),
         encodeMs: sum((r) => r.timings.encodeMs),
