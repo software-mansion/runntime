@@ -32,7 +32,7 @@ import {
   makeHandle,
   WORKGROUP_SIZE,
 } from '../common.ts';
-import { ACT_CODE, gelu, RELU6_MAX } from '../activations.ts';
+import { ACT_CODE, gelu, RELU6_MAX, swooshLAct, swooshRAct } from '../activations.ts';
 import { type Elem, F16_ELEM, F32_ELEM } from '../elem.ts';
 import { cachedBindGroup, cachedUniform } from '../../gpu/dispatchCache.ts';
 
@@ -56,7 +56,9 @@ export interface Conv2dHwc4Cfg {
   cOut: number;
   kH: number;
   kW: number;
-  stride: number;
+  /** Rows and columns between neighbouring windows. */
+  strideH: number;
+  strideW: number;
   /** Rows and columns of zeros around the input, per side. */
   padTop: number;
   padBottom: number;
@@ -120,6 +122,16 @@ const makeEpilogue = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
     if (hasAct === ACT_CODE.relu6) {
       r = std.min(std.max(r, vec4(0)), vec4(RELU6_MAX));
     }
+    if (hasAct === ACT_CODE.swooshL) {
+      r = vec4(swooshLAct(d.vec4f(r)));
+    }
+    if (hasAct === ACT_CODE.swooshR) {
+      r = vec4(swooshRAct(d.vec4f(r)));
+    }
+    if (!aligned && (hasAct === ACT_CODE.swooshL || hasAct === ACT_CODE.swooshR)) {
+      // Neither maps 0 to exactly 0, and hwc4 pads the last block with zeros.
+      r = std.select(vec4(0), r, std.lt(d.vec4u(0, 1, 2, 3) + oB * 4, d.vec4u(cOut)));
+    }
     if (hasAdd === 1) {
       // torch's x + cv(x) order: the addend lands after bias and act.
       r += vec4(convLayout.$.res[pxOut * co4 + oB]!);
@@ -144,14 +156,14 @@ export function directCols(co4: number, hOut: number, wOut: number): number {
  *  channel block, so each input row it loads serves every tap of every column.
  *  Sums in the storage type. */
 export const makeConvGenericKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
-  const { kH, kW, stride, padTop, padLeft } = cfg;
+  const { kH, kW, strideH, strideW, padTop, padLeft } = cfg;
   const padH = padTop + cfg.padBottom;
   const padW = padLeft + cfg.padRight;
   const ci4 = Math.ceil(cfg.cIn / 4);
   const co4 = Math.ceil(cfg.cOut / 4);
   const kk = kH * kW;
   const cols = cfg.cols ?? 1;
-  const span = kW + (cols - 1) * stride;
+  const span = kW + (cols - 1) * strideW;
   const narrowOut = co4 <= DIRECT_NARROW_BLOCKS;
   const convLayout = convLayouts[elem.key];
   const { vec4 } = elem;
@@ -162,8 +174,8 @@ export const makeConvGenericKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
   })(({ gid }) => {
     'use gpu';
     const dims = convLayout.$.dims;
-    const hOut = std.intdiv(dims.h + padH - kH, stride) + 1;
-    const wOut = std.intdiv(dims.w + padW - kW, stride) + 1;
+    const hOut = std.intdiv(dims.h + padH - kH, strideH) + 1;
+    const wOut = std.intdiv(dims.w + padW - kW, strideW) + 1;
     const wRuns = std.intdiv(wOut + cols - 1, cols);
     const idx = flatIndex(gid);
     if (idx >= co4 * hOut * wRuns) {
@@ -178,13 +190,13 @@ export const makeConvGenericKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
 
     const accs = d.arrayOf(vec4, cols)();
     for (const ky of tgpu.unroll(std.range(kH))) {
-      const iyP = oy * stride + ky;
+      const iyP = oy * strideH + ky;
       if (iyP >= padTop && iyP < dims.h + padTop) {
         const rowBase = (iyP - padTop) * dims.w;
         for (let iB = d.u32(0); iB < ci4; iB++) {
           const xs = d.arrayOf(vec4, span)();
           for (const s of tgpu.unroll(std.range(span))) {
-            const ixP = ox0 * stride + s;
+            const ixP = ox0 * strideW + s;
             if (ixP >= padLeft && ixP < dims.w + padLeft) {
               xs[s] = vec4(convLayout.$.x[(rowBase + ixP - padLeft) * ci4 + iB]!);
             }
@@ -197,7 +209,7 @@ export const makeConvGenericKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
             const w2 = convLayout.$.w[tb + 2]!;
             const w3 = convLayout.$.w[tb + 3]!;
             for (const c of tgpu.unroll(std.range(cols))) {
-              const xv = xs[kx + c * stride]!;
+              const xv = xs[kx + c * strideW]!;
               accs[c] = accs[c]! + xv.x * w0 + xv.y * w1 + xv.z * w2 + xv.w * w3;
             }
           }
@@ -260,7 +272,7 @@ export function convTiledBlocks(cOut: number, outPixels: number, k: number): num
 }
 
 const makeConvTiledKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
-  const { kH, kW, stride, padTop, padLeft } = cfg;
+  const { kH, kW, strideH, strideW, padTop, padLeft } = cfg;
   const padH = padTop + cfg.padBottom;
   const padW = padLeft + cfg.padRight;
   const ci4 = Math.ceil(cfg.cIn / 4);
@@ -285,8 +297,8 @@ const makeConvTiledKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
   })(({ lid, wid }) => {
     'use gpu';
     const dims = convLayout.$.dims;
-    const hOut = std.intdiv(dims.h + padH - kH, stride) + 1;
-    const wOut = std.intdiv(dims.w + padW - kW, stride) + 1;
+    const hOut = std.intdiv(dims.h + padH - kH, strideH) + 1;
+    const wOut = std.intdiv(dims.w + padW - kW, strideW) + 1;
     const nPix = hOut * wOut;
     const tx = lid % TILED_WG_X;
     const ty = std.intdiv(lid, TILED_WG_X);
@@ -326,8 +338,8 @@ const makeConvTiledKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
         const kx = tap % kW;
         const oy = std.intdiv(n, wOut);
         const ox = n % wOut;
-        const iyP = oy * stride + ky;
-        const ixP = ox * stride + kx;
+        const iyP = oy * strideH + ky;
+        const ixP = ox * strideW + kx;
         let v = vec4();
         if (
           kg < kGroups &&
@@ -566,13 +578,13 @@ export function depthwiseCols(kW: number, wOut: number): number {
  *
  *  Based on webgpu-kernels/ai.onnx.Conv (conv2d-grouped-large-w4). */
 const makeConvDwKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
-  const { kH, kW, stride, padTop, padLeft } = cfg;
+  const { kH, kW, strideH, strideW, padTop, padLeft } = cfg;
   const padH = padTop + cfg.padBottom;
   const padW = padLeft + cfg.padRight;
   const cols = cfg.dwCols ?? 1;
   const c4n = Math.ceil(cfg.cOut / 4);
   const kk = kH * kW;
-  const span = kW + (cols - 1) * stride;
+  const span = kW + (cols - 1) * strideW;
   const convLayout = convLayouts[elem.key];
   const { vec4 } = elem;
   const epilogue = makeEpilogue(cfg, elem);
@@ -582,8 +594,8 @@ const makeConvDwKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
   })(({ gid }) => {
     'use gpu';
     const dims = convLayout.$.dims;
-    const hOut = std.intdiv(dims.h + padH - kH, stride) + 1;
-    const wOut = std.intdiv(dims.w + padW - kW, stride) + 1;
+    const hOut = std.intdiv(dims.h + padH - kH, strideH) + 1;
+    const wOut = std.intdiv(dims.w + padW - kW, strideW) + 1;
     const wRuns = std.intdiv(wOut + cols - 1, cols);
     const idx = flatIndex(gid);
     if (idx >= c4n * hOut * wRuns) {
@@ -597,11 +609,11 @@ const makeConvDwKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
     const accs = d.arrayOf(d.vec4f, cols)();
     const xs = d.arrayOf(d.vec4f, span)();
     for (const ky of tgpu.unroll(std.range(kH))) {
-      const iyP = oy * stride + ky;
+      const iyP = oy * strideH + ky;
       if (iyP >= padTop && iyP < dims.h + padTop) {
         const rowBase = (iyP - padTop) * dims.w;
         for (const s of tgpu.unroll(std.range(span))) {
-          const ixP = ox0 * stride + s;
+          const ixP = ox0 * strideW + s;
           xs[s] = d.vec4f();
           if (ixP >= padLeft && ixP < dims.w + padLeft) {
             xs[s] = d.vec4f(convLayout.$.x[(rowBase + ixP - padLeft) * c4n + cB]!);
@@ -610,7 +622,7 @@ const makeConvDwKernel = (cfg: Conv2dHwc4Cfg, elem: Elem) => {
         for (const kx of tgpu.unroll(std.range(kW))) {
           const wv = d.vec4f(convLayout.$.w[cB * kk + d.u32(ky * kW + kx)]!);
           for (const c of tgpu.unroll(std.range(cols))) {
-            accs[c] = accs[c]! + wv * xs[kx + c * stride]!;
+            accs[c] = accs[c]! + wv * xs[kx + c * strideW]!;
           }
         }
       }
@@ -909,12 +921,14 @@ const HWC4_ACTS: readonly number[] = [
   ACT_CODE.gelu,
   ACT_CODE.relu,
   ACT_CODE.relu6,
+  ACT_CODE.swooshL,
+  ACT_CODE.swooshR,
 ];
 
 function checkHwc4Act(cfg: Conv2dHwc4Cfg): void {
   if (!HWC4_ACTS.includes(cfg.hasAct)) {
     throw new Error(
-      `conv2d hwc4: no body for activation code ${cfg.hasAct} — this kernel fuses only none/silu/gelu/relu/relu6 (ACT_CODE)`,
+      `conv2d hwc4: no body for activation code ${cfg.hasAct} — this kernel fuses only none/silu/gelu/relu/relu6/swooshL/swooshR (ACT_CODE)`,
     );
   }
 }
@@ -979,8 +993,8 @@ export function conv2dHwc4Handle(
     const groups = Math.ceil(co4 / oLanes) * Math.ceil((h * w) / SMALL_1X1_PXT);
     return makeHandle(pipeline, 'conv2d_hwc4_1x1s', bindGroup, groups, `conv2d_hwc4_1x1s ${shape}`);
   }
-  const hOut = Math.floor((h + cfg.padTop + cfg.padBottom - cfg.kH) / cfg.stride) + 1;
-  const wOut = Math.floor((w + cfg.padLeft + cfg.padRight - cfg.kW) / cfg.stride) + 1;
+  const hOut = Math.floor((h + cfg.padTop + cfg.padBottom - cfg.kH) / cfg.strideH) + 1;
+  const wOut = Math.floor((w + cfg.padLeft + cfg.padRight - cfg.kW) / cfg.strideW) + 1;
   if (cfg.kind === 4) {
     return makeHandle(
       pipeline,

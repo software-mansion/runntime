@@ -153,14 +153,14 @@ describe('conv2d', () => {
       padRight: 4,
     });
     // attrs: kH, kW, stride, padTop, groups, hasBias, act, winograd,
-    // padBottom, padLeft, padRight
-    expect(uneven.pending?.attrs).toEqual([3, 3, 2, 1, 1, 0, ACT_CODE.none, 0, 2, 3, 4]);
+    // padBottom, padLeft, padRight, strideW
+    expect(uneven.pending?.attrs).toEqual([3, 3, 2, 1, 1, 0, ACT_CODE.none, 0, 2, 3, 4, 2]);
     const even = conv2d(hwc4Input(8, 10, 10), weight, undefined, {
       ...plain,
       kernelSize: 3,
       padding: 1,
     });
-    expect(even.pending?.attrs).toEqual([3, 3, 1, 1, 1, 0, ACT_CODE.none, 0, 1, 1, 1]);
+    expect(even.pending?.attrs).toEqual([3, 3, 1, 1, 1, 0, ACT_CODE.none, 0, 1, 1, 1, 1]);
   });
 
   it.each(['padTop', 'padBottom', 'padLeft', 'padRight'] as const)(
@@ -195,6 +195,15 @@ describe('conv2d', () => {
     ).toThrow(error);
   });
 
+  it('takes a stride per axis, rows first', () => {
+    const c = conv2d(hwc4Input(8, 10, 10), packedWeight(4, 72), undefined, {
+      ...plain,
+      kernelSize: 3,
+      stride: [1, 2],
+    });
+    expect(c.shape.dims).toEqual([4, 8, 4]);
+  });
+
   it('takes a non-square kernel', () => {
     const c = conv2d(hwc4Input(8, 10, 10), packedWeight(4, 8 * 1 * 3), undefined, {
       ...plain,
@@ -224,14 +233,17 @@ describe('conv2d', () => {
     expect(c.pending?.attrs?.[7]).toBe(0);
   });
 
-  it.each(['silu', 'gelu', 'relu', 'relu6'] as const)('fuses %s', (activation) => {
-    const c = conv2d(hwc4Input(8, 6, 6), packedWeight(16, 8), undefined, {
-      ...plain,
-      kernelSize: 1,
-      activation,
-    });
-    expect(c.pending?.attrs?.[6]).toBe(ACT_CODE[activation]);
-  });
+  it.each(['silu', 'gelu', 'relu', 'relu6', 'swooshL', 'swooshR'] as const)(
+    'fuses %s',
+    (activation) => {
+      const c = conv2d(hwc4Input(8, 6, 6), packedWeight(16, 8), undefined, {
+        ...plain,
+        kernelSize: 1,
+        activation,
+      });
+      expect(c.pending?.attrs?.[6]).toBe(ACT_CODE[activation]);
+    },
+  );
 
   it('takes winograd with a pad of 1 given for each side', () => {
     const c = conv2d(hwc4Input(8, 6, 6), packedWeight(16, 72), undefined, {

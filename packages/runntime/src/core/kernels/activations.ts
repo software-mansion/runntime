@@ -12,6 +12,8 @@ export const ACT_CODE = {
   geluTanh: 5,
   elu: 6,
   relu6: 7,
+  swooshL: 8,
+  swooshR: 9,
 } as const;
 export type ActName = keyof typeof ACT_CODE;
 export type SlotAct = Exclude<ActName, 'none'>;
@@ -95,6 +97,33 @@ export const relu6Act = ((x: d.v4f) => {
   return std.min(std.max(x, zero), zero + RELU6_MAX);
 }) as Activation;
 
+/** ln(1 + e^x). exp only ever sees -|x|, so it never overflows. */
+const softplus = ((x: d.v4f) => {
+  'use gpu';
+  // A zero of x's own type, as in reluAct.
+  return std.max(x, std.sign(x) * 0) + std.log(1 + std.exp(-std.abs(x)));
+}) as Activation;
+
+/** The slope both Swoosh activations subtract from their softplus. */
+const SWOOSH_SLOPE = 0.08;
+const SWOOSH_L_SHIFT = 4;
+const SWOOSH_L_OFFSET = 0.035;
+const SWOOSH_R_SHIFT = 1;
+/** ln(1 + 1/e), so SwooshR(0) = 0. */
+const SWOOSH_R_OFFSET = 0.313261687;
+
+/** Zipformer's SwooshL: ln(1 + e^(x − 4)) − 0.08x − 0.035. */
+export const swooshLAct = ((x: d.v4f) => {
+  'use gpu';
+  return softplus(x - SWOOSH_L_SHIFT) - SWOOSH_SLOPE * x - SWOOSH_L_OFFSET;
+}) as Activation;
+
+/** Zipformer's SwooshR: ln(1 + e^(x − 1)) − 0.08x − 0.313261687. */
+export const swooshRAct = ((x: d.v4f) => {
+  'use gpu';
+  return softplus(x - SWOOSH_R_SHIFT) - SWOOSH_SLOPE * x - SWOOSH_R_OFFSET;
+}) as Activation;
+
 export const ACTIVATIONS: readonly Activation[] = [
   identityAct,
   tanhAct,
@@ -104,9 +133,22 @@ export const ACTIVATIONS: readonly Activation[] = [
   geluTanhAct,
   eluAct,
   relu6Act,
+  swooshLAct,
+  swooshRAct,
 ];
 
-const ACT_NAMES = ['none', 'tanh', 'gelu', 'silu', 'relu', 'geluTanh', 'elu', 'relu6'] as const;
+const ACT_NAMES = [
+  'none',
+  'tanh',
+  'gelu',
+  'silu',
+  'relu',
+  'geluTanh',
+  'elu',
+  'relu6',
+  'swooshL',
+  'swooshR',
+] as const;
 for (const [i, name] of ACT_NAMES.entries()) {
   if (ACT_CODE[name] !== i || ACTIVATIONS[i] === undefined) {
     throw new Error(

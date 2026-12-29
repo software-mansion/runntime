@@ -1,5 +1,5 @@
 import { describe, expect, it, onTestFinished, type TestContext } from 'vitest';
-import { toArray } from '../../../../src/core/gpu/eval.ts';
+import { evalValues, toArray } from '../../../../src/core/gpu/eval.ts';
 import {
   add,
   avgPool2d,
@@ -18,7 +18,14 @@ import {
   toHwc4,
   upsample2d,
 } from '../../../../src/core/graph/ops.ts';
-import { c4of, hwc4Meta, tensor3d, type Value } from '../../../../src/core/graph/value.ts';
+import {
+  c4of,
+  hwc4Meta,
+  materialized,
+  matrix,
+  tensor3d,
+  type Value,
+} from '../../../../src/core/graph/value.ts';
 import { Conv2d, PReLU } from '../../../../src/core/nn/layers.ts';
 import { memoryStateDict } from '../../../../src/core/weights/safetensors.ts';
 import {
@@ -75,7 +82,7 @@ interface Conv {
   w: number;
   kH: number;
   kW: number;
-  stride: number;
+  stride: number | [number, number];
   /** Zeros on every side. Left out when `pads` gives each side its own. */
   padding?: number;
   /** Zeros per side, a side left out getting none. */
@@ -100,17 +107,22 @@ const zerosAround = (c: Conv) => ({
   right: c.pads?.padRight ?? c.padding ?? 0,
 });
 
+/** Rows and columns between neighbouring windows. */
+const strides = (c: Conv): [number, number] =>
+  typeof c.stride === 'number' ? [c.stride, c.stride] : c.stride;
+
 const outSize = (c: Conv) => {
+  const [strideH, strideW] = strides(c);
   const { top, bottom, left, right } = zerosAround(c);
   return {
-    hOut: Math.floor((c.h + top + bottom - c.kH) / c.stride) + 1,
-    wOut: Math.floor((c.w + left + right - c.kW) / c.stride) + 1,
+    hOut: Math.floor((c.h + top + bottom - c.kH) / strideH) + 1,
+    wOut: Math.floor((c.w + left + right - c.kW) / strideW) + 1,
   };
 };
 
 /** torch's conv2d over x [C_in, H, W] with weight [C_out, C_in / groups, kH,
  *  kW], then act(conv + bias) + residual, in f64. Output (oy, ox) reads the
- *  input from row oy · stride − top and column ox · stride − left, where
+ *  input from row oy · strideH − top and column ox · strideW − left, where
  *  top and left are the zeros before the input. */
 function conv2dRef(
   x: Float32Array,
@@ -121,6 +133,7 @@ function conv2dRef(
 ) {
   const { hOut, wOut } = outSize(c);
   const { top, left } = zerosAround(c);
+  const [strideH, strideW] = strides(c);
   const cInG = c.cIn / c.groups;
   const out = new Float64Array(c.cOut * hOut * wOut);
   for (let co = 0; co < c.cOut; co++) {
@@ -130,10 +143,10 @@ function conv2dRef(
         let sum = bias ? bias[co]! : 0;
         for (let g = 0; g < cInG; g++) {
           for (let ky = 0; ky < c.kH; ky++) {
-            const iy = oy * c.stride + ky - top;
+            const iy = oy * strideH + ky - top;
             if (iy < 0 || iy >= c.h) continue;
             for (let kx = 0; kx < c.kW; kx++) {
-              const ix = ox * c.stride + kx - left;
+              const ix = ox * strideW + kx - left;
               if (ix < 0 || ix >= c.w) continue;
               const wv = wt[((co * cInG + g) * c.kH + ky) * c.kW + kx]!;
               sum += wv * x[((ci0 + g) * c.h + iy) * c.w + ix]!;
@@ -420,6 +433,59 @@ describe('hwc4 kernels', () => {
         name: '1×1 (depthwise, 1 column)',
         c: { cIn: 5, cOut: 5, h: 4, w: 6, kH: 1, kW: 1, stride: 1, padding: 0, groups: 5 },
       },
+      // a stride per axis, [rows, columns], on each route that takes one
+      {
+        name: 'stride 1×2 (direct, 1 column)',
+        c: { cIn: 3, cOut: 5, h: 11, w: 13, kH: 3, kW: 3, stride: [1, 2], padding: 1, groups: 1 },
+      },
+      {
+        name: 'stride 1×2 (direct, 4 columns)',
+        c: {
+          cIn: 3,
+          cOut: 16,
+          h: 192,
+          w: 192,
+          kH: 3,
+          kW: 3,
+          stride: [1, 2],
+          padding: 1,
+          groups: 1,
+        },
+      },
+      {
+        name: 'stride 1×2 (tiled)',
+        c: { cIn: 8, cOut: 64, h: 80, w: 80, kH: 3, kW: 3, stride: [1, 2], padding: 1, groups: 1 },
+      },
+      {
+        name: 'stride 1×2 (depthwise, 2 columns)',
+        c: { cIn: 6, cOut: 6, h: 17, w: 41, kH: 3, kW: 3, stride: [1, 2], padding: 1, groups: 6 },
+      },
+      {
+        name: 'stride 2×1 (direct, 1 column)',
+        c: { cIn: 3, cOut: 5, h: 11, w: 13, kH: 3, kW: 3, stride: [2, 1], padding: 1, groups: 1 },
+      },
+      {
+        name: 'stride 2×1 (direct, 4 columns)',
+        c: {
+          cIn: 3,
+          cOut: 16,
+          h: 192,
+          w: 192,
+          kH: 3,
+          kW: 3,
+          stride: [2, 1],
+          padding: 1,
+          groups: 1,
+        },
+      },
+      {
+        name: 'stride 2×1 (tiled)',
+        c: { cIn: 8, cOut: 64, h: 80, w: 80, kH: 3, kW: 3, stride: [2, 1], padding: 1, groups: 1 },
+      },
+      {
+        name: 'stride 2×1 (depthwise, 2 columns)',
+        c: { cIn: 6, cOut: 6, h: 17, w: 41, kH: 3, kW: 3, stride: [2, 1], padding: 1, groups: 6 },
+      },
       // winograd: 3×3, stride 1, padding 1, opted in on the module
       {
         name: 'whole tiles (winograd)',
@@ -489,6 +555,31 @@ describe('hwc4 kernels', () => {
       await checkConv2d(c, dtype);
     });
 
+    // The last hwc4 block of 6 channels has 2 lanes of padding, which later
+    // ops read as zeros. A swoosh of 0 is not 0.
+    it.for(['swooshL', 'swooshR'] as const)('%s keeps the padding lanes 0', async (activation) => {
+      const x = image(3, 5, 4, 1, 'f32');
+      const c: Conv = {
+        cIn: 3,
+        cOut: 6,
+        h: 5,
+        w: 4,
+        kH: 3,
+        kW: 3,
+        stride: 1,
+        padding: 1,
+        groups: 1,
+        activation,
+      };
+      const { conv } = await makeConv2d(c, 2, 'f32');
+      const y = conv.forward(hwc4(x, 3, 5, 4, 'f32'));
+      await evalValues([y], main.ex);
+      // The same buffer read as a plain matrix, padding lanes included.
+      const stored = await toArray(materialized(matrix(5 * 4, 8), y.buffer), main.ex);
+      const padding = Array.from(stored).filter((_, i) => i % 8 >= 6);
+      expect(padding).toEqual(new Array(5 * 4 * 2).fill(0));
+    });
+
     // Every epilogue on every route: act(conv + bias) + residual.
     const EPILOGUES: { name: string; opts: Partial<Conv> }[] = [
       { name: 'bias', opts: { bias: true } },
@@ -501,6 +592,8 @@ describe('hwc4 kernels', () => {
         name: 'bias, relu6 and a residual',
         opts: { bias: true, activation: 'relu6', inputGain: 16, residual: true },
       },
+      { name: 'bias and swooshL', opts: { bias: true, activation: 'swooshL' } },
+      { name: 'bias and swooshR', opts: { bias: true, activation: 'swooshR' } },
       { name: 'a residual', opts: { residual: true } },
       {
         name: 'bias, silu and a residual',

@@ -322,7 +322,7 @@ export const conv2dHwc4Spec = defineSpec({
     const [
       kH,
       kW,
-      stride,
+      strideH,
       padTop,
       groups,
       hasBias,
@@ -331,7 +331,9 @@ export const conv2dHwc4Spec = defineSpec({
       padBottom,
       padLeft,
       padRight,
+      strideW,
     ] = p.attrs as [
+      number,
       number,
       number,
       number,
@@ -347,7 +349,8 @@ export const conv2dHwc4Spec = defineSpec({
     return {
       kH,
       kW,
-      stride,
+      strideH,
+      strideW,
       padTop,
       padBottom,
       padLeft,
@@ -365,7 +368,8 @@ export const conv2dHwc4Spec = defineSpec({
     const is1x1 =
       attrs.kH === 1 &&
       attrs.kW === 1 &&
-      attrs.stride === 1 &&
+      attrs.strideH === 1 &&
+      attrs.strideW === 1 &&
       attrs.padTop + attrs.padBottom + attrs.padLeft + attrs.padRight === 0 &&
       attrs.groups === 1;
     const kind1x1 = is1x1 ? conv1x1Kind(pixels, cOut) : 0;
@@ -384,7 +388,8 @@ export const conv2dHwc4Spec = defineSpec({
       cOut,
       kH: attrs.kH,
       kW: attrs.kW,
-      stride: attrs.stride,
+      strideH: attrs.strideH,
+      strideW: attrs.strideW,
       padTop: attrs.padTop,
       padBottom: attrs.padBottom,
       padLeft: attrs.padLeft,
