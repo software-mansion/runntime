@@ -141,6 +141,47 @@ export function rmsNorm(
   ]);
 }
 
+/** Zipformer's BiasNorm over the last dim: x · exp(logScale) / √(mean((x −
+ *  bias)²)). `bias` has a value per column, `logScale` one value, and the
+ *  columns are a multiple of 4.
+ *
+ *  `bypass` returns original + (norm(x) − original) · scale instead, `scale`
+ *  having a value per column, in the same dispatch. */
+export function biasNorm(
+  x: Value,
+  bias: Value,
+  logScale: Value,
+  opts: { bypass?: { original: Value; scale: Value } } = {},
+): Value {
+  const [m, n, dtype] = want2d('biasNorm', x, FLOAT_DTYPES);
+  if (n % 4 !== 0) throw new Error(`biasNorm: cols ${n} must be a multiple of 4`);
+  const { bypass } = opts;
+  const inputs = [x, bias, logScale, ...(bypass ? [bypass.original, bypass.scale] : [])];
+  const elems = [m * n, n, 1, m * n, n];
+  for (const [i, name] of ['x', 'bias', 'logScale', 'original', 'bypass scale'].entries()) {
+    const shape = inputs[i]?.shape;
+    if (shape && (shape.dtype !== dtype || shape.elems !== elems[i])) {
+      throw new Error(
+        `biasNorm: ${name} must be ${dtype} with ${elems[i]} elems, got (${shape.elems},${shape.dtype})`,
+      );
+    }
+  }
+  return pending({ elems: m * n, dtype, dims: [m, n] }, 'biasNorm', inputs);
+}
+
+/** A weighted sum over each run of R rows: x [M, N] and `weights` of R values
+ *  give [⌈M / R⌉, N]. A last run that x does not fill repeats the last row. */
+export function poolRows(x: Value, weights: Value): Value {
+  const [m, n, dtype] = want2d('poolRows', x, FLOAT_DTYPES);
+  if (weights.shape.dtype !== dtype) {
+    throw new Error(
+      `poolRows: weights dtype ${weights.shape.dtype} must match the input's ${dtype}`,
+    );
+  }
+  const rows = Math.ceil(m / weights.shape.elems);
+  return pending({ elems: rows * n, dtype, dims: [rows, n] }, 'poolRows', [x, weights]);
+}
+
 /** Router top-k plus softmax over the selected logits, lowest index on ties.
  *  Packed [M, 2k]: ids first, then weights, descending by logit. k=4 only. */
 export function topk(x: Value, k: number): Value {

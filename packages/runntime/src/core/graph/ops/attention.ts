@@ -382,3 +382,73 @@ export function localAttention(
       : [heads, headDim, window, kScale, softcap, qScaleSoftplus],
   );
 }
+
+/** Zipformer's attention weights, [heads · T, T]: a softmax over q·k plus a
+ *  learned score for the distance between two frames.
+ *
+ *  x [T, heads · (2 · queryDim + positionDim)] holds the queries, then the
+ *  keys, then the position queries, head after head. `positions`
+ *  [2T − 1, heads · positionDim] holds one row per distance, key frame minus
+ *  query frame, from −(T − 1) up. q·k is not scaled. `queryDim` and
+ *  `positionDim` are multiples of 4. */
+export function relativeAttentionWeights(
+  x: Value,
+  positions: Value,
+  opts: { heads: number; queryDim: number; positionDim: number },
+): Value {
+  const [t, cols, dtype] = want2d('relativeAttentionWeights', x, FLOAT_DTYPES);
+  const { heads, queryDim, positionDim } = opts;
+  if (queryDim % 4 !== 0 || positionDim % 4 !== 0) {
+    throw new Error(
+      `relativeAttentionWeights: queryDim ${queryDim} and positionDim ${positionDim} must be multiples of 4`,
+    );
+  }
+  if (cols !== heads * (2 * queryDim + positionDim)) {
+    throw new Error(
+      `relativeAttentionWeights: x cols ${cols} != heads · (2 · queryDim + positionDim) = ${heads} · (2 · ${queryDim} + ${positionDim})`,
+    );
+  }
+  const [offsets, positionCols, positionsDtype] = want2d(
+    'relativeAttentionWeights.positions',
+    positions,
+    FLOAT_DTYPES,
+  );
+  if (offsets !== 2 * t - 1 || positionCols !== heads * positionDim || positionsDtype !== dtype) {
+    throw new Error(
+      `relativeAttentionWeights: positions must be ${dtype} [${2 * t - 1}, ${heads * positionDim}], got ${positionsDtype} [${offsets}, ${positionCols}]`,
+    );
+  }
+  return pending(
+    { elems: heads * t * t, dtype, dims: [heads * t, t] },
+    'relativeAttentionWeights',
+    [x, positions],
+    undefined,
+    [heads, queryDim, positionDim],
+  );
+}
+
+/** Attention weights [heads · T, T] applied to values v [T, heads · D], head
+ *  after head: out[i, h] = Σ_j weights[h · T + i, j] · v[j, h]. D is a
+ *  multiple of 4. */
+export function applyAttentionWeights(weights: Value, v: Value): Value {
+  const [rows, t, dtype] = want2d('applyAttentionWeights', weights, FLOAT_DTYPES);
+  const [frames, cols, vDtype] = want2d('applyAttentionWeights.v', v, FLOAT_DTYPES);
+  if (frames !== t || rows % t !== 0 || vDtype !== dtype) {
+    throw new Error(
+      `applyAttentionWeights: weights ${dtype} [${rows}, ${t}] must be [heads · T, T] for v ${vDtype} [${frames}, ${cols}]`,
+    );
+  }
+  const heads = rows / t;
+  if (cols % (4 * heads) !== 0) {
+    throw new Error(
+      `applyAttentionWeights: v cols ${cols} must be ${heads} heads of a multiple of 4`,
+    );
+  }
+  return pending(
+    { elems: t * cols, dtype, dims: [t, cols] },
+    'applyAttentionWeights',
+    [weights, v],
+    undefined,
+    [heads],
+  );
+}

@@ -50,7 +50,7 @@ const partial = tgpu.workgroupVar(d.arrayOf(d.f32, WORKGROUP_SIZE));
 
 /** Workgroup sum through a fixed pairwise tree, so every run gives the same
  *  result. Every thread gets the total. */
-const treeSum = (v: number, tid: number): number => {
+export const treeSum = (v: number, tid: number): number => {
   'use gpu';
   partial.$[tid] = v;
   std.workgroupBarrier();
