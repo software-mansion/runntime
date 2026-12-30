@@ -214,25 +214,18 @@ export class Joiner extends nn.Module {
     this.output_linear = new nn.Linear(dim, vocab);
   }
 
-  /** Token logits [contexts · frames, language tokens], context by context,
-   *  of `encoded` (encoder_proj's output) at the frames [from, to). */
+  /** Token logits [pairs, language tokens] for pairs of a row of `encoded`,
+   *  encoder_proj's output, and a row of `decoderRows`. */
   logits(
     encoded: Value,
-    from: number,
-    to: number,
+    encoderIds: Value,
     decoderRows: Value,
+    decoderIds: Value,
     output: LanguageOutput,
-    rowIds: EncoderUploads['rowIds'],
   ): Value {
-    const contexts = decoderRows.shape.dims![0]!;
-    const frames = to - from;
-    const pairs = Array.from({ length: contexts * frames }, (_, i) => i);
-    const encoderRows = gatherRowsFrom(encoded, rowIds(pairs.map((i) => from + (i % frames))));
-    const contextRows = gatherRowsFrom(
-      this.decoder_proj.forward(decoderRows),
-      rowIds(pairs.map((i) => Math.floor(i / frames))),
-    );
-    return matmul(tanh(add(encoderRows, contextRows)), output.weight, { bias: output.bias });
+    const encoderPart = gatherRowsFrom(encoded, encoderIds);
+    const decoderPart = gatherRowsFrom(this.decoder_proj.forward(decoderRows), decoderIds);
+    return matmul(tanh(add(encoderPart, decoderPart)), output.weight, { bias: output.bias });
   }
 }
 
