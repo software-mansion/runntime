@@ -86,6 +86,7 @@ export type OpName =
   // conv
   | 'conv1d'
   | 'gluConv1d'
+  | 'gluChunkwiseConv1d'
   | 'depthwiseConv1d'
   | 'convTranspose2d'
   | 'conv2dHwc4'

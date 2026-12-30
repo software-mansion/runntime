@@ -249,6 +249,28 @@ function gluConv1d(name: string, t: number, c: number, k: number, dtype: 'f32' |
   };
 }
 
+/** Zipformer's convolution module: x [T, 2C], K taps. */
+function gluChunkwiseConv1d(name: string, t: number, c: number, k: number): AbCase {
+  return {
+    name,
+    needs: ['shader-f16'],
+    build: (version) => {
+      const x = randMat(version, t, 2 * c, 'f16');
+      const weights = {
+        causal: randMat(version, (k + 1) / 2, c, 'f16'),
+        causalBias: randMat(version, 1, c, 'f16'),
+        weight: randMat(version, k, c, 'f16'),
+        bias: randMat(version, 1, c, 'f16'),
+        edgeScale: randMat(version, 2 * k, c, 'f16'),
+      };
+      const call = () => version.lib.gluChunkwiseConv1d(x, weights);
+      // Built once here, so a base without the op throws and skips the case.
+      call();
+      return call;
+    },
+  };
+}
+
 /** A causal depthwise conv over time: x [T, C], taps [K, C]. */
 function depthwiseConv1d(
   name: string,
@@ -614,6 +636,8 @@ abSuite('conv', [
     'f32',
   ),
   depthwiseConv1d('depthwise conv1d f16, EmbeddingGemma 2 audio 30 s', 750, 1024, 5, 'f16'),
+  gluChunkwiseConv1d('gluChunkwiseConv1d f16, TinyASR 10 s stack 0', 500, 192, 31),
+  gluChunkwiseConv1d('gluChunkwiseConv1d f16, TinyASR 10 s stack 3', 63, 512, 15),
 
   convTranspose2d('convTranspose2d (paired), YOLO26n-seg proto 64→64 @80²', 64, 64, 80),
   convTranspose2d('convTranspose2d (unpaired), cIn 3 @64²', 3, 8, 64),

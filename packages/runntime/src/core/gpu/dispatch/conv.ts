@@ -13,6 +13,10 @@ import {
   depthwiseConv1dHandle,
 } from '../../kernels/conv/depthwiseConv1d.ts';
 import {
+  createGluChunkwiseConv1dPipeline,
+  gluChunkwiseConv1dHandle,
+} from '../../kernels/conv/gluChunkwiseConv1d.ts';
+import {
   createMatmulQuantTiledPipeline,
   matmulQuantTiledHandle,
   matmulQuantTiledLayout,
@@ -264,6 +268,33 @@ export const depthwiseConv1dSpec = defineSpec({
         {
           x: narrowFloat(inputs[0]!, dtype),
           w: narrowFloat(inputs[1]!, dtype),
+          out: narrowFloat(out, dtype),
+        },
+        elemFor(dtype),
+      ),
+    ];
+  },
+});
+
+export const gluChunkwiseConv1dSpec = defineSpec({
+  attrs: (p) => ({ kernel: p.attrs![0]! }),
+  cfg: () => undefined,
+  pipeline: (root, dtype) => createGluChunkwiseConv1dPipeline(root, elemFor(dtype)),
+  encode: ({ node, attrs, pipeline, inputs, out, ctx }) => {
+    const dtype = node.shape.dtype;
+    const [rows, channels] = node.shape.dims as [number, number];
+    return [
+      gluChunkwiseConv1dHandle(
+        ctx.root,
+        pipeline,
+        { rows, channels, kernel: attrs.kernel },
+        {
+          x: narrowFloat(inputs[0]!, dtype),
+          causal: narrowFloat(inputs[1]!, dtype),
+          causalBias: narrowFloat(inputs[2]!, dtype),
+          weight: narrowFloat(inputs[3]!, dtype),
+          bias: narrowFloat(inputs[4]!, dtype),
+          edgeScale: narrowFloat(inputs[5]!, dtype),
           out: narrowFloat(out, dtype),
         },
         elemFor(dtype),
