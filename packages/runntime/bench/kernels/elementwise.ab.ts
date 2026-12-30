@@ -162,4 +162,17 @@ abSuite('elementwise', [
       return () => version.lib.add(x, y);
     },
   },
+  {
+    name: 'lerp f16, TinyASR 10 s [500,192]',
+    needs: ['shader-f16'],
+    build: (version) => {
+      const a = randMat(version, 500, 192, 'f16');
+      const b = randMat(version, 500, 192, 'f16');
+      const weight = randMat(version, 1, 192, 'f16');
+      const call = () => version.lib.lerp(a, b, weight);
+      // Built once here, so a base without lerp throws and skips the case.
+      call();
+      return call;
+    },
+  },
 ]);

@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { localAttention, rope, sdpa, sdpaPacked } from '../../../../src/core/graph/ops.ts';
+import {
+  localAttention,
+  rope,
+  sdpa,
+  sdpaPacked,
+  relativeAttentionWeights,
+  applyAttentionWeights,
+} from '../../../../src/core/graph/ops.ts';
 import { ROPE_LAYOUTS } from '../../../../src/core/kernels/attention/rope.ts';
 import { input, meta } from '../values.ts';
 
@@ -433,4 +440,47 @@ describe('localAttention', () => {
       expect(() => localAttention(qkv, rel, qScale, { ...local, ...opts })).toThrow(error);
     },
   );
+});
+
+describe('relativeAttentionWeights', () => {
+  const opts = { heads: 2, queryDim: 8, positionDim: 4 };
+
+  it('gives a row of weights per head and query', () => {
+    const c = relativeAttentionWeights(input([5, 40], 'f16'), input([9, 8], 'f16'), opts);
+    expect(c.shape).toEqual(meta([10, 5], 'f16'));
+    expect(c.pending?.attrs).toEqual([2, 8, 4]);
+  });
+
+  it.each([
+    { name: 'x of another width', x: input([5, 32]), error: /x cols 32 != heads/ },
+    {
+      name: 'positions for another length',
+      positions: input([5, 8]),
+      error: /positions must be f32 \[9, 8\], got f32 \[5, 8\]/,
+    },
+    {
+      name: 'positions of another dtype',
+      positions: input([9, 8], 'f16'),
+      error: /got f16 \[9, 8\]/,
+    },
+    { name: 'a queryDim of 6', bad: { queryDim: 6 }, error: /must be multiples of 4/ },
+  ])('rejects $name', ({ x = input([5, 40]), positions = input([9, 8]), bad, error }) => {
+    expect(() => relativeAttentionWeights(x, positions, { ...opts, ...bad })).toThrow(error);
+  });
+});
+
+describe('applyAttentionWeights', () => {
+  it('keeps the shape of the values', () => {
+    const c = applyAttentionWeights(input([10, 5]), input([5, 24]));
+    expect(c.shape).toEqual(meta([5, 24]));
+    expect(c.pending?.attrs).toEqual([2]);
+  });
+
+  it.each([
+    { name: 'values of another length', v: input([6, 24]), error: /must be \[heads · T, T\]/ },
+    { name: 'values of another dtype', v: input([5, 24], 'f16'), error: /for v f16/ },
+    { name: 'heads of 6 columns', v: input([5, 12]), error: /2 heads of a multiple of 4/ },
+  ])('rejects $name', ({ v, error }) => {
+    expect(() => applyAttentionWeights(input([10, 5]), v)).toThrow(error);
+  });
 });

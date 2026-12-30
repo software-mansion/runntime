@@ -22,6 +22,7 @@ import {
   swigluChunkSpec,
   swigluSpec,
   tanhSpec,
+  lerpSpec,
 } from './elementwise.ts';
 import {
   layerNormSpec,
@@ -30,8 +31,16 @@ import {
   rmsNormSpec,
   softmaxSpec,
   topkSpec,
+  biasNormSpec,
+  poolRowsSpec,
 } from './reduce.ts';
-import { attnSpec, localAttentionSpec, ropeSpec } from './attention.ts';
+import {
+  attnSpec,
+  localAttentionSpec,
+  ropeSpec,
+  relativeAttentionWeightsSpec,
+  applyAttentionWeightsSpec,
+} from './attention.ts';
 import {
   avgPool2dHwc4Spec,
   channelAffineHwc4Spec,
@@ -94,6 +103,7 @@ export const specs = {
   asinh: asinhSpec,
   elu: eluSpec,
   snake: snakeSpec,
+  lerp: lerpSpec,
   // matmul
   matmul: matmulSpec,
   matmulQuantW: matmulQuantWSpec,
@@ -104,6 +114,8 @@ export const specs = {
   // attention
   attn: attnSpec,
   localAttention: localAttentionSpec,
+  relativeAttentionWeights: relativeAttentionWeightsSpec,
+  applyAttentionWeights: applyAttentionWeightsSpec,
   rope: ropeSpec,
   // conv
   conv1d: conv1dSpec,
@@ -132,6 +144,8 @@ export const specs = {
   mean: meanSpec,
   layerNorm: layerNormSpec,
   rmsNorm: rmsNormSpec,
+  biasNorm: biasNormSpec,
+  poolRows: poolRowsSpec,
   topk: topkSpec,
   logitStats: logitStatsSpec,
   // shape

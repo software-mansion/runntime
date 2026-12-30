@@ -180,4 +180,19 @@ abSuite('reduce', [
     call();
     return call;
   }),
+  rows('biasNorm f16, TinyASR 10 s [500,192]', 500, 192, 'f16', (version, x) => {
+    const bias = randMat(version, 1, 192, 'f16');
+    const logScale = randMat(version, 1, 1, 'f16');
+    const bypass = { original: randMat(version, 500, 192, 'f16'), scale: bias };
+    const call = () => version.lib.biasNorm(x, bias, logScale, { bypass });
+    // Built once here, so a base without biasNorm throws and skips the case.
+    call();
+    return call;
+  }),
+  rows('poolRows f16, TinyASR 10 s [500,384] by 8', 500, 384, 'f16', (version, x) => {
+    const weights = randMat(version, 1, 8, 'f16');
+    const call = () => version.lib.poolRows(x, weights);
+    call();
+    return call;
+  }),
 ]);

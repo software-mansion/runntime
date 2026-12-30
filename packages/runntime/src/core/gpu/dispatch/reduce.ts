@@ -4,6 +4,8 @@ import { elemFor } from '../../kernels/elem.ts';
 import { createSoftmaxPipeline, softmaxHandle } from '../../kernels/reduce/softmax.ts';
 import { createMeanPipeline, meanHandle } from '../../kernels/reduce/reduce.ts';
 import { createLayerNormPipeline, layerNormHandle } from '../../kernels/reduce/layerNorm.ts';
+import { biasNormHandle, createBiasNormPipeline } from '../../kernels/reduce/biasNorm.ts';
+import { createPoolRowsPipeline, poolRowsHandle } from '../../kernels/reduce/poolRows.ts';
 import { createRmsNormPipeline, rmsNormHandle } from '../../kernels/reduce/rmsNorm.ts';
 import { createTopkSelectPipeline, topkSelectHandle } from '../../kernels/reduce/topkSelect.ts';
 import { createLogitStatsPipeline, logitStatsHandle } from '../../kernels/reduce/logitStats.ts';
@@ -146,6 +148,58 @@ export const rmsNormSpec = defineSpec({
           weight: narrowFloat(inputs[1]!, dtype),
           residual: hasResidual ? narrowFloat(inputs[2]!, dtype) : dummy,
           kWeight: qkv ? narrowFloat(inputs[inputs.length - 1]!, dtype) : dummy,
+          out: narrowFloat(out, dtype),
+        },
+        elemFor(dtype),
+      ),
+    ];
+  },
+});
+
+export const biasNormSpec = defineSpec({
+  attrs: () => undefined,
+  cfg: (node) => ({ bypass: node.pending!.inputs.length > 3 }),
+  pipeline: (root, dtype, cfg) => createBiasNormPipeline(root, elemFor(dtype), cfg.bypass),
+  encode: ({ node, cfg, pipeline, inputs, out, ctx }) => {
+    const dtype = node.shape.dtype;
+    const [rows, cols] = node.shape.dims as [number, number];
+    const { bypass } = cfg;
+    const dummy = ctx.dummy(floatDtype(dtype));
+    return [
+      biasNormHandle(
+        ctx.root,
+        pipeline,
+        { rows, cols, bypass },
+        {
+          x: narrowFloat(inputs[0]!, dtype),
+          bias: narrowFloat(inputs[1]!, dtype),
+          logScale: narrowFloat(inputs[2]!, dtype),
+          original: bypass ? narrowFloat(inputs[3]!, dtype) : dummy,
+          bypassScale: bypass ? narrowFloat(inputs[4]!, dtype) : dummy,
+          out: narrowFloat(out, dtype),
+        },
+        elemFor(dtype),
+      ),
+    ];
+  },
+});
+
+export const poolRowsSpec = defineSpec({
+  attrs: () => undefined,
+  cfg: () => undefined,
+  pipeline: (root, dtype) => createPoolRowsPipeline(root, elemFor(dtype)),
+  encode: ({ node, pipeline, inputs, out, ctx }) => {
+    const dtype = node.shape.dtype;
+    const [x, weights] = node.pending!.inputs;
+    const [rows, cols] = x!.shape.dims as [number, number];
+    return [
+      poolRowsHandle(
+        ctx.root,
+        pipeline,
+        { rows, cols, run: weights!.shape.elems },
+        {
+          x: narrowFloat(inputs[0]!, dtype),
+          weights: narrowFloat(inputs[1]!, dtype),
           out: narrowFloat(out, dtype),
         },
         elemFor(dtype),

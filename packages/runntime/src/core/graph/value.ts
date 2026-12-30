@@ -72,6 +72,7 @@ export type OpName =
   | 'asinh'
   | 'elu'
   | 'snake'
+  | 'lerp'
   // matmul
   | 'matmul'
   | 'matmulQuantW'
@@ -82,6 +83,8 @@ export type OpName =
   // attention
   | 'attn'
   | 'localAttention'
+  | 'relativeAttentionWeights'
+  | 'applyAttentionWeights'
   | 'rope'
   // conv
   | 'conv1d'
@@ -110,6 +113,8 @@ export type OpName =
   | 'mean'
   | 'layerNorm'
   | 'rmsNorm'
+  | 'biasNorm'
+  | 'poolRows'
   | 'topk'
   | 'logitStats'
   // shape

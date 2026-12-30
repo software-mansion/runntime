@@ -19,6 +19,7 @@ export {
   swiglu,
   swigluChunk,
   tanh,
+  lerp,
 } from './ops/elementwise.ts';
 export {
   argmaxDot,
@@ -29,7 +30,14 @@ export {
   moeUp,
   type QuantExpertWeight,
 } from './ops/matmul.ts';
-export { localAttention, rope, sdpa, sdpaPacked } from './ops/attention.ts';
+export {
+  localAttention,
+  rope,
+  sdpa,
+  sdpaPacked,
+  relativeAttentionWeights,
+  applyAttentionWeights,
+} from './ops/attention.ts';
 export {
   cat,
   chunk,
@@ -42,7 +50,16 @@ export {
   transpose,
   writeRows,
 } from './ops/shape.ts';
-export { layerNorm, logitStats, mean, rmsNorm, softmax, topk } from './ops/reduce.ts';
+export {
+  layerNorm,
+  logitStats,
+  mean,
+  rmsNorm,
+  softmax,
+  topk,
+  biasNorm,
+  poolRows,
+} from './ops/reduce.ts';
 export { channelAffine, prelu, toChw, toHwc, toHwc4 } from './ops/hwc4.ts';
 export { conv1d, gluConv1d, gluChunkwiseConv1d } from './ops/conv/conv1d.ts';
 export { SSM_DIRS, SSM_STATE, ssmScanMerge, ssmScanProject, ssmSelectiveScan } from './ops/ssm.ts';

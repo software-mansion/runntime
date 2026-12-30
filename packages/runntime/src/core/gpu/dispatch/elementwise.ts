@@ -28,6 +28,7 @@ import {
   createSwigluChunkPipeline,
   swigluChunkHandle,
 } from '../../kernels/elementwise/swigluChunk.ts';
+import { createLerpPipeline, lerpHandle } from '../../kernels/elementwise/lerp.ts';
 import { createSnakePipeline, snakeHandle } from '../../kernels/elementwise/snake.ts';
 import { defineSpec, narrow, narrowFloat } from './spec.ts';
 
@@ -148,6 +149,29 @@ export const snakeSpec = defineSpec({
         {
           x: narrowFloat(inputs[0]!, dtype),
           ab: narrow(inputs[1]!, 'f32'),
+          out: narrowFloat(out, dtype),
+        },
+        elemFor(dtype),
+      ),
+    ];
+  },
+});
+
+export const lerpSpec = defineSpec({
+  attrs: () => undefined,
+  cfg: () => undefined,
+  pipeline: (root, dtype) => createLerpPipeline(root, elemFor(dtype)),
+  encode: ({ node, pipeline, inputs, out, ctx }) => {
+    const dtype = node.shape.dtype;
+    return [
+      lerpHandle(
+        ctx.root,
+        pipeline,
+        { total: node.shape.elems, cols: node.shape.dims![1]! },
+        {
+          a: narrowFloat(inputs[0]!, dtype),
+          b: narrowFloat(inputs[1]!, dtype),
+          weight: narrowFloat(inputs[2]!, dtype),
           out: narrowFloat(out, dtype),
         },
         elemFor(dtype),

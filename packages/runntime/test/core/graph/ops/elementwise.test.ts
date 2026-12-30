@@ -15,6 +15,7 @@ import {
   swiglu,
   swigluChunk,
   tanh,
+  lerp,
 } from '../../../../src/core/graph/ops.ts';
 import { hwc4Input, input, meta, quantWeight } from '../values.ts';
 
@@ -254,5 +255,23 @@ describe('snake', () => {
     { name: 'an f16 ab', x: input([5, 8]), ab: input([2, 8], 'f16'), error: /ab must be f32/ },
   ])('rejects $name', ({ x, ab, error }) => {
     expect(() => snake(x, ab)).toThrow(error);
+  });
+});
+
+describe('lerp', () => {
+  it('keeps the shape', () => {
+    expect(lerp(input([3, 5]), input([3, 5]), input([5])).shape).toEqual(meta([3, 5]));
+  });
+
+  it.each([
+    { name: 'b of another shape', b: input([5, 3]), error: /b must be f32 \[3, 5\] like a/ },
+    { name: 'b of another dtype', b: input([3, 5], 'f16'), error: /got f16 \[3, 5\]/ },
+    {
+      name: 'a weight per element',
+      weight: input([3, 5]),
+      error: /weight must be f32 with 5 elems, got \(15,f32\)/,
+    },
+  ])('rejects $name', ({ b = input([3, 5]), weight = input([5]), error }) => {
+    expect(() => lerp(input([3, 5]), b, weight)).toThrow(error);
   });
 });

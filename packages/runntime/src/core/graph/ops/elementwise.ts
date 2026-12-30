@@ -192,6 +192,24 @@ export function asinh(x: Value): Value {
   return pending({ ...x.shape }, 'asinh', [x]);
 }
 
+/** torch.lerp with a weight per column: out = a + (b − a) · weight. a and b are
+ *  [M, N] of one dtype, which `weight`, N values, shares. */
+export function lerp(a: Value, b: Value, weight: Value): Value {
+  const [m, n, dtype] = want2d('lerp', a, FLOAT_DTYPES);
+  const [bRows, bCols, bDtype] = want2d('lerp.b', b, FLOAT_DTYPES);
+  if (bRows !== m || bCols !== n || bDtype !== dtype) {
+    throw new Error(
+      `lerp: b must be ${dtype} [${m}, ${n}] like a, got ${bDtype} [${bRows}, ${bCols}]`,
+    );
+  }
+  if (weight.shape.dtype !== dtype || weight.shape.elems !== n) {
+    throw new Error(
+      `lerp: weight must be ${dtype} with ${n} elems, got (${weight.shape.elems},${weight.shape.dtype})`,
+    );
+  }
+  return pending({ ...a.shape }, 'lerp', [a, b, weight]);
+}
+
 /** out = min(max(x, lo), hi). Pass ±Infinity for a one-sided clamp. */
 export function clamp(x: Value, lo: number, hi: number): Value {
   if (!(lo <= hi)) throw new Error(`clamp: lo (${lo}) must be <= hi (${hi})`);

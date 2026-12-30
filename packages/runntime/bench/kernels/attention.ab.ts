@@ -146,6 +146,35 @@ function local(
   };
 }
 
+/** Zipformer's attention weights over `t` frames, or their use on values. The
+ *  op is built once in `build`, so a base without it throws and skips the
+ *  case. */
+function zipformerAttention(
+  name: string,
+  op: 'relativeAttentionWeights' | 'applyAttentionWeights',
+  t: number,
+  heads: number,
+): AbCase {
+  return {
+    name,
+    needs: ['shader-f16'],
+    build: (version) => {
+      const { relativeAttentionWeights, applyAttentionWeights } = version.lib;
+      const opts = { heads, queryDim: 32, positionDim: 4 };
+      const x = randMat(version, t, heads * 68, 'f16');
+      const positions = randMat(version, 2 * t - 1, heads * 4, 'f16');
+      const weights = randMat(version, heads * t, t, 'f16');
+      const v = randMat(version, t, heads * 12, 'f16');
+      const call = () =>
+        op === 'relativeAttentionWeights'
+          ? relativeAttentionWeights(x, positions, opts)
+          : applyAttentionWeights(weights, v);
+      call();
+      return call;
+    },
+  };
+}
+
 abSuite('attention', [
   // decode: one query that sees up to 256 keys.
   sdpa('decode, Moonshine-tiny self-attn, 8 heads hd 36, kv 120', {
@@ -379,4 +408,11 @@ abSuite('attention', [
     'half',
     2,
   ),
+  zipformerAttention(
+    'relativeAttentionWeights f16, TinyASR 10 s',
+    'relativeAttentionWeights',
+    500,
+    4,
+  ),
+  zipformerAttention('applyAttentionWeights f16, TinyASR 10 s', 'applyAttentionWeights', 500, 4),
 ]);

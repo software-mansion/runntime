@@ -6,6 +6,8 @@ import {
   rmsNorm,
   softmax,
   topk,
+  biasNorm,
+  poolRows,
 } from '../../../../src/core/graph/ops.ts';
 import { hwc4Input, input, meta } from '../values.ts';
 
@@ -335,5 +337,49 @@ describe('logitStats', () => {
     },
   ])('rejects $name', ({ o, error }) => {
     expect(() => logitStats(input([3, 12]), { ...opts, ...o })).toThrow(error);
+  });
+});
+
+describe('biasNorm', () => {
+  const x = input([3, 8]);
+  const bypass = { original: input([3, 8]), scale: input([8]) };
+
+  it('keeps the shape, and takes a bypass as two more inputs', () => {
+    expect(biasNorm(x, input([8]), input([1])).shape).toEqual(meta([3, 8]));
+    const c = biasNorm(x, input([8]), input([1]), { bypass });
+    expect(c.pending?.inputs.slice(3)).toEqual([bypass.original, bypass.scale]);
+  });
+
+  it.each([
+    { name: 'a bias of another width', bias: input([4]), error: /bias must be f32 with 8 elems/ },
+    { name: 'two log scales', logScale: input([2]), error: /logScale must be f32 with 1 elems/ },
+    {
+      name: 'an original of another shape',
+      opts: { bypass: { ...bypass, original: input([2, 8]) } },
+      error: /original must be f32 with 24 elems/,
+    },
+    {
+      name: 'a bypass scale of another dtype',
+      opts: { bypass: { ...bypass, scale: input([8], 'f16') } },
+      error: /bypass scale must be f32 with 8 elems, got \(8,f16\)/,
+    },
+  ])('rejects $name', ({ bias = input([8]), logScale = input([1]), opts, error }) => {
+    expect(() => biasNorm(x, bias, logScale, opts)).toThrow(error);
+  });
+
+  it('rejects a width that is not a multiple of 4', () => {
+    expect(() => biasNorm(input([3, 6]), input([6]), input([1]))).toThrow(/multiple of 4/);
+  });
+});
+
+describe('poolRows', () => {
+  it('rounds a partial last run up', () => {
+    expect(poolRows(input([9, 5], 'f16'), input([4], 'f16')).shape).toEqual(meta([3, 5], 'f16'));
+  });
+
+  it('rejects weights of another dtype', () => {
+    expect(() => poolRows(input([9, 5], 'f16'), input([4]))).toThrow(
+      /weights dtype f32 must match/,
+    );
   });
 });

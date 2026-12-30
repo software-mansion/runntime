@@ -28,6 +28,12 @@ import {
   attnFlashLanes,
   createAttnFlashPipeline,
 } from '../../kernels/attention/attnFlash.ts';
+import {
+  applyAttentionWeightsHandle,
+  createApplyAttentionWeightsPipeline,
+  createRelativeAttentionWeightsPipeline,
+  relativeAttentionWeightsHandle,
+} from '../../kernels/attention/relativeAttention.ts';
 import { attnLocalHandle, createAttnLocalPipeline } from '../../kernels/attention/attnLocal.ts';
 import { createRopePipeline, ROPE_LAYOUTS, ropeHandle } from '../../kernels/attention/rope.ts';
 import { defineSpec, narrow, narrowFloat } from './spec.ts';
@@ -296,6 +302,54 @@ export const ropeSpec = defineSpec({
           x: narrowFloat(inputs[0]!, dtype),
           cos: narrow(inputs[1]!, 'f32'),
           sin: narrow(inputs[2]!, 'f32'),
+          out: narrowFloat(out, dtype),
+        },
+        elemFor(dtype),
+      ),
+    ];
+  },
+});
+
+export const relativeAttentionWeightsSpec = defineSpec({
+  attrs: (p) => {
+    const [heads, queryDim, positionDim] = p.attrs as readonly number[];
+    return { heads: heads!, queryDim: queryDim!, positionDim: positionDim! };
+  },
+  cfg: () => undefined,
+  pipeline: (root, dtype) => createRelativeAttentionWeightsPipeline(root, elemFor(dtype)),
+  encode: ({ node, attrs, pipeline, inputs, out, ctx }) => {
+    const dtype = node.shape.dtype;
+    return [
+      relativeAttentionWeightsHandle(
+        ctx.root,
+        pipeline,
+        { frames: node.shape.dims![1]!, ...attrs },
+        {
+          x: narrowFloat(inputs[0]!, dtype),
+          positions: narrowFloat(inputs[1]!, dtype),
+          out: narrowFloat(out, dtype),
+        },
+        elemFor(dtype),
+      ),
+    ];
+  },
+});
+
+export const applyAttentionWeightsSpec = defineSpec({
+  attrs: (p) => ({ heads: p.attrs![0]! }),
+  cfg: () => undefined,
+  pipeline: (root, dtype) => createApplyAttentionWeightsPipeline(root, elemFor(dtype)),
+  encode: ({ node, attrs, pipeline, inputs, out, ctx }) => {
+    const dtype = node.shape.dtype;
+    const [frames, cols] = node.shape.dims as [number, number];
+    return [
+      applyAttentionWeightsHandle(
+        ctx.root,
+        pipeline,
+        { frames, heads: attrs.heads, valueDim: cols / attrs.heads },
+        {
+          weights: narrowFloat(inputs[0]!, dtype),
+          v: narrowFloat(inputs[1]!, dtype),
           out: narrowFloat(out, dtype),
         },
         elemFor(dtype),
