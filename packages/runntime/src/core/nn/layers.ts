@@ -1128,7 +1128,7 @@ export class Conv2d extends Module {
     readonly outChannels: number,
     readonly opts: {
       kernelSize: number | [number, number];
-      stride?: number;
+      stride?: number | [number, number];
       padding?: number;
       padTop?: number;
       padBottom?: number;
@@ -1136,7 +1136,7 @@ export class Conv2d extends Module {
       padRight?: number;
       groups?: number;
       bias?: boolean;
-      /** Fuses silu, gelu, relu or relu6 into the conv kernel. */
+      /** Fused into the conv kernel. */
       activation?: ConvAct;
       /** Runs a 3×3, stride 1, padding 1 conv as Winograd F(4×4, 3×3): a
        *  quarter of the multiplies, rounded differently in f16. The weight
@@ -1147,10 +1147,12 @@ export class Conv2d extends Module {
     super();
     const { kernelSize, stride = 1, groups = 1, bias = true, winograd } = opts;
     const [kH, kW] = typeof kernelSize === 'number' ? [kernelSize, kernelSize] : kernelSize;
+    const [strideH, strideW] = typeof stride === 'number' ? [stride, stride] : stride;
     const pads = conv2dPads('Conv2d', opts);
     const unpadded = Object.values(pads).every((pad) => pad === 0);
     // The convs the dispatch runs on the 1×1 kernels.
-    const pointwise = kH === 1 && kW === 1 && stride === 1 && unpadded && groups === 1;
+    const pointwise =
+      kH === 1 && kW === 1 && strideH === 1 && strideW === 1 && unpadded && groups === 1;
     const dw = groups === inChannels && inChannels === outChannels;
     if (groups !== 1 && !dw) {
       throw new Error(

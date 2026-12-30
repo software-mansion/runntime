@@ -4,7 +4,7 @@
  *  640, MobileNetV4-S at 224, DepthART, Moonshine, EmbeddingGemma 2's audio
  *  tower and MediaPipe Hands. */
 import { abSuite, type AbCase, type Version } from '../ab.ts';
-import type { Value } from '../../src/core/internal.ts';
+import type { ConvAct, Value } from '../../src/core/internal.ts';
 import { chw, convWeight, packedConvWeight, quantWeight, randHwc4, randMat } from './inputs.ts';
 
 interface Conv {
@@ -15,7 +15,7 @@ interface Conv {
   k: number;
   stride?: number;
   depthwise?: boolean;
-  act?: 'silu' | 'gelu' | 'relu' | 'relu6';
+  act?: ConvAct;
   /** Adds a residual of the output's shape, which fuses into the conv. */
   residual?: boolean;
   /** What the map, the weight and the bias store. Default f16. A base whose

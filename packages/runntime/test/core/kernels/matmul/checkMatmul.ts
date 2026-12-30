@@ -27,6 +27,8 @@ export const EPILOGUES: readonly { name: string; epilogue: Epilogue }[] = [
   { name: 'geluTanh', epilogue: { activation: 'geluTanh' } },
   { name: 'elu', epilogue: { activation: 'elu' } },
   { name: 'relu6', epilogue: { activation: 'relu6' } },
+  { name: 'swooshL', epilogue: { activation: 'swooshL' } },
+  { name: 'swooshR', epilogue: { activation: 'swooshR' } },
   { name: 'bias, gelu and addend', epilogue: { bias: true, addend: true, activation: 'gelu' } },
 ];
 
@@ -52,6 +54,8 @@ export const ACTIVATION_REF: Record<SlotAct, (x: number) => number> = {
   geluTanh: (x) => 0.5 * x * (1 + Math.tanh(Math.sqrt(2 / Math.PI) * (x + 0.044715 * x ** 3))),
   elu: (x) => (x > 0 ? x : Math.expm1(x)),
   relu6: (x) => Math.min(Math.max(x, 0), 6),
+  swooshL: (x) => Math.log1p(Math.exp(x - 4)) - 0.08 * x - 0.035,
+  swooshR: (x) => Math.log1p(Math.exp(x - 1)) - 0.08 * x - 0.313261687,
 };
 
 /** C = activation(A·B + bias) + addend for row-major A [m, k] and B [k, n],

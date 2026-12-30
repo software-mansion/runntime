@@ -1732,7 +1732,7 @@ describe('Conv2d', () => {
     expect(out.shape).toEqual(hwc4Input(16, 96, 96).shape);
     // attrs: kH, kW, stride, padTop, groups, hasBias, act, winograd,
     // padBottom, padLeft, padRight
-    expect(out.pending?.attrs).toEqual([5, 5, 2, 1, 1, 1, 0, 0, 2, 1, 2]);
+    expect(out.pending?.attrs).toEqual([5, 5, 2, 1, 1, 1, 0, 0, 2, 1, 2, 2]);
   });
 
   it('pads a side that is left out with nothing', () => {
@@ -1776,7 +1776,7 @@ describe('Conv2d', () => {
       }).half(),
     );
     expect(() => conv.forward(hwc4Input(8, 16, 16))).toThrow(
-      /winograd needs a 3×3, stride 1, padding 1, groups 1 conv, got 3×3 stride 1 pads 1, 2, 1, 1/,
+      /winograd needs a 3×3, stride 1, padding 1, groups 1 conv, got 3×3 stride 1×1 pads 1, 2, 1, 1/,
     );
   });
 });
